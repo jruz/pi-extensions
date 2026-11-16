@@ -20,7 +20,7 @@ Names come from the configured keys. No `name` field is needed inside the creden
 - `/codex-account-swap account-1` selects the first account.
 - `/codex-account-swap account-2` selects the second account.
 
-Switch while idle. After a usage-limit error, swap accounts and type `continue`.
+Switch while idle. After a usage-limit error, swap accounts. A successful selection shows `Codex account swapped: <previous> -> <selected>` in the theme's warning color and automatically sends `continue` to resume the agent.
 
 The swap saves the active account's latest credentials to its named entry before replacing `openai-codex`. Updates use Pi's auth-file lock and a private atomic replacement. Other provider entries stay untouched. Pi detects the changed file on its next request.
 

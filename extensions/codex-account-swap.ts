@@ -47,13 +47,17 @@ export default function (pi: ExtensionAPI): void {
         if (!ctx.isIdle())
           throw new Error("account swap: stop the current run first");
         const selection = args.trim();
-        const account = await swapCredentials(authPath, selection);
+        const { previous, selected: account } = await swapCredentials(
+          authPath,
+          selection,
+        );
         ctx.ui.setStatus("codex-account-swap", account);
         pi.events.emit("codex-account-swap:changed", { account });
         ctx.ui.notify(
-          `Codex account: ${account}. Type continue to resume.`,
-          "info",
+          `Codex account swapped: ${previous} -> ${account}`,
+          "warning",
         );
+        pi.sendUserMessage("continue");
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         ctx.ui.notify(message, "error");

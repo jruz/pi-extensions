@@ -8,7 +8,11 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { OAuthCredential } from "@earendil-works/pi-ai";
+import {
+  fauxAssistantMessage,
+  fauxProvider,
+  type OAuthCredential,
+} from "@earendil-works/pi-ai";
 import {
   createAgentSession,
   DefaultResourceLoader,
@@ -103,8 +107,13 @@ const setup = async (
     modelsStorePath: join(directory, "models-cache.json"),
     refreshOnCreate: false,
   });
-  const model = modelRuntime.getModels("openai-codex")[0];
-  if (model === undefined) throw new Error("test model unavailable: Codex");
+  const faux = fauxProvider({ models: [{ id: "account-swap-fixture" }] });
+  modelRuntime.registerNativeProvider(faux.provider);
+  faux.setResponses([
+    fauxAssistantMessage("Resumed"),
+    fauxAssistantMessage("Resumed again"),
+  ]);
+  const model = faux.getModel();
   const sessionManager = SessionManager.inMemory(directory);
   const { session } = await createAgentSession({
     agentDir: directory,
@@ -125,6 +134,9 @@ const setup = async (
     uiContext: { ...ui, notify, setStatus },
   });
   cleanups.push(async () => {
+    await vi.waitFor(() => {
+      expect(session.isStreaming).toBe(false);
+    });
     session.dispose();
     await rm(directory, { force: true, recursive: true });
   });
@@ -132,6 +144,7 @@ const setup = async (
     authPath,
     directory,
     errors,
+    faux,
     firstAccount,
     initial,
     modelRuntime,
@@ -151,6 +164,39 @@ afterEach(async () => {
 });
 
 describe("Codex account swap", () => {
+  it("automatically continues once after the new credentials are available", async () => {
+    const runtime = await setup();
+    runtime.faux.setResponses([
+      async (context) => {
+        const auth = await runtime.modelRuntime.getAuth("openai-codex");
+        expect(auth).toMatchObject({
+          auth: { apiKey: "synthetic-account-2-id" },
+        });
+        const prompt = context.messages.at(-1);
+        expect(prompt).toMatchObject({
+          content: [{ text: "continue", type: "text" }],
+          role: "user",
+        });
+        return fauxAssistantMessage("Resumed after swap");
+      },
+    ]);
+    await runtime.session.prompt("/codex-account-swap");
+    await vi.waitFor(() => {
+      expect(runtime.session.isStreaming).toBe(false);
+      expect(runtime.faux.state.callCount).toBe(1);
+    });
+    const response = runtime.session.messages.at(-1);
+    expect(response).toMatchObject({
+      content: [{ text: "Resumed after swap", type: "text" }],
+      role: "assistant",
+    });
+    expect(runtime.notify).toHaveBeenCalledWith(
+      "Codex account swapped: account-1 -> account-2",
+      "warning",
+    );
+    expect(runtime.errors).not.toHaveBeenCalled();
+  });
+
   it("toggles credentials without changing the model, conversation, thinking or default", async () => {
     const runtime = await setup();
     const model = runtime.session.model;
@@ -199,6 +245,9 @@ describe("Codex account swap", () => {
   it("saves rotated credentials for both accounts before switching back", async () => {
     const runtime = await setup();
     await runtime.session.prompt("/codex-account-swap account-2");
+    await vi.waitFor(() => {
+      expect(runtime.session.isStreaming).toBe(false);
+    });
     const updatedSecondAccount = {
       ...runtime.secondAccount,
       refresh: "synthetic-rotated-account-2-refresh",
@@ -214,6 +263,10 @@ describe("Codex account swap", () => {
     const content = JSON.stringify(updated);
     await writeFile(runtime.authPath, content);
     await runtime.session.prompt("/codex-account-swap account-1");
+    expect(runtime.notify).toHaveBeenLastCalledWith(
+      "Codex account swapped: account-2 -> account-1",
+      "warning",
+    );
     const auth = await readAuth(runtime.authPath);
     expect(auth).toEqual({
       ...updated,
@@ -256,6 +309,8 @@ describe("Codex account swap", () => {
       "error",
     );
     expect(log).toHaveBeenCalledOnce();
+    expect(runtime.faux.state.callCount).toBe(0);
+    expect(runtime.session.messages).toEqual([]);
   });
 
   it("refuses to change credentials while Pi holds the auth lock", async () => {
@@ -269,6 +324,8 @@ describe("Codex account swap", () => {
       "account credentials: auth.json is busy; retry shortly",
       "error",
     );
+    expect(runtime.faux.state.callCount).toBe(0);
+    expect(runtime.session.messages).toEqual([]);
   });
 
   it("fails clearly when a named credential is missing", async () => {
@@ -294,6 +351,10 @@ describe("Codex account swap", () => {
       "personal",
     );
     await runtime.session.prompt("/codex-account-swap work");
+    expect(runtime.notify).toHaveBeenCalledWith(
+      "Codex account swapped: personal -> work",
+      "warning",
+    );
     expect(runtime.setStatus).toHaveBeenLastCalledWith(
       "codex-account-swap",
       "work",

@@ -36,6 +36,14 @@ THE swap SHALL preserve the selected model.
 
 WHEN a swap succeeds, THE footer SHALL invalidate the previous quota reading.
 
+WHEN account selection succeeds, THE extension SHALL display `Codex account swapped: <previous> -> <selected>` using the warning color.
+
+THE displayed previous account SHALL come from the locked credential swap.
+
+WHEN account selection succeeds, THE extension SHALL send exactly one `continue` user message to resume the agent.
+
+WHEN account selection fails, THE extension SHALL NOT send a continuation message.
+
 ## Failure reporting
 
 IF account-status reading fails, THEN THE extension SHALL expose `err` to the footer.

@@ -111,6 +111,7 @@ const updateAuth = (auth: Record<string, unknown>, selection: string) => {
   const [selected, credential] = target;
   return {
     auth: { ...auth, [ACTIVE]: credential, "codex-account-swap": saved },
+    previous: active,
     selected,
   };
 };
@@ -118,7 +119,7 @@ const updateAuth = (auth: Record<string, unknown>, selection: string) => {
 export const swapCredentials = async (
   authPath: string,
   selection: string,
-): Promise<string> => {
+): Promise<Readonly<{ previous: string; selected: string }>> => {
   const lockPath = `${authPath}.lock`;
   try {
     await mkdir(lockPath);
@@ -138,7 +139,7 @@ export const swapCredentials = async (
     const serialized = JSON.stringify(updated.auth, null, 2);
     await writeFile(temporaryPath, serialized, { flag: "wx", mode: 0o600 });
     await rename(temporaryPath, authPath);
-    return updated.selected;
+    return { previous: updated.previous, selected: updated.selected };
   } finally {
     try {
       await rm(temporaryPath, { force: true });
