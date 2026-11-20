@@ -2,10 +2,16 @@ import { describe, expect, it } from "vitest";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import {
   pipelineStyle,
+  renderMonitoringStopped,
   renderNotification,
+  renderUnwatch,
+  renderWatchList,
+  renderWatchCall,
+  renderWatchResult,
   updateLines,
   type CardTheme,
 } from "./presentation.ts";
+import { formatWatchBaseline } from "./baseline.ts";
 import type { PipelineUpdate } from "./notifications.ts";
 
 const theme: CardTheme = {
@@ -43,6 +49,237 @@ const failure: PipelineUpdate = {
   },
   kind: "failure",
 };
+
+describe("Woodpecker watch card", () => {
+  const repo = "jruz/template-rs";
+  const commit = "2aaa553362116dda4851342cea5b6bed147e6c76";
+  const push = {
+    ...pipeline,
+    commit,
+    event: "push",
+    number: 67,
+    ref: "refs/heads/main",
+    status: "running",
+  };
+  const tag = {
+    ...push,
+    branch: "",
+    event: "tag",
+    number: 68,
+    ref: "refs/tags/v1.0.0",
+    status: "pending",
+  };
+  const baseline = formatWatchBaseline(
+    repo,
+    { kind: "commit", value: commit },
+    [push, tag],
+  );
+  const collapsed = {
+    args: { commit, repo },
+    expanded: false,
+    isError: false,
+    isPartial: false,
+  };
+
+  it("shortens the commit and displays one status line", () => {
+    const body = renderWatchResult(
+      { pipeline: push },
+      baseline,
+      collapsed,
+      theme,
+    );
+    const lines = body.render(80).map((line) => line.trimEnd());
+    expect(lines).toEqual([
+      "[accent]● Woodpecker CI · Running",
+      "[text]  jruz/template-rs · main · push · #67 · 2aaa553",
+      "[muted]  Watch active · initial status",
+    ]);
+  });
+
+  it("labels branch watches and keeps tags distinct from pushes", () => {
+    const heading = renderWatchCall(
+      { branch: "main", repo },
+      theme,
+      true,
+    ).render(80);
+    const body = renderWatchResult(
+      { pipeline: tag },
+      baseline,
+      collapsed,
+      theme,
+    );
+    const headingText = heading.join("");
+    const bodyText = body.render(80).join("");
+    expect(headingText).toContain("· branch main");
+    expect(bodyText).toContain("v1.0.0 · tag · #68 · 2aaa553");
+  });
+
+  it("preserves the full baseline when expanded", () => {
+    const body = renderWatchResult(
+      { pipeline: push },
+      baseline,
+      { ...collapsed, expanded: true },
+      theme,
+    );
+    const bodyText = body
+      .render(160)
+      .map((line) => line.trimEnd())
+      .join("\n");
+    expect(bodyText).toContain(`[toolOutput]${baseline}`);
+  });
+
+  it.each([
+    ["active", "● Woodpecker CI · Already watching"],
+    ["starting", "○ Woodpecker CI · Watch starting"],
+  ])(
+    "renders an %s duplicate without a repeated target",
+    (duplicate, title) => {
+      const call = renderWatchCall(collapsed.args, theme, false).render(80);
+      const text = `Watch target: ${repo} commit ${commit}`;
+      const summary = renderWatchResult({ duplicate }, text, collapsed, theme);
+      const expanded = renderWatchResult(
+        { duplicate },
+        text,
+        { ...collapsed, expanded: true },
+        theme,
+      );
+      const summaryLines = summary.render(80).map((line) => line.trimEnd());
+      const expandedText = expanded.render(120).join("\n");
+      expect(call).toEqual([]);
+      expect(summaryLines).toEqual([
+        `[muted]${title}`,
+        `[text]  ${repo} · commit 2aaa553`,
+      ]);
+      expect(expandedText).toContain(`${repo} · commit ${commit}`);
+    },
+  );
+
+  it.each([
+    ["pending", "push"],
+    ["running", "manual"],
+    ["success", "push"],
+    ["failure", "manual"],
+    ["killed", "deployment"],
+  ])(
+    "uses identical %s pipeline headers in alerts and both watch tools",
+    (status, event) => {
+      const current = { ...push, event, status };
+      const alert = updateLines(
+        { kind: "status", pipeline: current, repo },
+        theme,
+      );
+      const watch = renderWatchResult(
+        { pipeline: current },
+        baseline,
+        collapsed,
+        theme,
+      );
+      const list = renderWatchList(
+        { entries: [{ commit, pipelines: [current], repo }] },
+        "",
+        collapsed,
+        theme,
+      );
+      const watchLines = watch.render(120).map((line) => line.trimEnd());
+      const listLines = list.render(120).map((line) => line.trimEnd());
+      const watchHeader = watchLines.slice(0, 2);
+      const listHeader = listLines.slice(3, 5);
+      expect(watchHeader).toEqual(alert);
+      expect(listHeader).toEqual(alert);
+    },
+  );
+
+  it("shows empty and populated watch lists and expands additional pipelines", () => {
+    const details = {
+      entries: [
+        { commit, pipelines: [push, tag], repo },
+        { branch: "dev", pipelines: [], repo },
+      ],
+    };
+    const empty = renderWatchList({ entries: [] }, "[]", collapsed, theme);
+    const summary = renderWatchList(details, "", collapsed, theme);
+    const expanded = renderWatchList(
+      details,
+      "",
+      { ...collapsed, expanded: true },
+      theme,
+    );
+    const emptyText = empty.render(120).join("\n");
+    const summaryText = summary.render(120).join("\n");
+    const expandedText = expanded.render(120).join("\n");
+    expect(emptyText).toContain("No active watches");
+    expect(summaryText).toContain("1 more · expand to view");
+    expect(summaryText).toContain("Waiting for a matching pipeline");
+    expect(summaryText).not.toContain("#68");
+    expect(expandedText).toContain(`#68 · ${commit.slice(0, 7)}`);
+    expect(expandedText).toContain(commit);
+  });
+
+  it.each([
+    [true, "Watch stopped"],
+    [false, "No matching watch"],
+  ])("renders the unwatch outcome", (stopped, title) => {
+    const result = renderUnwatch({ stopped }, "", collapsed, theme);
+    const lines = result.render(120).map((line) => line.trimEnd());
+    expect(lines).toEqual([
+      `[muted]○ Woodpecker CI · ${title}`,
+      `[text]  ${repo} · commit 2aaa553`,
+    ]);
+  });
+
+  it("preserves errors and legacy output for status and unwatch", () => {
+    const errorView = { ...collapsed, isError: true };
+    const error = renderUnwatch(undefined, "invalid target", errorView, theme);
+    const statusError = renderWatchList(
+      undefined,
+      "status unavailable",
+      errorView,
+      theme,
+    );
+    const legacy = renderWatchList({}, "[]", collapsed, theme);
+    const errorText = error.render(120).join("\n");
+    const statusErrorText = statusError.render(120).join("\n");
+    const legacyText = legacy.render(120).join("\n");
+    expect(errorText).toContain("invalid target");
+    expect(statusErrorText).toContain("status unavailable");
+    expect(legacyText).toContain("[]");
+  });
+
+  it("keeps a stopped monitor distinct from a failed pipeline", () => {
+    const card = renderMonitoringStopped(
+      { args: collapsed.args, reason: "request timeout" },
+      theme,
+      0,
+    );
+    const lines = card.render(120).map((line) => line.trimEnd());
+    expect(lines).toContain("[error]! Woodpecker CI · Monitoring stopped");
+    expect(lines).toContain(`[text]  ${repo} · commit 2aaa553`);
+    expect(lines).toContain("[text]  Reason: request timeout");
+    expect(lines).toContain("[muted]  Subscribe again to resume monitoring.");
+  });
+
+  it("distinguishes an empty baseline from a failed or legacy duplicate watch", () => {
+    const pending = renderWatchResult({ pipeline: null }, "", collapsed, theme);
+    const error = renderWatchResult(
+      undefined,
+      "subscription failed",
+      { ...collapsed, isError: true },
+      theme,
+    );
+    const duplicate = renderWatchResult(
+      {},
+      "Already watching",
+      collapsed,
+      theme,
+    );
+    const pendingText = pending.render(80).join("");
+    const errorText = error.render(80).join("");
+    const duplicateText = duplicate.render(80).join("");
+    expect(pendingText).toContain("Waiting for a matching pipeline");
+    expect(errorText).toContain("[error]subscription failed");
+    expect(duplicateText).toContain("Already watching");
+  });
+});
 
 describe("reviewed Woodpecker cards", () => {
   it.each([
@@ -116,6 +353,32 @@ describe("reviewed Woodpecker cards", () => {
     const text = lines.join("\n");
     expect(text).not.toContain("\u001b");
     expect(text).toContain("main injected");
+  });
+
+  it("keeps the failed header when no diagnostics steps were reported", () => {
+    const diagnostics = { ...failure.diagnostics, steps: [] };
+    const update = { diagnostics, kind: "failure" } as const;
+    const lines = updateLines(update, theme);
+    expect(lines).toEqual([
+      "[error]✗ Woodpecker CI · Failed",
+      "[text]  owner/repo · branch main · #10 · abc1234",
+      "[muted]  No failed steps reported; inspect the pipeline logs.",
+    ]);
+  });
+
+  it("keeps mixed pipeline updates ordered and separates their cards", () => {
+    const running: PipelineUpdate = {
+      kind: "status",
+      pipeline: { ...pipeline, number: 9, status: "running" },
+      repo: "owner/repo",
+    };
+    const batch = renderNotification({ updates: [running, failure] }, theme, 0);
+    const lines = batch.render(120).map((line) => line.trimEnd());
+    const runningLine = lines.indexOf("[accent]● Woodpecker CI · Running");
+    const failedLine = lines.indexOf("[error]✗ Woodpecker CI · Failed");
+    expect(runningLine).toBeGreaterThanOrEqual(0);
+    expect(failedLine).toBeGreaterThan(runningLine + 2);
+    expect(lines[failedLine - 1]).toBe("");
   });
 
   it("wraps cards within the terminal width", () => {

@@ -32,7 +32,19 @@ event stream: intermediate transitions between polls can be missed.
 Stored cards without event/ref metadata remain readable; fresh API responses
 require both fields.
 
-Status-change messages use the cards in `presentation.ts`. Failed pipelines fetch
+## Terminal card design
+
+`presentation.ts` owns the shared Woodpecker card layout used by the watch tools,
+alerts, and preview. Model-facing text is separate from the terminal cards.
+
+- Start with `<icon> Woodpecker CI · <state>` in the semantic theme color.
+- Put identity on the next line: `repo · branch or tag · event · #pipeline · short SHA`.
+- For watch-only states, show `repo · branch name` or `repo · commit short SHA`.
+- Use the same headline and identity for a pipeline in an alert, watch result, or status list.
+- Use muted text for context. Keep monitoring errors distinct from failed builds.
+- Use `Ctrl+O` to reveal full watch targets and additional pipeline entries.
+
+Failed pipelines fetch
 step metadata and logs through the read-only Woodpecker CLI commands in `cli.ts`.
 `diagnostics.ts` selects bounded excerpts and omits sensitive-looking lines. The
 card shows error lines; the agent also receives surrounding log context and

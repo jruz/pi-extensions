@@ -1,6 +1,7 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { PI_LOG_DIRECTORY } from "../shared/log-path.ts";
 import { changedPipelines, createClient, type Pipeline } from "./client.ts";
@@ -12,7 +13,15 @@ import {
   publishUpdates,
   type Notification,
 } from "./notifications.ts";
-import { renderNotification } from "./presentation.ts";
+import {
+  monitoringCardSchema,
+  renderMonitoringStopped,
+  renderNotification,
+  renderUnwatch,
+  renderWatchCall,
+  renderWatchList,
+  renderWatchResult,
+} from "./presentation.ts";
 import { requestError } from "./request.ts";
 import {
   formatWatchTarget,
@@ -68,12 +77,31 @@ const watchParameters = Type.Object({
   repo: Type.String({ minLength: 1 }),
 });
 
+const resultText = (response: {
+  readonly content: readonly {
+    readonly type: string;
+    readonly text?: string;
+  }[];
+}) =>
+  response.content
+    .flatMap((part) =>
+      part.type === "text" && part.text !== undefined ? [part.text] : [],
+    )
+    .join("\n");
+
 export default (pi: ExtensionAPI) => {
   pi.registerMessageRenderer(
     "woodpecker-ci",
     (message, { outputPad }, theme) => {
       const notification = notificationSchema.parse(message.details);
       return renderNotification(notification, theme, outputPad);
+    },
+  );
+  pi.registerMessageRenderer(
+    "woodpecker-monitoring",
+    (message, { outputPad }, theme) => {
+      const details = monitoringCardSchema.parse(message.details);
+      return renderMonitoringStopped(details, theme, outputPad);
     },
   );
   const notify = (content: string, details: Notification) => {
@@ -104,8 +132,14 @@ export default (pi: ExtensionAPI) => {
       const target = readTarget({ branch, commit });
       const label = formatWatchTarget(target);
       const key = subscriptionKey(repo, target);
-      if (subscriptions.has(key) || pending.has(key))
-        return result(`Already watching ${repo} ${label}`);
+      if (subscriptions.has(key)) {
+        const response = result(`Already watching ${repo} ${label}`);
+        return { ...response, details: { duplicate: "active" } };
+      }
+      if (pending.has(key)) {
+        const response = result(`CI watch starting for ${repo} ${label}`);
+        return { ...response, details: { duplicate: "starting" } };
+      }
       const controller = new AbortController();
       const loadingKey = `woodpecker-logs:${key}`;
       const loading = (active: boolean) => {
@@ -159,7 +193,8 @@ export default (pi: ExtensionAPI) => {
             pi.sendMessage(
               {
                 content: `Woodpecker CI monitoring stopped for ${repo} ${label}: ${reason}. Subscribe again to resume.`,
-                customType: "woodpecker",
+                customType: "woodpecker-monitoring",
+                details: { args: { branch, commit, repo }, reason },
                 display: true,
               },
               { deliverAs: "followUp", triggerTurn: true },
@@ -190,7 +225,8 @@ export default (pi: ExtensionAPI) => {
         });
         schedule();
         const text = formatWatchBaseline(repo, target, initial);
-        return result(text);
+        const [pipeline = null] = initial;
+        return { ...result(text), details: { pipeline } };
       } catch (error) {
         if (pending.get(key) === controller) pending.delete(key);
         const cancelled = controller.signal.aborted || signal?.aborted;
@@ -209,6 +245,18 @@ export default (pi: ExtensionAPI) => {
     label: "Watch CI",
     name: "woodpecker_watch",
     parameters: watchParameters,
+    renderCall(args, theme, { isPartial }) {
+      return renderWatchCall(args, theme, isPartial);
+    },
+    renderResult(response, { expanded, isPartial }, theme, { args, isError }) {
+      const text = resultText(response);
+      return renderWatchResult(
+        response.details,
+        text,
+        { args, expanded, isError, isPartial },
+        theme,
+      );
+    },
   });
 
   pi.registerTool({
@@ -217,15 +265,33 @@ export default (pi: ExtensionAPI) => {
     execute(_id, { repo, branch, commit }) {
       const target = readTarget({ branch, commit });
       const key = subscriptionKey(repo, target);
+      const stopped = subscriptions.has(key) || pending.has(key);
       stop(key);
-      const response = result(
-        `Stopped watching ${repo} ${formatWatchTarget(target)}`,
-      );
-      return Promise.resolve(response);
+      const action = stopped ? "Stopped watching" : "No matching watch for";
+      const response = result(`${action} ${repo} ${formatWatchTarget(target)}`);
+      return Promise.resolve({ ...response, details: { stopped } });
     },
     label: "Unwatch CI",
     name: "woodpecker_unwatch",
     parameters: watchParameters,
+    renderCall(args, theme, { isPartial }) {
+      if (!isPartial) return new Text("", 0, 0);
+      return renderUnwatch(
+        undefined,
+        "",
+        { args, expanded: false, isError: false, isPartial },
+        theme,
+      );
+    },
+    renderResult(response, { expanded, isPartial }, theme, { args, isError }) {
+      const text = resultText(response);
+      return renderUnwatch(
+        response.details,
+        text,
+        { args, expanded, isError, isPartial },
+        theme,
+      );
+    },
   });
 
   pi.registerTool({
@@ -242,11 +308,29 @@ export default (pi: ExtensionAPI) => {
       );
       const text = JSON.stringify(entries);
       const response = result(text);
-      return Promise.resolve(response);
+      return Promise.resolve({ ...response, details: { entries } });
     },
     label: "CI subscriptions",
     name: "woodpecker_status",
     parameters: Type.Object({}),
+    renderCall(_args, theme, { isPartial }) {
+      if (!isPartial) return new Text("", 0, 0);
+      return renderWatchList(
+        undefined,
+        "",
+        { args: undefined, expanded: false, isError: false, isPartial },
+        theme,
+      );
+    },
+    renderResult(response, { expanded, isPartial }, theme, { args, isError }) {
+      const text = resultText(response);
+      return renderWatchList(
+        response.details,
+        text,
+        { args, expanded, isError, isPartial },
+        theme,
+      );
+    },
   });
 
   pi.on("session_shutdown", () => {
