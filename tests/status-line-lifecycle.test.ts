@@ -9,6 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxProvider, InMemoryCredentialStore } from "@earendil-works/pi-ai";
+import { stripVTControlCharacters } from "node:util";
 import {
   createAgentSession,
   createEventBus,
@@ -187,6 +188,14 @@ const renderFooter = (footers: Footer[]): string => {
 };
 
 describe("status line lifecycle", () => {
+  it("shows zero context usage without a token count", async () => {
+    const runtime = await setup();
+    await runtime.start("tui");
+    const footer = renderFooter(runtime.footers);
+    const plainFooter = stripVTControlCharacters(footer);
+    expect(plainFooter).toMatch(/^Context: +────────── +0% +Model:/);
+  });
+
   it.each<ExtensionMode>(["rpc", "print"])(
     "does no footer work in %s mode",
     async (mode) => {

@@ -128,10 +128,12 @@ describe("status line formatting", () => {
     const percent = formatPercent(12.4);
     const small = formatTokens(999);
     const thousands = formatTokens(12_345);
+    const roundedThousands = formatTokens(6_656);
     const millions = formatTokens(1_234_567);
     expect(percent).toBe("12%");
     expect(small).toBe("999");
-    expect(thousands).toBe("12.3k");
+    expect(thousands).toBe("12k");
+    expect(roundedThousands).toBe("7k");
     expect(millions).toBe("1.2m");
   });
 

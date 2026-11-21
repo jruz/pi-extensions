@@ -93,7 +93,7 @@ export const formatPercent = (percent: number | undefined): string => {
 
 export const formatTokens = (tokens: number): string => {
   if (tokens < 1000) return `${tokens}`;
-  if (tokens < 1_000_000) return `${(tokens / 1000).toFixed(1)}k`;
+  if (tokens < 999_500) return `${Math.round(tokens / 1000)}k`;
   return `${(tokens / 1_000_000).toFixed(1)}m`;
 };
 
@@ -534,7 +534,8 @@ const renderFooter = (
     if (contextState.status === "loading") return theme.fg("text", "...");
     const { percent, tokens } = contextState.value;
     if (percent === null || tokens === null) return theme.fg("text", "...");
-    return `${formatPercent(percent).padStart(3)} (${formatTokens(tokens)})`;
+    const share = formatPercent(percent).padStart(3);
+    return tokens === 0 ? share : `${share} (${formatTokens(tokens)})`;
   })();
   const contextColor = contextBarColor(contextPercent);
   const contextBar = coloredBar(theme, contextPercent, contextColor);
