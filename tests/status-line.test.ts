@@ -14,7 +14,7 @@ import {
   parseUsageLimits,
   renderProgressBar,
   renderColoredBar,
-  renderRuntimeLine,
+  renderPlanLine,
 } from "../extensions/status-line.ts";
 
 describe("Pi log path", () => {
@@ -230,26 +230,32 @@ describe("status line formatting", () => {
     expect(path).toBe(".../projects/agent-config");
   });
 
-  test("renders the process count and runtime path", () => {
+  test("renders the plan, hooks and runtime path", () => {
     const theme = (_color: string, text: string) => text;
-    const idle = renderRuntimeLine(theme, "/work/project", 0, undefined, 80);
-    const running = renderRuntimeLine(theme, "/work/project", 2, "tool ✓", 80);
-    const idleText = idle.trimEnd();
-    const runningText = running.trimEnd();
-    expect(idleText).toContain("Process: 0");
-    expect(idle).toContain("Hooks:");
-    expect(idle).not.toContain("Hooks: idle");
-    expect(idle).toContain("Path: .../work/project");
-    expect(runningText).toContain("Process: 2");
+    const idle = renderPlanLine(
+      theme,
+      "/work/project",
+      "PLAN.md:",
+      undefined,
+      80,
+    );
+    const running = renderPlanLine(
+      theme,
+      "/work/project",
+      "PLAN.md:",
+      "tool ✓",
+      80,
+    );
+    expect(idle).toMatch(/^PLAN\.md: +Hooks: +Path: \.\.\.\/work\/project/);
     expect(running).toContain("Hooks: tool ✓");
   });
 
   test("truncates the runtime line to the terminal width", () => {
     const theme = (_color: string, text: string) => text;
-    const line = renderRuntimeLine(
+    const line = renderPlanLine(
       theme,
       "/a/very/long/working/path",
-      1,
+      "PLAN.md: ━━━━━───── 50% (12345/24690)",
       undefined,
       20,
     );

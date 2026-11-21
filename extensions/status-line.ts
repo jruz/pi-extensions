@@ -10,12 +10,14 @@ import {
 } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, resolve } from "node:path";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { parseColor, truncateToWidth } from "@earendil-works/pi-tui";
 import { PI_LOG_DIRECTORY } from "./shared/log-path.ts";
+const CODEX_PROVIDER = "openai-codex";
 const USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 const USAGE_TTL_MS = 60 * 1000;
 const USAGE_TIMEOUT_MS = 10 * 1000;
@@ -63,11 +65,40 @@ type ModuleState<T> =
   | Readonly<{ status: "success"; value: T }>
   | Readonly<{ status: "error"; message: string }>;
 
+type PromptCacheUsage = Readonly<{
+  cached: number;
+  total: number;
+}>;
+
 type FooterState = Readonly<{
   usage: ModuleState<UsageLimits>;
   plan: PlanState;
   activeTools: readonly string[];
+  promptCache: PromptCacheUsage | undefined;
 }>;
+
+const readPromptCache = (
+  message: AssistantMessage,
+): PromptCacheUsage | undefined => {
+  if (message.provider !== CODEX_PROVIDER) return undefined;
+  if (message.stopReason === "error" || message.stopReason === "aborted")
+    return undefined;
+  const cached = message.usage.cacheRead;
+  const total = message.usage.input + cached;
+  return total === 0 ? undefined : { cached, total };
+};
+
+const latestPromptCache = (
+  ctx: ExtensionContext,
+): PromptCacheUsage | undefined =>
+  ctx.sessionManager
+    .getBranch()
+    .map((entry) =>
+      entry.type === "message" && entry.message.role === "assistant"
+        ? readPromptCache(entry.message)
+        : undefined,
+    )
+    .findLast((usage) => usage !== undefined);
 
 const clampPercent = (percent: number): number => {
   const bounded = Math.min(100, percent);
@@ -426,17 +457,13 @@ export const formatDisplayPath = (cwd: string): string => {
   return `.../${parent}/${directory}`;
 };
 
-export const renderRuntimeLine = (
+export const renderPlanLine = (
   fg: RuntimeForeground,
   cwd: string,
-  processCount: number,
+  plan: string,
   hookStatus: string | undefined,
   width: number,
 ): string => {
-  const processColor = processCount === 0 ? "text" : "warning";
-  const processLabel = fg("muted", "Process:");
-  const processValue = fg(processColor, `${processCount}`);
-  const process = `${processLabel} ${processValue}`;
   const hooks = (() => {
     const hookLabel = fg("muted", "Hooks:");
     if (hookStatus === undefined || hookStatus === "") return hookLabel;
@@ -447,7 +474,7 @@ export const renderRuntimeLine = (
   const displayPath = formatDisplayPath(cwd);
   const pathValue = fg("text", displayPath);
   const path = `${pathLabel} ${pathValue}`;
-  const left = renderColumn(process, LEFT_COLUMN_WIDTH);
+  const left = renderColumn(plan, LEFT_COLUMN_WIDTH);
   const middle = renderColumn(hooks, CENTER_COLUMN_WIDTH);
   const rightWidth = Math.max(
     0,
@@ -574,36 +601,55 @@ const renderFooter = (
     state.usage.status === "success" ? state.usage.value.fiveHour : undefined;
   const weekly =
     state.usage.status === "success" ? state.usage.value.weekly : undefined;
+  const promptCache = (() => {
+    if (ctx.model?.provider !== CODEX_PROVIDER) return "";
+    const label = theme.fg("muted", "Cache:");
+    const usage = state.promptCache;
+    const percent =
+      usage === undefined ? 0 : (usage.cached / usage.total) * 100;
+    const bar = coloredBar(theme, percent, "accent");
+    const share = formatPercent(percent).padStart(3);
+    const details =
+      usage === undefined || usage.cached === 0
+        ? share
+        : `${share} (${formatTokens(usage.cached)})`;
+    return `${label}   ${bar} ${details}`;
+  })();
   const left = renderColumn(context, LEFT_COLUMN_WIDTH);
   const center = renderColumn(modelText, CENTER_COLUMN_WIDTH);
   const centerSecond = renderColumn(thinkingText, CENTER_COLUMN_WIDTH);
   const right = renderUsage(theme, "5h", state.usage, fiveHour);
   const rightSecond = renderUsage(theme, "7d", state.usage, weekly);
   const first = `${left}${center}${right}`;
-  const second = `${renderColumn(planText, LEFT_COLUMN_WIDTH)}${centerSecond}${rightSecond}`;
+  const second = `${renderColumn(promptCache, LEFT_COLUMN_WIDTH)}${centerSecond}${rightSecond}`;
   const renderForeground = (color: RuntimeColor, text: string): string =>
     theme.fg(color, text);
   const hookStatus = extensionStatuses.get("agent-hooks");
   const accountStatus = extensionStatuses.get("codex-account-swap");
-  const third = renderRuntimeLine(
+  const third = renderPlanLine(
     renderForeground,
     ctx.cwd,
-    state.activeTools.length,
+    planText,
     hookStatus,
     width,
   );
-  const lines = [
+  const processCount = state.activeTools.length;
+  const processColor = processCount === 0 ? "text" : "warning";
+  const process = `${theme.fg("muted", "Process:")} ${theme.fg(processColor, `${processCount}`)}`;
+  const account = (() => {
+    if (accountStatus === undefined) return "";
+    const label = theme.fg("muted", "Account:");
+    const color = accountStatus === "err" ? "error" : "text";
+    return `${label} ${theme.fg(color, accountStatus)}`;
+  })();
+  const accountColumn = renderColumn(account, LEFT_COLUMN_WIDTH);
+  const fourth = `${accountColumn}${process}`;
+  return [
     truncateToWidth(first, width),
     truncateToWidth(second, width),
     third,
+    truncateToWidth(fourth, width),
   ];
-  if (accountStatus === undefined) return lines;
-  const accountLabel = theme.fg("muted", "Account:");
-  const accountColor = accountStatus === "err" ? "error" : "text";
-  const accountValue = theme.fg(accountColor, accountStatus);
-  const accountLine = `${accountLabel} ${accountValue}`;
-  const fourth = truncateToWidth(accountLine, width);
-  return [...lines, fourth];
 };
 
 const readJson = (response: Response): Promise<unknown> => response.json();
@@ -642,6 +688,8 @@ export default function (pi: ExtensionAPI): void {
   let refreshPlan: () => Promise<void> = () => Promise.resolve();
   let stopSession: () => void = () => undefined;
   let accountChanged: () => void = () => undefined;
+  let updatePromptCache: (usage: PromptCacheUsage | undefined) => void = () =>
+    undefined;
 
   pi.events.on("codex-account-swap:changed", () => {
     accountChanged();
@@ -659,11 +707,20 @@ export default function (pi: ExtensionAPI): void {
     requestRender = () => undefined;
     refreshLimits = () => Promise.resolve();
     refreshPlan = () => Promise.resolve();
+    updatePromptCache = () => undefined;
+  });
+  pi.on("message_end", (event, ctx) => {
+    if (ctx.mode !== "tui" || event.message.role !== "assistant") return;
+    const usage = readPromptCache(event.message);
+    if (usage !== undefined) updatePromptCache(usage);
   });
   pi.on("turn_end", () => {
     refreshLimits().catch(reportUsageRefreshError);
   });
-  pi.on("session_tree", () => {
+  pi.on("session_tree", (_event, ctx) => {
+    if (ctx.mode !== "tui") return;
+    const usage = latestPromptCache(ctx);
+    updatePromptCache(usage);
     refreshPlan().catch(reportPlanReadError);
   });
   pi.on("tool_result", (event, ctx) => {
@@ -699,11 +756,11 @@ export default function (pi: ExtensionAPI): void {
     requestRender = () => undefined;
     refreshLimits = () => Promise.resolve();
     refreshPlan = () => Promise.resolve();
+    updatePromptCache = () => undefined;
     if (ctx.mode !== "tui") return;
     accountChanged = () => {
       startSession(ctx, true);
     };
-    const provider = "openai-codex";
     const cachePath = USAGE_CACHE_PATH;
     const invalidation = invalidateUsage
       ? rm(cachePath, { force: true })
@@ -719,7 +776,13 @@ export default function (pi: ExtensionAPI): void {
     let state: FooterState = {
       activeTools: [],
       plan: { status: "loading" },
+      promptCache: latestPromptCache(ctx),
       usage: { status: "loading" },
+    };
+    updatePromptCache = (promptCache) => {
+      if (isStopped()) return;
+      state = { ...state, promptCache };
+      render();
     };
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     let refreshInFlight = false;
@@ -824,7 +887,11 @@ export default function (pi: ExtensionAPI): void {
           render();
           return;
         }
-        const limits = await fetchUsageLimits(ctx, provider, controller.signal);
+        const limits = await fetchUsageLimits(
+          ctx,
+          CODEX_PROVIDER,
+          controller.signal,
+        );
         if (isStopped()) return;
         await writeUsageCache(cachePath, limits);
         if (isStopped()) return;

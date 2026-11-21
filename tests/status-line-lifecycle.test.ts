@@ -8,7 +8,11 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fauxProvider, InMemoryCredentialStore } from "@earendil-works/pi-ai";
+import {
+  fauxProvider,
+  InMemoryCredentialStore,
+  type AssistantMessage,
+} from "@earendil-works/pi-ai";
 import { stripVTControlCharacters } from "node:util";
 import {
   createAgentSession,
@@ -61,7 +65,7 @@ const cleanups: (() => Promise<void>)[] = [];
 const fetchMock = vi.fn<typeof fetch>();
 const usageResponse = () => Response.json({ rate_limit: null });
 
-const setup = async () => {
+const setup = async (provider = "faux") => {
   const root = tmpdir();
   const prefix = join(root, "pi-footer-session-");
   const directory = await mkdtemp(prefix);
@@ -93,13 +97,14 @@ const setup = async () => {
     models: [{ id: "footer-test", reasoning: true }],
   });
   modelRuntime.registerNativeProvider(faux.provider);
+  const sessionManager = SessionManager.inMemory(directory);
   const { session } = await createAgentSession({
     agentDir: directory,
     cwd: directory,
-    model: faux.getModel(),
+    model: { ...faux.getModel(), provider },
     modelRuntime,
     resourceLoader: resources,
-    sessionManager: SessionManager.inMemory(directory),
+    sessionManager,
     settingsManager,
     tools: [],
   });
@@ -157,6 +162,7 @@ const setup = async () => {
     requestRender,
     runner,
     session,
+    sessionManager,
     setFooter,
     start,
     statuses,
@@ -305,6 +311,55 @@ describe("status line lifecycle", () => {
     expect(runtime.session.model?.provider).toBe("faux");
   });
 
+  it("shows the latest Codex prompt-cache share and aligns the footer rows", async () => {
+    const runtime = await setup("openai-codex");
+    const message: AssistantMessage = {
+      api: "openai-codex-responses",
+      content: [],
+      model: "footer-test",
+      provider: "openai-codex",
+      role: "assistant",
+      stopReason: "toolUse",
+      timestamp: Date.now(),
+      usage: {
+        cacheRead: 6656,
+        cacheWrite: 0,
+        cost: { cacheRead: 0, cacheWrite: 0, input: 0, output: 0, total: 0 },
+        input: 9896,
+        output: 0,
+        totalTokens: 16552,
+      },
+    };
+    const rows = () => {
+      const footer = renderFooter(runtime.footers);
+      return stripVTControlCharacters(footer).split("\n");
+    };
+    await runtime.start("tui");
+    expect(rows()[1]).toMatch(/^Cache: +────────── +0% +Thinking:/);
+    expect(rows()[2]).toMatch(/^PLAN\.md:.*Hooks:.*Path:/);
+    expect(rows()[3]).toMatch(/^ {35}Process: 0/);
+    await runtime.runner.emitMessageEnd({ message, type: "message_end" });
+    expect(rows()[1]).toMatch(/^Cache: +━━━━━───── 40% \(7k\)/);
+    await runtime.runner.emitMessageEnd({
+      message: { ...message, stopReason: "aborted" },
+      type: "message_end",
+    });
+    expect(rows()[1]).toContain("40% (7k)");
+    await runtime.runner.emitMessageEnd({
+      message: {
+        ...message,
+        usage: { ...message.usage, cacheRead: 0, totalTokens: 9896 },
+      },
+      type: "message_end",
+    });
+    expect(rows()[1]).toMatch(/^Cache: +────────── +0% +Thinking:/);
+    runtime.sessionManager.appendMessage(message);
+    await runtime.stop();
+    await runtime.start("tui");
+    expect(rows()[1]).toContain("40% (7k)");
+    expect(rows()[0]).toMatch(/^Context:.*\(17k\)/);
+  });
+
   it("invalidates cached quota and shows the selected account after a credential swap", async () => {
     const runtime = await setup();
     await runtime.start("tui");
@@ -327,10 +382,9 @@ describe("status line lifecycle", () => {
     const footer = renderFooter(runtime.footers);
     const lines = footer.split("\n");
     expect(lines).toHaveLength(4);
-    expect(lines[2]).toContain("Process:");
-    expect(lines[2]).not.toContain("Account:");
     expect(lines[3]).toContain("Account:");
     expect(lines[3]).toContain("account-2");
+    expect(lines[3]).toContain("Process:");
     const request = fetchMock.mock.calls[1];
     if (request === undefined) throw new Error("test: no swapped request");
     const headers = new Headers(request[1]?.headers);
