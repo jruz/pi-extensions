@@ -32,7 +32,9 @@ WHEN an outgoing draft is withheld, THE messenger SHALL return the unread messag
 
 WHEN a draft is withheld, THE messenger SHALL instruct the agent to review the batch before retrying.
 
-WHEN the next model context includes a delivered batch, THE messenger SHALL mark that batch read.
+WHEN a runtime delivers its first batch containing a message that is not a reply, THE messenger SHALL include the Messenger skill introduction.
+
+WHEN model context includes the exact text of a delivered batch in its expected channel, THE messenger SHALL mark that batch read. Injected batches use the user channel. Checkpoint batches use the tool-result channel.
 
 IF a waiting batch exceeds tool output limits, THEN THE messenger SHALL return it in consecutive parts.
 
@@ -46,7 +48,11 @@ WHEN a runtime is reloaded, THE messenger SHALL discard its mailbox.
 
 THE messenger SHALL retain history only in runtime memory.
 
+THE messenger SHALL report a successful send as queue acceptance only.
+
 THE messenger SHALL treat only explicit replies as acknowledgments.
+
+Pi's saved conversation transcript is separate from Messenger history.
 
 ## Domain model
 
@@ -78,3 +84,10 @@ Send: validate recipient/reply → resolve live runtime → check unread inbox �
 Discovery: scan local conversation endpoints → query live identity → discard unreachable crashed endpoints → exclude caller → format peers.
 
 The checkpoint covers messages accepted before submission, not messages still in transit. Normal delivery stays outside Pi's busy follow-up queue so the reply checkpoint can retrieve it. Urgent injections that have not reached context are also included by the checkpoint.
+
+## Previews
+
+- [Conversation and reply checkpoint](messenger/cycle.mmd)
+- [Mailbox delivery and lifetime](messenger/delivery.mmd)
+- [Peer discovery UI](messenger/peers.html)
+- [Send and reply UI](messenger/send.html)

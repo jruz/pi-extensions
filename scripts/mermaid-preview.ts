@@ -4,7 +4,7 @@ import { log } from "./lib/log.ts";
 const root = process.cwd();
 
 const listPreviewFiles = (): string[] => {
-  const glob = new Glob("docs/**/*.{mmd,html}");
+  const glob = new Glob("specs/**/*.{mmd,html}");
   const scanned = glob.scanSync({ cwd: root });
   const files = Array.from(scanned);
   return files.sort();
@@ -96,7 +96,7 @@ const html = `<!DOCTYPE html>
       const files = await res.json();
       const nav = document.getElementById('nav');
       nav.innerHTML = files
-        .map(f => '<a href="#" data-file="' + f + '">' + f.replace('docs/', '') + '</a>')
+        .map(f => '<a href="#" data-file="' + f + '">' + f.replace('specs/', '') + '</a>')
         .join('')
         + '<span class="status" id="status"></span>';
       nav.querySelectorAll('a').forEach(a => {
@@ -207,4 +207,4 @@ const server = Bun.serve({
   port: 0,
 });
 
-log.ok(`mermaid preview: http://127.0.0.1:${server.port}`);
+log.ok(`mermaid preview: ${server.url.href}`);

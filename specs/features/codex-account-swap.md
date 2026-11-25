@@ -10,6 +10,10 @@ THE extension SHALL derive account names from the keys inside `auth.json`'s `cod
 
 THE extension SHALL accept exactly two configured accounts.
 
+THE extension SHALL require `type: "oauth"`, `access`, `refresh`, `expires`, and `accountId` in each saved credential.
+
+THE extension SHALL read the active credential from the `openai-codex` entry.
+
 THE extension SHALL treat `account-1` and `account-2` as example names rather than required names.
 
 THE command completion SHALL suggest the configured account names.
@@ -22,11 +26,21 @@ IF the active login matches neither saved account, THEN THE extension SHALL reje
 
 ## Swapping
 
+THE extension SHALL expose `/codex-account-swap` as the toggle command.
+
+THE extension SHALL accept `/codex-account-swap <name>` for explicit selection.
+
 WHEN the toggle command runs while idle, THE extension SHALL select the other configured account.
 
 WHEN a configured name is supplied while idle, THE extension SHALL select that account.
 
 WHEN a swap begins, THE extension SHALL preserve the latest active credentials in the matching named entry before replacing them.
+
+THE swap SHALL hold Pi's auth-file lock while updating credentials.
+
+THE swap SHALL replace `auth.json` atomically.
+
+THE swap SHALL write the replacement with owner-only access.
 
 THE swap SHALL preserve unrelated auth-file entries.
 
@@ -56,7 +70,6 @@ THE account failure log SHALL include the project directory.
 
 ## References
 
-- [User documentation](../../docs/codex-account-swap.md)
 - [Implementation](../../extensions/codex-account-swap.ts)
 - [Storage](../../extensions/codex-account-swap/storage.ts)
 - [Tests](../../tests/codex-account-swap.test.ts)

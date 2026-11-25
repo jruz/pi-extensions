@@ -2,8 +2,10 @@
 
 Global extensions for the Pi coding agent.
 
-- [Codex account swap](docs/codex-account-swap.md)
-- [Messenger conversation cycle](docs/messenger/README.md)
+- [Codex account swap](specs/features/codex-account-swap.md)
+- [Messenger](specs/features/messenger.md)
+
+Run `just mermaid-preview` to browse the Messenger diagrams and HTML previews.
 
 ## License
 

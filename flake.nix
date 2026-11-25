@@ -24,6 +24,7 @@
           exec ${pkgs.nushell}/bin/nu --no-config-file ${./scripts/sandbox.nu} "$@"
         '';
         defaultPackages = with pkgs; [
+          bun
           just
           nushell
           ripgrep

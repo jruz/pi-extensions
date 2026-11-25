@@ -24,4 +24,4 @@ background-test NODE:
     "{{ NODE }}" scripts/background-test.ts
 
 mermaid-preview:
-    sandbox bun scripts/mermaid-preview.ts
+    bun scripts/mermaid-preview.ts

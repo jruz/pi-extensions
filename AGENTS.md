@@ -11,8 +11,7 @@ Global Pi extensions, loaded explicitly from `~/dev/projects/agent-config/pi/set
 
 - `extensions/` — extensions loaded by Pi
 - `tests/` — integration tests and fixtures
-- `docs/` — design notes and Mermaid diagrams
-- `specs/` — feature requirements
+- `specs/` — feature requirements, diagrams, and HTML previews
 - `scripts/` — repository scripts
 - `~/.local/state/pi/log/` — extension logs
 - `~/.pi/agent/agent-config-hooks` — shared hooks used by `extensions/agent-hooks.ts`
@@ -53,3 +52,4 @@ Check the captured footer, not only unit tests.
 - `just check` — run checks
 - `just fix` — format and fix files
 - `just test` — run tests
+- `just mermaid-preview` — serve diagrams and HTML previews from `specs/`
