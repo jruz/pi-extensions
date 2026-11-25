@@ -26,17 +26,11 @@
         defaultPackages =
           with pkgs;
           [
-            deadnix
-            fd
             just
-            nixfmt
-            nu-lint
             nushell
             ripgrep
             sandbox
-            statix
             tmux
-            woodpecker-cli
             mermaid-cli
           ]
           ++ pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.chromium ];
