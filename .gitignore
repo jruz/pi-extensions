@@ -2,5 +2,4 @@
 node_modules/
 .pnpm-store/
 PLAN.md
-/docs/**/*.svg
 /tmp/

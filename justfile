@@ -1,8 +1,5 @@
 mod ts '.just/ts.justfile'
 mod bun '.just/bun.justfile'
-
-mermaid-cli := "mmdc"
-mermaid-browser := "chromium"
 mod tools '.just/tools.just'
 
 setup:
@@ -22,14 +19,6 @@ test:
 
 node-test:
     sandbox pnpm exec vitest run
-
-mermaid-check:
-    sandbox bun scripts/mermaid-render.ts \
-        check {{ mermaid-cli }} {{ mermaid-browser }}
-
-mermaid-render:
-    sandbox bun scripts/mermaid-render.ts \
-        render {{ mermaid-cli }} {{ mermaid-browser }}
 
 background-test NODE:
     "{{ NODE }}" scripts/background-test.ts

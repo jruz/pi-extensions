@@ -23,17 +23,13 @@
           }:"$PATH"
           exec ${pkgs.nushell}/bin/nu --no-config-file ${./scripts/sandbox.nu} "$@"
         '';
-        defaultPackages =
-          with pkgs;
-          [
-            just
-            nushell
-            ripgrep
-            sandbox
-            tmux
-            mermaid-cli
-          ]
-          ++ pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.chromium ];
+        defaultPackages = with pkgs; [
+          just
+          nushell
+          ripgrep
+          sandbox
+          tmux
+        ];
       in
       {
         devShells.default = pkgs.mkShell {
