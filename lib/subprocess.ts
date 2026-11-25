@@ -1,6 +1,9 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import type { ChildProcessByStdio } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
+import { promisify } from "node:util";
+
+export const execBuffered = promisify(execFile);
 
 export type Subprocess = ChildProcessByStdio<Writable, Readable, Readable>;
 

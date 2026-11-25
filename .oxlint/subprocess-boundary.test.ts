@@ -1,7 +1,15 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { it } from "node:test";
 
 const cases = [
@@ -37,17 +45,37 @@ const cases = [
   },
 ];
 
-await it("enforces the subprocess import boundary with the real Oxlint config", () => {
-  const prefix = join("extensions", "subprocess-lint-");
-  const directory = mkdtempSync(prefix);
+const checkImports = (relativeDirectory: string, imports: typeof cases) => {
+  const temporaryRoot = tmpdir();
+  const prefix = join(temporaryRoot, "pi-lint-fixtures-");
+  const workspace = mkdtempSync(prefix);
   try {
-    cases.forEach((testCase, index) => {
-      const path = join(directory, `case-${index}.ts`);
+    const config = ".oxlintrc.json";
+    const projectConfig = join(workspace, config);
+    copyFileSync(config, projectConfig);
+    const links = [".oxlint", "node_modules", "lib", "tsconfig.json"];
+    links.forEach((name) => {
+      const source = resolve(name);
+      const target = join(workspace, name);
+      symlinkSync(source, target);
+    });
+    const extensions = join(workspace, "extensions");
+    mkdirSync(extensions);
+    const shared = resolve("extensions/shared");
+    const fixtureShared = join(extensions, "shared");
+    symlinkSync(shared, fixtureShared, "dir");
+    const directory = join(workspace, relativeDirectory);
+    mkdirSync(directory, { recursive: true });
+    const oxlint = resolve("node_modules/oxlint/bin/oxlint");
+    imports.forEach((testCase, index) => {
+      const filename = `case-${index}.ts`;
+      const path = join(directory, filename);
+      const relativePath = join(relativeDirectory, filename);
       writeFileSync(path, testCase.code);
       const result = spawnSync(
         process.execPath,
-        ["node_modules/oxlint/bin/oxlint", "--config", ".oxlintrc.json", path],
-        { encoding: "utf8", timeout: 10000 },
+        [oxlint, "--config", config, relativePath],
+        { cwd: workspace, encoding: "utf8", timeout: 10000 },
       );
       assert.equal(result.error, undefined);
       assert.equal(
@@ -60,6 +88,10 @@ await it("enforces the subprocess import boundary with the real Oxlint config", 
       }
     });
   } finally {
-    rmSync(directory, { recursive: true });
+    rmSync(workspace, { recursive: true });
   }
+};
+
+await it("enforces the subprocess import boundary with the real Oxlint config", () => {
+  checkImports("extensions/subprocess-lint", cases);
 });
