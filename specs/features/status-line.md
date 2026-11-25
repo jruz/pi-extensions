@@ -6,7 +6,13 @@ The footer displays session status. Failure presentation applies to every module
 
 ## Provider modules
 
-THE footer SHALL render plan-window modules for the Codex provider.
+THE footer SHALL render plan-window modules for Codex and Claude.
+
+WHEN the active provider is Anthropic, THE footer SHALL use Pi's Anthropic OAuth credential to fetch Claude usage.
+
+THE Claude windows SHALL show remaining quota and reset time.
+
+IF Claude subscription usage does not apply or a window is missing, THEN THE footer SHALL show that window as unavailable.
 
 THE plan-window modules SHALL be labelled `5h` and `7d`.
 
@@ -44,7 +50,13 @@ THE `Model` module SHALL render the `luna` and `flash` suffixes in the theme's `
 
 THE `Model` module SHALL render the `sol` suffix in the theme's `warning` color.
 
-THE `Account` module SHALL show the Codex account name for Codex sessions and `DeepSeek` for DeepSeek sessions.
+THE `Model` module SHALL display `opus-5-5` for `anthropic/claude-opus-5-5`.
+
+THE `Account` module SHALL show `Codex/<account>` for Codex sessions.
+
+THE `Account` module SHALL show `Claude` for Anthropic sessions.
+
+THE `Account` module SHALL show `DeepSeek` for DeepSeek sessions.
 
 ## Failures
 

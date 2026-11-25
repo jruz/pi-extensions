@@ -119,6 +119,12 @@ const setup = async (provider = "faux") => {
   });
   modelRuntime.registerNativeProvider(deepseek.provider);
   const deepseekModel = deepseek.getModel();
+  const claude = fauxProvider({
+    models: [{ id: "claude-opus-5-5" }],
+    provider: "anthropic",
+  });
+  modelRuntime.registerNativeProvider(claude.provider);
+  const claudeModel = claude.getModel();
   auth.mockResolvedValue({ auth: { apiKey: "synthetic-test-token" } });
   initTheme("dark", false);
   const ui = runner.getUIContext();
@@ -164,6 +170,7 @@ const setup = async (provider = "faux") => {
   vi.useFakeTimers();
   return {
     auth,
+    claudeModel,
     deepseekModel,
     errors,
     events,
@@ -366,7 +373,7 @@ describe("status line lifecycle", () => {
     await runtime.start("tui");
     expect(rows()[1]).toMatch(/^Cache: +────────── +0% +Thinking:/);
     expect(rows()[2]).toMatch(/^PLAN\.md:.*Hooks:.*Path:/);
-    expect(rows()[3]).toMatch(/^ {35}Process:$/u);
+    expect(rows()[3]).toMatch(/^Account: Codex {21}Process:$/u);
     await runtime.runner.emitMessageEnd({ message, type: "message_end" });
     expect(rows()[1]).toMatch(/^Cache: +━━━━━───── 40% \(7k\)/);
     await runtime.runner.emitMessageEnd({
@@ -390,7 +397,7 @@ describe("status line lifecycle", () => {
   });
 
   it("invalidates cached quota and shows the selected account after a credential swap", async () => {
-    const runtime = await setup();
+    const runtime = await setup("openai-codex");
     await runtime.start("tui");
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledOnce();
@@ -412,10 +419,10 @@ describe("status line lifecycle", () => {
     const lines = footer.split("\n");
     expect(lines).toHaveLength(4);
     expect(lines[3]).toContain("Account:");
-    expect(lines[3]).toContain("account-2");
     const processLine = lines[3];
     if (processLine === undefined) throw new Error("test: no process line");
     const plainProcessLine = stripVTControlCharacters(processLine);
+    expect(plainProcessLine).toContain("Account: Codex/account-2");
     expect(plainProcessLine).toMatch(/Process:$/u);
     const request = fetchMock.mock.calls[1];
     if (request === undefined) throw new Error("test: no swapped request");
@@ -430,7 +437,7 @@ describe("status line lifecycle", () => {
   });
 
   it("renders account errors with the theme error color", async () => {
-    const runtime = await setup();
+    const runtime = await setup("openai-codex");
     runtime.statuses.set("codex-account-swap", "err");
     await runtime.start("tui");
     const footer = renderFooter(runtime.footers);
@@ -718,6 +725,70 @@ describe("status line lifecycle", () => {
     expect(rows[3]).toContain("Account: DeepSeek");
     expect(runtime.auth).toHaveBeenCalledWith("deepseek");
     expect(runtime.errors).not.toHaveBeenCalled();
+  });
+
+  it("switches from Codex to Claude without carrying over Codex usage or account data", async () => {
+    const runtime = await setup("openai-codex");
+    runtime.statuses.set("codex-account-swap", "jruz");
+    runtime.auth.mockResolvedValueOnce({ auth: { apiKey: "synthetic-codex" } });
+    runtime.auth.mockResolvedValue({
+      auth: { apiKey: "sk-ant-oat-synthetic" },
+    });
+    const pending = Promise.withResolvers<Response>();
+    const resetAt = new Date(Date.now() + 3600000).toISOString();
+    const claudeUsage = Response.json({
+      five_hour: { resets_at: resetAt, utilization: 20 },
+      seven_day: { resets_at: resetAt, utilization: 35 },
+    });
+    fetchMock
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(claudeUsage);
+    await runtime.start("tui");
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledOnce();
+    });
+    const codexFooter = renderFooter(runtime.footers);
+    const plainCodexFooter = stripVTControlCharacters(codexFooter);
+    expect(plainCodexFooter).toContain("Account: Codex/jruz");
+    const codexSignal = fetchMock.mock.calls[0]?.[1]?.signal;
+    await runtime.session.setModel(runtime.claudeModel);
+    await vi.waitFor(() => {
+      const rendered = renderFooter(runtime.footers);
+      const footer = stripVTControlCharacters(rendered);
+      expect(footer).toContain("Account: Claude");
+      expect(footer).toContain("Model: opus-5-5");
+      expect(footer).toMatch(/5h:.*80% \(1h\)/u);
+      expect(footer).toMatch(/7d:.*65% \(1h\)/u);
+    });
+    expect(codexSignal?.aborted).toBe(true);
+    const codexUsage = usageResponse();
+    pending.resolve(codexUsage);
+    expect(runtime.auth.mock.calls).toEqual([["openai-codex"], ["anthropic"]]);
+    const lastCall = fetchMock.mock.lastCall;
+    if (lastCall === undefined) throw new Error("test: no Claude request");
+    const [url, request] = lastCall;
+    expect(url).toBe("https://api.anthropic.com/api/oauth/usage");
+    expect(request?.headers).toEqual({
+      Authorization: "Bearer sk-ant-oat-synthetic",
+      "anthropic-beta": "oauth-2025-04-20",
+    });
+    const footers = runtime.footers.length;
+    runtime.events.emit("codex-account-swap:changed", { account: "mama" });
+    expect(runtime.footers).toHaveLength(footers);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not send Anthropic API keys to the Claude OAuth usage endpoint", async () => {
+    const runtime = await setup("anthropic");
+    await runtime.start("tui");
+    await vi.waitFor(() => {
+      const rendered = renderFooter(runtime.footers);
+      const footer = stripVTControlCharacters(rendered);
+      expect(footer).toContain("Account: Claude");
+      expect(footer).toMatch(/5h:.*--/u);
+    });
+    expect(runtime.auth).toHaveBeenCalledWith("anthropic");
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("refreshes DeepSeek immediately when leaving a pending Codex request", async () => {

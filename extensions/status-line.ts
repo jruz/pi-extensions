@@ -17,12 +17,18 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { parseColor, truncateToWidth } from "@earendil-works/pi-tui";
+import { CLAUDE_PROVIDER, fetchClaudeUsage } from "./claude/usage.ts";
 import { missingKeyMessage, resolveAccount } from "./deepseek/account.ts";
 import { fetchBalance, type Balance } from "./deepseek/balance.ts";
 import { DEEPSEEK_PROVIDER } from "./deepseek/config.ts";
 import { isPeakHour, spendForUsage } from "./deepseek/pricing.ts";
 import { PI_LOG_DIRECTORY } from "./shared/log-path.ts";
 const CODEX_PROVIDER = "openai-codex";
+const usageProvider = (provider: string | undefined): string => {
+  if (provider === CLAUDE_PROVIDER || provider === DEEPSEEK_PROVIDER)
+    return provider;
+  return CODEX_PROVIDER;
+};
 const USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 const USAGE_TTL_MS = 60 * 1000;
 const USAGE_TIMEOUT_MS = 10 * 1000;
@@ -617,9 +623,21 @@ const accountName = (
   ctx: ExtensionContext,
   extensionStatuses: ReadonlyMap<string, string>,
 ): string | undefined =>
-  ctx.model?.provider === DEEPSEEK_PROVIDER
-    ? extensionStatuses.get("deepseek-account")
-    : extensionStatuses.get("codex-account-swap");
+  (() => {
+    switch (ctx.model?.provider) {
+      case CLAUDE_PROVIDER:
+        return "Claude";
+      case DEEPSEEK_PROVIDER:
+        return extensionStatuses.get("deepseek-account");
+      case CODEX_PROVIDER: {
+        const account = extensionStatuses.get("codex-account-swap");
+        if (account === "err") return account;
+        return account === undefined ? "Codex" : `Codex/${account}`;
+      }
+      default:
+        return undefined;
+    }
+  })();
 
 const renderFooter = (
   ctx: ExtensionContext,
@@ -647,10 +665,13 @@ const renderFooter = (
   })();
   const modelState: ModuleState<string> = (() => {
     try {
-      const modelId = ctx.model?.id;
-      return modelId === undefined
-        ? { status: "loading" }
-        : { status: "success", value: modelId };
+      const model = ctx.model;
+      if (model === undefined) return { status: "loading" };
+      const label =
+        model.provider === CLAUDE_PROVIDER && model.id === "claude-opus-5-5"
+          ? "opus-5-5"
+          : model.id;
+      return { status: "success", value: label };
     } catch (error) {
       reportError("model", "read", error);
       return {
@@ -798,6 +819,7 @@ export default function (pi: ExtensionAPI): void {
   let refreshPlan: () => Promise<void> = () => Promise.resolve();
   let stopSession: () => void = () => undefined;
   let accountChanged: () => void = () => undefined;
+  let invalidateCodexUsage = false;
   let updatePromptCache: (usage: PromptCacheUsage | undefined) => void = () =>
     undefined;
 
@@ -805,10 +827,11 @@ export default function (pi: ExtensionAPI): void {
     accountChanged();
   });
   pi.on("model_select", (event, ctx) => {
-    const wasDeepSeek = event.previousModel?.provider === DEEPSEEK_PROVIDER;
-    const isDeepSeek = event.model.provider === DEEPSEEK_PROVIDER;
-    if (wasDeepSeek !== isDeepSeek) {
-      startSession(ctx, false);
+    if (
+      usageProvider(event.previousModel?.provider) !==
+      usageProvider(event.model.provider)
+    ) {
+      startSession(ctx);
       return;
     }
     requestRender();
@@ -847,10 +870,7 @@ export default function (pi: ExtensionAPI): void {
     refreshPlan().catch(reportPlanReadError);
   });
 
-  const startSession = (
-    ctx: ExtensionContext,
-    invalidateUsage: boolean,
-  ): void => {
+  const startSession = (ctx: ExtensionContext): void => {
     stopSession();
     accountChanged = () => undefined;
     requestRender = () => undefined;
@@ -858,13 +878,12 @@ export default function (pi: ExtensionAPI): void {
     refreshPlan = () => Promise.resolve();
     updatePromptCache = () => undefined;
     if (ctx.mode !== "tui") return;
+    const provider = usageProvider(ctx.model?.provider);
     accountChanged = () => {
-      startSession(ctx, true);
+      invalidateCodexUsage = true;
+      if (provider === CODEX_PROVIDER) startSession(ctx);
     };
     const cachePath = USAGE_CACHE_PATH;
-    const invalidation = invalidateUsage
-      ? rm(cachePath, { force: true })
-      : Promise.resolve();
     const lockPath = `${cachePath}.lock`;
     const controller = new AbortController();
     const isStopped = (): boolean => controller.signal.aborted;
@@ -937,8 +956,9 @@ export default function (pi: ExtensionAPI): void {
       if (refreshTimer !== undefined) clearTimeout(refreshTimer);
       let cache: UsageCache | undefined;
       try {
-        await invalidation;
+        if (invalidateCodexUsage) await rm(cachePath, { force: true });
         if (isStopped()) return;
+        invalidateCodexUsage = false;
         cache = await readUsageCache(cachePath);
       } catch (error) {
         if (isStopped()) return;
@@ -1054,10 +1074,45 @@ export default function (pi: ExtensionAPI): void {
       }
     };
 
-    const refresh = (): Promise<void> =>
-      ctx.model?.provider === DEEPSEEK_PROVIDER
-        ? refreshDeepSeekBalance()
-        : refreshCodexUsage();
+    let claudeRefreshAt = 0;
+    const refreshClaudeUsage = async (): Promise<void> => {
+      if (isStopped() || refreshInFlight || Date.now() < claudeRefreshAt)
+        return;
+      refreshInFlight = true;
+      try {
+        const limits = await fetchClaudeUsage(
+          ctx.modelRegistry,
+          controller.signal,
+        );
+        if (isStopped()) return;
+        state = { ...state, usage: { status: "success", value: limits } };
+        render();
+      } catch (error) {
+        if (isStopped()) return;
+        await reportStatusError("claude-usage", "refresh", error);
+        if (isStopped()) return;
+        state = {
+          ...state,
+          usage: { message: "Claude usage refresh failed", status: "error" },
+        };
+        render();
+      } finally {
+        refreshInFlight = false;
+        claudeRefreshAt = Date.now() + USAGE_TTL_MS;
+        scheduleRefresh();
+      }
+    };
+
+    const refresh = (): Promise<void> => {
+      switch (provider) {
+        case CLAUDE_PROVIDER:
+          return refreshClaudeUsage();
+        case DEEPSEEK_PROVIDER:
+          return refreshDeepSeekBalance();
+        default:
+          return refreshCodexUsage();
+      }
+    };
 
     refreshLimits = refresh;
     ctx.ui.setFooter((tui, theme, footerData) => {
@@ -1088,6 +1143,6 @@ export default function (pi: ExtensionAPI): void {
   };
 
   pi.on("session_start", (_event, ctx) => {
-    startSession(ctx, false);
+    startSession(ctx);
   });
 }
