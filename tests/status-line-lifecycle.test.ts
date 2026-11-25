@@ -337,7 +337,7 @@ describe("status line lifecycle", () => {
     await runtime.start("tui");
     expect(rows()[1]).toMatch(/^Cache: +────────── +0% +Thinking:/);
     expect(rows()[2]).toMatch(/^PLAN\.md:.*Hooks:.*Path:/);
-    expect(rows()[3]).toMatch(/^ {35}Process: 0/);
+    expect(rows()[3]).toMatch(/^ {35}Process:$/u);
     await runtime.runner.emitMessageEnd({ message, type: "message_end" });
     expect(rows()[1]).toMatch(/^Cache: +━━━━━───── 40% \(7k\)/);
     await runtime.runner.emitMessageEnd({
@@ -384,7 +384,10 @@ describe("status line lifecycle", () => {
     expect(lines).toHaveLength(4);
     expect(lines[3]).toContain("Account:");
     expect(lines[3]).toContain("account-2");
-    expect(lines[3]).toContain("Process:");
+    const processLine = lines[3];
+    if (processLine === undefined) throw new Error("test: no process line");
+    const plainProcessLine = stripVTControlCharacters(processLine);
+    expect(plainProcessLine).toMatch(/Process:$/u);
     const request = fetchMock.mock.calls[1];
     if (request === undefined) throw new Error("test: no swapped request");
     const headers = new Headers(request[1]?.headers);
@@ -617,7 +620,7 @@ describe("status line lifecycle", () => {
     expect(runtime.errors).not.toHaveBeenCalled();
   });
 
-  it("tracks nested calls separately and clears counts on completion and session cancellation", async () => {
+  it("shows only the background job count in the Process section", async () => {
     const runtime = await setup();
     await runtime.start("tui");
     await runtime.runner.emit({
@@ -626,45 +629,20 @@ describe("status line lifecycle", () => {
       toolName: "codemode",
       type: "tool_execution_start",
     });
-    await runtime.runner.emit({
-      args: {},
-      parentToolCallId: "parent",
-      toolCallId: "parent/1",
-      toolName: "read",
-      type: "tool_execution_start",
-    });
-    const nested = renderFooter(runtime.footers);
-    expect(nested).toMatch(/Process:.*2/);
-    await runtime.runner.emit({
-      isError: false,
-      parentToolCallId: "parent",
-      result: {},
-      toolCallId: "parent/1",
-      toolName: "read",
-      type: "tool_execution_end",
-    });
-    await runtime.runner.emit({
-      isError: true,
-      result: {},
-      toolCallId: "parent",
-      toolName: "codemode",
-      type: "tool_execution_end",
-    });
-    const finished = renderFooter(runtime.footers);
-    expect(finished).toMatch(/Process:.*0/);
-    await runtime.runner.emit({
-      args: {},
-      toolCallId: "cancelled",
-      toolName: "codemode",
-      type: "tool_execution_start",
-    });
-    await runtime.runner.emit({ aborted: true, type: "agent_settled" });
-    const cancelled = renderFooter(runtime.footers);
-    expect(cancelled).toMatch(/Process:.*0/);
-    await runtime.stop();
-    await runtime.start("tui");
-    const replaced = renderFooter(runtime.footers);
-    expect(replaced).toMatch(/Process:.*0/);
+    const toolActive = renderFooter(runtime.footers);
+    const plainToolActive = stripVTControlCharacters(toolActive);
+    expect(plainToolActive).toMatch(/Process:$/u);
+    runtime.statuses.set("background-jobs", "2");
+    const displayed = renderFooter(runtime.footers);
+    const plain = stripVTControlCharacters(displayed);
+    expect(plain).toMatch(/Process: 2$/u);
+    const warningCount = runtime.theme.fg("warning", "2");
+    const hasWarningCount = displayed.endsWith(warningCount);
+    expect(hasWarningCount).toBe(true);
+    runtime.statuses.delete("background-jobs");
+    const cleared = renderFooter(runtime.footers);
+    const plainCleared = stripVTControlCharacters(cleared);
+    expect(plainCleared).toMatch(/Process:$/u);
     expect(runtime.errors).not.toHaveBeenCalled();
   });
 });

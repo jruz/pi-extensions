@@ -73,7 +73,6 @@ type PromptCacheUsage = Readonly<{
 type FooterState = Readonly<{
   usage: ModuleState<UsageLimits>;
   plan: PlanState;
-  activeTools: readonly string[];
   promptCache: PromptCacheUsage | undefined;
 }>;
 
@@ -633,9 +632,6 @@ const renderFooter = (
     hookStatus,
     width,
   );
-  const processCount = state.activeTools.length;
-  const processColor = processCount === 0 ? "text" : "warning";
-  const process = `${theme.fg("muted", "Process:")} ${theme.fg(processColor, `${processCount}`)}`;
   const account = (() => {
     if (accountStatus === undefined) return "";
     const label = theme.fg("muted", "Account:");
@@ -643,6 +639,12 @@ const renderFooter = (
     return `${label} ${theme.fg(color, accountStatus)}`;
   })();
   const accountColumn = renderColumn(account, LEFT_COLUMN_WIDTH);
+  const background = extensionStatuses.get("background-jobs");
+  const processLabel = theme.fg("muted", "Process:");
+  const process =
+    background === undefined
+      ? processLabel
+      : `${processLabel} ${theme.fg("warning", background)}`;
   const fourth = `${accountColumn}${process}`;
   return [
     truncateToWidth(first, width),
@@ -682,7 +684,6 @@ const fetchUsageLimits = async (
 };
 
 export default function (pi: ExtensionAPI): void {
-  let activeTools = new Map<string, string>();
   let requestRender: () => void = () => undefined;
   let refreshLimits: () => Promise<void> = () => Promise.resolve();
   let refreshPlan: () => Promise<void> = () => Promise.resolve();
@@ -703,7 +704,6 @@ export default function (pi: ExtensionAPI): void {
   pi.on("session_shutdown", () => {
     stopSession();
     accountChanged = () => undefined;
-    activeTools.clear();
     requestRender = () => undefined;
     refreshLimits = () => Promise.resolve();
     refreshPlan = () => Promise.resolve();
@@ -732,27 +732,12 @@ export default function (pi: ExtensionAPI): void {
     refreshPlan().catch(reportPlanReadError);
   });
 
-  pi.on("agent_settled", (event) => {
-    if (!event.aborted) return;
-    activeTools.clear();
-    requestRender();
-  });
-  pi.on("tool_execution_start", (event) => {
-    activeTools.set(event.toolCallId, event.toolName);
-    requestRender();
-  });
-  pi.on("tool_execution_end", (event) => {
-    activeTools.delete(event.toolCallId);
-    requestRender();
-  });
-
   const startSession = (
     ctx: ExtensionContext,
     invalidateUsage: boolean,
   ): void => {
     stopSession();
     accountChanged = () => undefined;
-    activeTools = new Map();
     requestRender = () => undefined;
     refreshLimits = () => Promise.resolve();
     refreshPlan = () => Promise.resolve();
@@ -774,7 +759,6 @@ export default function (pi: ExtensionAPI): void {
       renderSession();
     };
     let state: FooterState = {
-      activeTools: [],
       plan: { status: "loading" },
       promptCache: latestPromptCache(ctx),
       usage: { status: "loading" },
@@ -920,10 +904,6 @@ export default function (pi: ExtensionAPI): void {
 
     ctx.ui.setFooter((tui, theme, footerData) => {
       renderSession = () => {
-        state = {
-          ...state,
-          activeTools: [...activeTools.values()],
-        };
         tui.requestRender();
       };
       requestRender = render;

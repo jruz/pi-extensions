@@ -119,6 +119,40 @@ it("selects the Pi stop-hook protocol without requesting another model turn", as
   expect(runtime.sendMessage).not.toHaveBeenCalled();
 });
 
+it("applies the shell policy to background starts", async () => {
+  const runtime = await setup("exit 0");
+  const hook = join(hooks, "on_tool");
+  await writeFile(
+    hook,
+    `#!/bin/bash
+IFS= read -r request
+case "$request" in
+  *'"toolName":"bash"'*'"command":"pnpm test"'*) printf '%s' '{"block":true,"reason":"use sandbox"}' ;;
+esac
+`,
+    { mode: 0o700 },
+  );
+  try {
+    const event = {
+      toolCallId: "background-probe",
+      toolName: "background",
+      type: "tool_call" as const,
+    };
+    const start = await runtime.runner.emitToolCall({
+      ...event,
+      input: { action: "start", command: "pnpm test" },
+    });
+    expect(start).toMatchObject({ block: true, reason: "use sandbox" });
+    const list = await runtime.runner.emitToolCall({
+      ...event,
+      input: { action: "list" },
+    });
+    expect(list).toEqual({ block: false });
+  } finally {
+    await rm(hook);
+  }
+});
+
 it.each([
   ["exit 1", "Stop hook couldn’t finish.", "error"],
   ["printf 'invalid json'", "protocol failure", "error"],

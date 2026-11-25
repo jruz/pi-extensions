@@ -1,0 +1,384 @@
+import { once } from "node:events";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxToolCall,
+  InMemoryCredentialStore,
+} from "@earendil-works/pi-ai";
+import {
+  createAgentSession,
+  DefaultResourceLoader,
+  ModelRuntime,
+  SessionManager,
+  SettingsManager,
+  type ExtensionError,
+  type ExtensionUIContext,
+} from "@earendil-works/pi-coding-agent";
+import { expect, it, vi } from "vitest";
+import { z } from "zod";
+import background from "../extensions/background/index.ts";
+import { parseJson } from "../extensions/shared/validation.ts";
+import { execBuffered, spawnWithDiagnostics } from "../lib/subprocess.ts";
+
+const started = z.object({ id: z.uuid() });
+const status = z.object({
+  exitCode: z.number().optional(),
+  output: z.string(),
+  state: z.string(),
+});
+const childPid = z.coerce.number().int().min(2);
+
+const createPi = async (cwd: string) => {
+  const settingsManager = SettingsManager.inMemory({
+    compaction: { enabled: false },
+  });
+  const resourceLoader = new DefaultResourceLoader({
+    agentDir: cwd,
+    cwd,
+    extensionFactories: [background],
+    noExtensions: true,
+    settingsManager,
+  });
+  await resourceLoader.reload();
+  const modelRuntime = await ModelRuntime.create({
+    credentials: new InMemoryCredentialStore(),
+    modelsPath: null,
+    modelsStorePath: join(cwd, "models-cache.json"),
+    refreshOnCreate: false,
+  });
+  const faux = fauxProvider({ models: [{ id: "background-test" }] });
+  modelRuntime.registerNativeProvider(faux.provider);
+  const { session } = await createAgentSession({
+    agentDir: cwd,
+    cwd,
+    model: faux.getModel(),
+    modelRuntime,
+    resourceLoader,
+    sessionManager: SessionManager.inMemory(cwd),
+    settingsManager,
+  });
+  const runner = session.extensionRunner;
+  const onError = vi.fn<(error: ExtensionError) => void>();
+  const setStatus = vi.fn<ExtensionUIContext["setStatus"]>();
+  await session.bindExtensions({
+    mode: "tui",
+    onError,
+    uiContext: { ...runner.getUIContext(), setStatus },
+  });
+  const call = async (args: Parameters<typeof fauxToolCall>[1]) => {
+    const tool = fauxToolCall("background", args);
+    faux.setResponses([
+      fauxAssistantMessage(tool),
+      fauxAssistantMessage("done"),
+    ]);
+    await session.prompt("Run the background tool.");
+    const result = session.messages.find(
+      (message) =>
+        message.role === "toolResult" && message.toolCallId === tool.id,
+    );
+    if (result?.role !== "toolResult")
+      throw new Error("background tool result missing");
+    return result;
+  };
+  const run = async (
+    args: Parameters<typeof fauxToolCall>[1],
+  ): Promise<unknown> => {
+    const result = await call(args);
+    if (result.isError) throw new Error(JSON.stringify(result.content));
+    return result.details;
+  };
+  return { call, faux, onError, run, runner, session, setStatus };
+};
+
+const runningCommand = "trap '' HUP TERM; sleep 60 & echo $!; wait";
+const readStatus = async (
+  pi: Awaited<ReturnType<typeof createPi>>,
+  id: string,
+) => {
+  const value = await pi.run({ action: "status", id });
+  return status.parse(value);
+};
+
+const readPid = async (
+  pi: Awaited<ReturnType<typeof createPi>>,
+  id: string,
+) => {
+  await expect
+    .poll(async () => (await readStatus(pi, id)).output)
+    .toMatch(/^\d+$/u);
+  const { output } = await readStatus(pi, id);
+  return childPid.parse(output);
+};
+
+const expectStopped = async (pid: number) => {
+  await expect
+    .poll(async () => {
+      const processStat = await execBuffered("bash", [
+        "-c",
+        'if [[ -r /proc/$1/stat ]]; then read -r line < "/proc/$1/stat" && echo "$line"; fi',
+        "check",
+        String(pid),
+      ]);
+      return processStat.stdout === "" || processStat.stdout.includes(") Z ");
+    })
+    .toBe(true);
+};
+
+it("starts real tmux jobs from Pi, retains bounded output, and cleans up on stop and quit", async () => {
+  const root = tmpdir();
+  const prefix = join(root, "pi-bg-test-");
+  const cwd = await mkdtemp(prefix);
+  const pi = await createPi(cwd);
+  const control = join(cwd, "other.sock");
+  try {
+    await execBuffered("tmux", [
+      "-S",
+      control,
+      "-f",
+      "/dev/null",
+      "new-session",
+      "-d",
+      "-s",
+      "other",
+    ]);
+    const runningResult = await pi.run({
+      action: "start",
+      command: runningCommand,
+    });
+    const running = started.parse(runningResult);
+    const firstPid = await readPid(pi, running.id);
+    const activeJobs = await pi.run({ action: "list" });
+    expect(activeJobs).toEqual([
+      { command: runningCommand, id: running.id, state: "running" },
+    ]);
+    const stopStarted = performance.now();
+    await pi.run({ action: "stop", id: running.id });
+    const stopElapsed = performance.now() - stopStarted;
+    expect(stopElapsed).toBeGreaterThanOrEqual(3000);
+    await expectStopped(firstPid);
+
+    const relative = "cwd with ' and #;";
+    const directory = join(cwd, relative);
+    await mkdir(directory);
+    const command =
+      "echo early; printf '%0150d\\n' {1..400}; pwd; echo final; exit 7";
+    const fastResult = await pi.call({
+      action: "start",
+      command,
+      cwd: relative,
+    });
+    expect(fastResult.isError).toBe(false);
+    const fast = started.parse(fastResult.details);
+    expect(fastResult.content).toEqual([
+      { text: `Started background job ${fast.id}\n\n${command}`, type: "text" },
+    ]);
+    await expect
+      .poll(() => readStatus(pi, fast.id))
+      .toMatchObject({
+        exitCode: 7,
+        state: "exited",
+      });
+    const { output } = await readStatus(pi, fast.id);
+    expect(output).toContain("final");
+    expect(output).toContain(directory);
+    expect(output).not.toContain("early");
+    expect(output.length).toBeLessThanOrEqual(16_384);
+    const statusResult = await pi.call({ action: "status", id: fast.id });
+    expect(statusResult.content).toEqual([
+      { text: `Exited with code 7: ${fast.id}\n\n${output}`, type: "text" },
+    ]);
+
+    const gate = join(cwd, "finish");
+    await pi.run({
+      action: "start",
+      command: "until [[ -f finish ]]; do sleep 0.05; done",
+    });
+    await expect
+      .poll(() => pi.setStatus.mock.lastCall)
+      .toEqual(["background-jobs", "1"]);
+    await writeFile(gate, "");
+    await expect
+      .poll(() => pi.setStatus.mock.lastCall, { timeout: 3000 })
+      .toEqual(["background-jobs", undefined]);
+
+    const graceful = `trap 'sleep 0.1; echo done > cleanup; exit' TERM; sleep 60 & echo $!; wait`;
+    const gracefulResult = await pi.run({ action: "start", command: graceful });
+    const manual = started.parse(gracefulResult);
+    await readPid(pi, manual.id);
+    await pi.run({ action: "stop", id: manual.id });
+    const marker = join(cwd, "cleanup");
+    const manualCleanup = await readFile(marker, "utf8");
+    expect(manualCleanup).toBe("done\n");
+    await rm(marker);
+    const ownedResult = await pi.run({ action: "start", command: graceful });
+    const owned = started.parse(ownedResult);
+    const secondPid = await readPid(pi, owned.id);
+    await pi.runner.emit({ reason: "new", type: "session_shutdown" });
+    await pi.runner.emit({ reason: "new", type: "session_start" });
+    const retained = await readStatus(pi, owned.id);
+    expect(retained.state).toBe("running");
+    await pi.runner.emit({ reason: "quit", type: "session_shutdown" });
+    await expectStopped(secondPid);
+    const replacementCleanup = await readFile(marker, "utf8");
+    expect(replacementCleanup).toBe("done\n");
+    await execBuffered("tmux", ["-S", control, "has-session", "-t", "other"]);
+    expect(pi.onError).not.toHaveBeenCalled();
+  } finally {
+    await pi.runner.emit({ reason: "quit", type: "session_shutdown" });
+    pi.session.dispose();
+    await execBuffered("tmux", ["-S", control, "kill-server"]);
+    await rm(cwd, { force: true, recursive: true });
+  }
+}, 15_000);
+
+it("keeps jobs through reload and wakes the idle agent once for opted-in completion", async () => {
+  const root = tmpdir();
+  const prefix = join(root, "pi-notify-test-");
+  const cwd = await mkdtemp(prefix);
+  const pi = await createPi(cwd);
+  const finish = join(cwd, "finish");
+  try {
+    await pi.run({ action: "start", command: "exit 0" });
+    const result = await pi.run({
+      action: "start",
+      command:
+        "until [[ -f finish ]]; do sleep 0.05; done; echo build-done; exit 7",
+      notify_on_exit: true,
+    });
+    const { id } = started.parse(result);
+    await pi.session.reload();
+    const retained = await readStatus(pi, id);
+    expect(retained.state).toBe("running");
+    pi.faux.setResponses([fauxAssistantMessage("Build outcome observed")]);
+    await writeFile(finish, "");
+    const completion = () =>
+      pi.session.messages.filter(
+        (message) =>
+          message.role === "custom" &&
+          message.customType === "background:completion",
+      );
+    await expect
+      .poll(() => pi.faux.getPendingResponseCount(), { timeout: 3000 })
+      .toBe(0);
+    const notices = completion();
+    expect(notices).toHaveLength(1);
+    const notice = notices[0];
+    if (notice?.role !== "custom") throw new Error("test: missing completion");
+    expect(notice.content).toMatch(
+      /Exited with code 7[\s\S]*Captured output:\nbuild-done/u,
+    );
+    await pi.session.reload();
+    const finished = await readStatus(pi, id);
+    expect(finished.exitCode).toBe(7);
+    const afterReload = completion();
+    expect(afterReload).toHaveLength(1);
+    expect(pi.onError).not.toHaveBeenCalled();
+  } finally {
+    await pi.session.extensionRunner.emit({
+      reason: "quit",
+      type: "session_shutdown",
+    });
+    pi.session.dispose();
+    await rm(cwd, { force: true, recursive: true });
+  }
+}, 15_000);
+
+const jobModule = new URL("../extensions/background/jobs.ts", import.meta.url)
+  .href;
+const workerScript = `
+const { createJobs } = await import(process.argv[1]);
+const jobs = createJobs(process.argv[2]);
+const id = await jobs.start('echo ready; exec sleep 60', process.argv[2]);
+console.log(JSON.stringify({ id }));
+process.stdin.resume();
+`;
+
+it("recovers a surviving tmux job once after its owner is killed", async () => {
+  const root = tmpdir();
+  const prefix = join(root, "pi-recovery-test-");
+  const cwd = await mkdtemp(prefix);
+  const elsewhere = join(cwd, "other-workspace");
+  await mkdir(elsewhere);
+  const diagnostics: string[] = [];
+  const child = spawnWithDiagnostics(
+    process.execPath,
+    ["--input-type=module", "-e", workerScript, jobModule, cwd],
+    (chunk) => {
+      const text = chunk.toString();
+      diagnostics.push(text);
+    },
+  );
+  const exited = once(child, "exit");
+  const sessions: Awaited<ReturnType<typeof createPi>>[] = [];
+  const open = async (workspace: string) => {
+    const pi = await createPi(workspace);
+    sessions.push(pi);
+    return pi;
+  };
+  const list = (pi: Awaited<ReturnType<typeof createPi>>) =>
+    pi.run({ action: "list" });
+  const stdout: string[] = [];
+  child.stdout.on("data", (chunk: Buffer) => {
+    const text = chunk.toString();
+    stdout.push(text);
+  });
+  try {
+    await expect.poll(() => stdout.join(""), { timeout: 3000 }).toContain("\n");
+    const persisted = stdout.join("");
+    const raw = parseJson(persisted);
+    const { id } = started.parse(raw);
+    const observer = await open(cwd);
+    const beforeCrash = await list(observer);
+    expect(beforeCrash).toEqual([]);
+    child.kill("SIGKILL");
+    await exited;
+
+    const other = await open(elsewhere);
+    const otherJobs = await list(other);
+    expect(otherJobs).toEqual([]);
+    const a = open(cwd);
+    const b = open(cwd);
+    const [first, second] = await Promise.all([a, b]);
+    const entry = z.object({
+      command: z.string(),
+      id: z.uuid(),
+      state: z.string(),
+    });
+    const entries = z.array(entry);
+    const firstResult = await list(first);
+    const secondResult = await list(second);
+    const firstJobs = entries.parse(firstResult);
+    const secondJobs = entries.parse(secondResult);
+    expect([...firstJobs, ...secondJobs]).toEqual([
+      { command: "echo ready; exec sleep 60", id, state: "running" },
+    ]);
+    const owner = firstJobs.length === 1 ? first : second;
+    const recovered = await readStatus(owner, id);
+    expect(recovered).toMatchObject({ output: "ready", state: "running" });
+    await expect
+      .poll(() => owner.setStatus.mock.lastCall)
+      .toEqual(["background-jobs", "1"]);
+    await owner.run({ action: "stop", id });
+    const remaining = await list(owner);
+    expect(remaining).toEqual([]);
+    expect(diagnostics).toEqual([]);
+    sessions.forEach((pi) => {
+      expect(pi.onError).not.toHaveBeenCalled();
+    });
+  } finally {
+    child.kill("SIGKILL");
+    await exited;
+    const closes = sessions.map(async (pi) => {
+      await pi.runner.emit({ reason: "quit", type: "session_shutdown" });
+      pi.session.dispose();
+    });
+    await Promise.all(closes);
+    const cleanup = await open(cwd);
+    await cleanup.runner.emit({ reason: "quit", type: "session_shutdown" });
+    cleanup.session.dispose();
+    await rm(cwd, { force: true, recursive: true });
+  }
+}, 15_000);

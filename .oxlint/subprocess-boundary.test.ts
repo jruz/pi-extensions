@@ -95,3 +95,28 @@ const checkImports = (relativeDirectory: string, imports: typeof cases) => {
 await it("enforces the subprocess import boundary with the real Oxlint config", () => {
   checkImports("extensions/subprocess-lint", cases);
 });
+
+await it("enforces the shared layout boundary for background cards", () => {
+  checkImports("extensions/background/card-lint", [
+    {
+      code: 'import { Box as Panel } from "@earendil-works/pi-tui"; export const panel = new Panel();',
+      name: "direct box",
+      status: 1,
+    },
+    {
+      code: 'import { Spacer } from "@earendil-works/pi-tui"; export const space = new Spacer(1);',
+      name: "direct spacer",
+      status: 1,
+    },
+    {
+      code: 'import { renderToolCard } from "../../shared/tool-card.ts"; export const card = renderToolCard;',
+      name: "shared card",
+      status: 0,
+    },
+    {
+      code: 'import { spawn } from "node:child_process"; export const child = spawn("true");',
+      name: "direct spawn remains restricted",
+      status: 1,
+    },
+  ]);
+});

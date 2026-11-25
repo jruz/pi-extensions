@@ -305,7 +305,11 @@ export default function (pi: ExtensionAPI): void {
 
   pi.on("tool_call", async (event, ctx) => {
     const generation = hookStatus.currentGeneration();
-    const input = JSON.stringify(event);
+    const isBackgroundStart =
+      event.toolName === "background" && event.input["action"] === "start";
+    const input = JSON.stringify(
+      isBackgroundStart ? { ...event, toolName: "bash" } : event,
+    );
     const result = await runPreToolUse(hookStatus, ctx, generation, input);
     if (!hookStatus.isSessionActive(generation)) return { block: false };
     if (result.status === "failure") {
