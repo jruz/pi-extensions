@@ -1,3 +1,4 @@
+import { hash } from "node:crypto";
 import type { Stats } from "node:fs";
 import {
   appendFile,
@@ -16,6 +17,10 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { parseColor, truncateToWidth } from "@earendil-works/pi-tui";
+import { missingKeyMessage, resolveAccount } from "./deepseek/account.ts";
+import { fetchBalance, type Balance } from "./deepseek/balance.ts";
+import { DEEPSEEK_PROVIDER } from "./deepseek/config.ts";
+import { isPeakHour, spendForUsage } from "./deepseek/pricing.ts";
 import { PI_LOG_DIRECTORY } from "./shared/log-path.ts";
 const CODEX_PROVIDER = "openai-codex";
 const USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
@@ -28,6 +33,11 @@ const USAGE_CACHE_PATH = resolve(
   homeDirectory,
   ".cache/pi/statusline-codex-usage-cache.json",
 );
+const CURRENCY_PREFIXES: Readonly<Record<string, string>> = {
+  CNY: "¥",
+  EUR: "€",
+  USD: "$",
+};
 const PROGRESS_WIDTH = 10;
 const LEFT_COLUMN_WIDTH = 35;
 const CENTER_COLUMN_WIDTH = 22;
@@ -71,19 +81,19 @@ type PromptCacheUsage = Readonly<{
 }>;
 
 type FooterState = Readonly<{
-  usage: ModuleState<UsageLimits>;
+  balance: ModuleState<Balance>;
   plan: PlanState;
   promptCache: PromptCacheUsage | undefined;
+  usage: ModuleState<UsageLimits>;
 }>;
 
 const readPromptCache = (
   message: AssistantMessage,
 ): PromptCacheUsage | undefined => {
-  if (message.provider !== CODEX_PROVIDER) return undefined;
   if (message.stopReason === "error" || message.stopReason === "aborted")
     return undefined;
   const cached = message.usage.cacheRead;
-  const total = message.usage.input + cached;
+  const total = message.usage.input + cached + message.usage.cacheWrite;
   return total === 0 ? undefined : { cached, total };
 };
 
@@ -98,6 +108,23 @@ const latestPromptCache = (
         : undefined,
     )
     .findLast((usage) => usage !== undefined);
+
+const deepseekMessages = (ctx: ExtensionContext): AssistantMessage[] =>
+  ctx.sessionManager
+    .getBranch()
+    .flatMap((entry) =>
+      entry.type === "message" &&
+      entry.message.role === "assistant" &&
+      entry.message.provider === DEEPSEEK_PROVIDER
+        ? [entry.message]
+        : [],
+    );
+
+export const sessionSpend = (ctx: ExtensionContext): number =>
+  deepseekMessages(ctx).reduce(
+    (total, message) => total + spendForUsage(message.usage, message.timestamp),
+    0,
+  );
 
 const clampPercent = (percent: number): number => {
   const bounded = Math.min(100, percent);
@@ -126,6 +153,20 @@ export const formatTokens = (tokens: number): string => {
   if (tokens < 999_500) return `${Math.round(tokens / 1000)}k`;
   return `${(tokens / 1_000_000).toFixed(1)}m`;
 };
+
+const trimTrailingZeros = (text: string): string =>
+  text.replace(/0+$/, "").replace(/\.$/, "");
+
+export const formatMoney = (amount: number): string => {
+  if (amount >= 0.01) return `$${amount.toFixed(2)}`;
+  const precision = amount.toFixed(6);
+  return `$${trimTrailingZeros(precision)}`;
+};
+
+export const currencyPrefix = (currency: string): string =>
+  Object.hasOwn(CURRENCY_PREFIXES, currency)
+    ? `${CURRENCY_PREFIXES[currency]}`
+    : `${currency} `;
 
 export const parsePlanProgress = (content: string): PlanProgress => {
   const matches = content.match(/^\s*- \[[ xX]\]/gm);
@@ -202,15 +243,20 @@ const readUsageCache = async (
 
 const writeUsageCache = async (
   cachePath: string,
-  limits: UsageLimits,
+  payload: Readonly<Record<string, unknown>>,
 ): Promise<void> => {
   const cacheDirectory = resolve(cachePath, "..");
   await mkdir(cacheDirectory, { recursive: true });
   const temporaryPath = `${cachePath}.${process.pid}.tmp`;
-  const content = JSON.stringify({ fetchedAt: Date.now(), limits });
+  const content = JSON.stringify({ fetchedAt: Date.now(), ...payload });
   await writeFile(temporaryPath, content, "utf8");
   await rename(temporaryPath, cachePath);
 };
+
+type BalanceSnapshot = Readonly<{
+  accountHash: string;
+  expiresAt: number;
+}>;
 
 const releaseUsageLock = async (lockPath: string): Promise<void> => {
   await rm(lockPath, { force: true, recursive: true });
@@ -370,16 +416,27 @@ type ModelColor = "accent" | "warning" | "error" | "purple";
 
 export const modelColor = (model: string): ModelColor => {
   if (model.endsWith("-terra")) return "accent";
+  if (model.endsWith("-luna")) return "accent";
   if (model.endsWith("-sol")) return "warning";
   if (model.endsWith("-astra")) return "error";
+  if (model.includes("vision")) return "purple";
+  if (model.endsWith("-flash")) return "accent";
+  if (model.endsWith("-pro")) return "warning";
   return "purple";
 };
 
 const modelPrefix = /^gpt-[^-]+(?:-|$)/;
+const DEEPSEEK_PREFIX = "deepseek-";
 
 export const modelNameParts = (
   model: string,
 ): Readonly<{ prefix: string; suffix: string; color: ModelColor }> => {
+  if (model.startsWith(DEEPSEEK_PREFIX))
+    return {
+      color: modelColor(model),
+      prefix: "",
+      suffix: model.slice(DEEPSEEK_PREFIX.length),
+    };
   const match = modelPrefix.exec(model);
   if (match === null)
     return { color: modelColor(model), prefix: model, suffix: "" };
@@ -504,11 +561,69 @@ const renderUsage = (
   return `${theme.fg("muted", `${label}:`)} ${bar} ${details}`;
 };
 
+type FooterTheme = Parameters<
+  NonNullable<Parameters<NonNullable<ExtensionContext["ui"]["setFooter"]>>[0]>
+>[1];
+
+const renderSpent = (theme: FooterTheme, spend: number): string => {
+  const amount = formatMoney(spend);
+  const now = Date.now();
+  const value = isPeakHour(now)
+    ? theme.fg("warning", amount)
+    : theme.fg("text", amount);
+  return `${theme.fg("muted", "Spent:")} ${value}`;
+};
+
+const renderBalance = (
+  theme: FooterTheme,
+  state: ModuleState<Balance>,
+): string => {
+  const label = theme.fg("muted", "Balance:");
+  if (state.status === "error") return `${label} ${theme.fg("error", "err")}`;
+  if (state.status === "loading") return `${label} ${theme.fg("text", "...")}`;
+  if (!state.value.is_available)
+    return `${label} ${theme.fg("error", "unavailable")}`;
+  const infos = state.value.balance_infos;
+  const info = infos.find((entry) => entry.currency === "USD") ?? infos.at(0);
+  if (info === undefined)
+    return `${label} ${theme.fg("text", "not-available")}`;
+  const amount = `${currencyPrefix(info.currency)}${info.total_balance}`;
+  return `${label} ${theme.fg("text", amount)}`;
+};
+
+const renderUsageRows = (
+  ctx: ExtensionContext,
+  theme: FooterTheme,
+  state: FooterState,
+): Readonly<{ first: string; second: string }> => {
+  if (ctx.model?.provider === DEEPSEEK_PROVIDER) {
+    const spend = sessionSpend(ctx);
+    return {
+      first: renderSpent(theme, spend),
+      second: renderBalance(theme, state.balance),
+    };
+  }
+  const fiveHour =
+    state.usage.status === "success" ? state.usage.value.fiveHour : undefined;
+  const weekly =
+    state.usage.status === "success" ? state.usage.value.weekly : undefined;
+  return {
+    first: renderUsage(theme, "5h", state.usage, fiveHour),
+    second: renderUsage(theme, "7d", state.usage, weekly),
+  };
+};
+
+const accountName = (
+  ctx: ExtensionContext,
+  extensionStatuses: ReadonlyMap<string, string>,
+): string | undefined =>
+  ctx.model?.provider === DEEPSEEK_PROVIDER
+    ? extensionStatuses.get("deepseek-account")
+    : extensionStatuses.get("codex-account-swap");
+
 const renderFooter = (
   ctx: ExtensionContext,
-  theme: Parameters<
-    NonNullable<Parameters<NonNullable<ExtensionContext["ui"]["setFooter"]>>[0]>
-  >[1],
+  theme: FooterTheme,
   state: FooterState,
   width: number,
   reportError: (module: string, operation: string, error: unknown) => void,
@@ -596,12 +711,7 @@ const renderFooter = (
       ? thinkingState.value
       : theme.fg("error", "err");
   const thinkingText = `${theme.fg("muted", "Thinking:")} ${thinkingValue}`;
-  const fiveHour =
-    state.usage.status === "success" ? state.usage.value.fiveHour : undefined;
-  const weekly =
-    state.usage.status === "success" ? state.usage.value.weekly : undefined;
   const promptCache = (() => {
-    if (ctx.model?.provider !== CODEX_PROVIDER) return "";
     const label = theme.fg("muted", "Cache:");
     const usage = state.promptCache;
     const percent =
@@ -617,14 +727,13 @@ const renderFooter = (
   const left = renderColumn(context, LEFT_COLUMN_WIDTH);
   const center = renderColumn(modelText, CENTER_COLUMN_WIDTH);
   const centerSecond = renderColumn(thinkingText, CENTER_COLUMN_WIDTH);
-  const right = renderUsage(theme, "5h", state.usage, fiveHour);
-  const rightSecond = renderUsage(theme, "7d", state.usage, weekly);
-  const first = `${left}${center}${right}`;
-  const second = `${renderColumn(promptCache, LEFT_COLUMN_WIDTH)}${centerSecond}${rightSecond}`;
+  const usageRows = renderUsageRows(ctx, theme, state);
+  const first = `${left}${center}${usageRows.first}`;
+  const second = `${renderColumn(promptCache, LEFT_COLUMN_WIDTH)}${centerSecond}${usageRows.second}`;
   const renderForeground = (color: RuntimeColor, text: string): string =>
     theme.fg(color, text);
   const hookStatus = extensionStatuses.get("agent-hooks");
-  const accountStatus = extensionStatuses.get("codex-account-swap");
+  const accountStatus = accountName(ctx, extensionStatuses);
   const third = renderPlanLine(
     renderForeground,
     ctx.cwd,
@@ -695,7 +804,13 @@ export default function (pi: ExtensionAPI): void {
   pi.events.on("codex-account-swap:changed", () => {
     accountChanged();
   });
-  pi.on("model_select", () => {
+  pi.on("model_select", (event, ctx) => {
+    const wasDeepSeek = event.previousModel?.provider === DEEPSEEK_PROVIDER;
+    const isDeepSeek = event.model.provider === DEEPSEEK_PROVIDER;
+    if (wasDeepSeek !== isDeepSeek) {
+      startSession(ctx, false);
+      return;
+    }
     requestRender();
   });
   pi.on("thinking_level_select", () => {
@@ -759,6 +874,7 @@ export default function (pi: ExtensionAPI): void {
       renderSession();
     };
     let state: FooterState = {
+      balance: { status: "loading" },
       plan: { status: "loading" },
       promptCache: latestPromptCache(ctx),
       usage: { status: "loading" },
@@ -815,7 +931,7 @@ export default function (pi: ExtensionAPI): void {
 
     refreshPlan = refreshPlanForSession;
 
-    const refresh = async (): Promise<void> => {
+    const refreshCodexUsage = async (): Promise<void> => {
       if (isStopped() || refreshInFlight) return;
       refreshInFlight = true;
       if (refreshTimer !== undefined) clearTimeout(refreshTimer);
@@ -877,7 +993,7 @@ export default function (pi: ExtensionAPI): void {
           controller.signal,
         );
         if (isStopped()) return;
-        await writeUsageCache(cachePath, limits);
+        await writeUsageCache(cachePath, { limits });
         if (isStopped()) return;
         state = {
           ...state,
@@ -900,8 +1016,50 @@ export default function (pi: ExtensionAPI): void {
       }
     };
 
-    refreshLimits = refresh;
+    let snapshot: BalanceSnapshot | undefined;
+    const setBalance = (balance: ModuleState<Balance>): void => {
+      state = { ...state, balance };
+      render();
+    };
+    const refreshDeepSeekBalance = async (): Promise<void> => {
+      if (isStopped() || refreshInFlight) return;
+      refreshInFlight = true;
+      if (refreshTimer !== undefined) clearTimeout(refreshTimer);
+      let refreshDelay = USAGE_TTL_MS;
+      try {
+        const account = await resolveAccount(ctx.modelRegistry);
+        if (isStopped()) return;
+        if (account === undefined) throw new Error(missingKeyMessage);
+        const identity = JSON.stringify([account.baseUrl, account.apiKey]);
+        const accountHash = hash("sha256", identity);
+        const now = Date.now();
+        if (snapshot?.accountHash === accountHash && snapshot.expiresAt > now) {
+          refreshDelay = snapshot.expiresAt - now;
+          return;
+        }
+        snapshot = undefined;
+        setBalance({ status: "loading" });
+        const balance = await fetchBalance(account, controller.signal);
+        if (isStopped()) return;
+        snapshot = { accountHash, expiresAt: Date.now() + USAGE_TTL_MS };
+        setBalance({ status: "success", value: balance });
+      } catch (error) {
+        if (isStopped()) return;
+        snapshot = undefined;
+        setBalance({ message: "balance refresh failed", status: "error" });
+        await reportStatusError("balance", "refresh", error);
+      } finally {
+        refreshInFlight = false;
+        scheduleRefresh(refreshDelay);
+      }
+    };
 
+    const refresh = (): Promise<void> =>
+      ctx.model?.provider === DEEPSEEK_PROVIDER
+        ? refreshDeepSeekBalance()
+        : refreshCodexUsage();
+
+    refreshLimits = refresh;
     ctx.ui.setFooter((tui, theme, footerData) => {
       renderSession = () => {
         tui.requestRender();

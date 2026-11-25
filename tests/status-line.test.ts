@@ -4,8 +4,10 @@ import { resolvePiLogDirectory } from "../extensions/shared/log-path.ts";
 import {
   formatDisplayPath,
   formatDuration,
+  formatMoney,
   formatPercent,
   formatTokens,
+  currencyPrefix,
   contextBarColor,
   modelColor,
   modelNameParts,
@@ -61,6 +63,58 @@ describe("status line formatting", () => {
     expect(astra).toBe("error");
     expect(other).toBe("purple");
     expect(extended).toBe("purple");
+  });
+
+  test("colors DeepSeek models", () => {
+    const flash = modelColor("deepseek-flash");
+    const pro = modelColor("deepseek-v4-pro");
+    const vision = modelColor("deepseek-v4-flash-vision-exp");
+    expect(flash).toBe("accent");
+    expect(pro).toBe("warning");
+    expect(vision).toBe("purple");
+  });
+
+  test("colors luna like flash", () => {
+    const luna = modelColor("gpt-6-luna");
+    const flash = modelColor("deepseek-flash");
+    const parts = modelNameParts("gpt-6-luna");
+    expect(luna).toBe("accent");
+    expect(luna).toBe(flash);
+    expect(parts).toEqual({
+      color: "accent",
+      prefix: "gpt-6-",
+      suffix: "luna",
+    });
+  });
+
+  test("drops the DeepSeek prefix from model names", () => {
+    const flash = modelNameParts("deepseek-flash");
+    const pro = modelNameParts("deepseek-v4-pro");
+    const vision = modelNameParts("deepseek-v4-flash-vision-exp");
+    expect(flash).toEqual({ color: "accent", prefix: "", suffix: "flash" });
+    expect(pro).toEqual({ color: "warning", prefix: "", suffix: "v4-pro" });
+    expect(vision).toEqual({
+      color: "purple",
+      prefix: "",
+      suffix: "v4-flash-vision-exp",
+    });
+  });
+
+  test("formats money and currency prefixes", () => {
+    const small = formatMoney(0.0042);
+    const tiny = formatMoney(0.0000288);
+    const regular = formatMoney(1.5);
+    const usd = currencyPrefix("USD");
+    const cny = currencyPrefix("CNY");
+    const eur = currencyPrefix("EUR");
+    const other = currencyPrefix("GBP");
+    expect(small).toBe("$0.0042");
+    expect(tiny).toBe("$0.000029");
+    expect(regular).toBe("$1.50");
+    expect(usd).toBe("$");
+    expect(cny).toBe("¥");
+    expect(eur).toBe("€");
+    expect(other).toBe("GBP ");
   });
 
   test("colors model prefix and suffix independently", () => {

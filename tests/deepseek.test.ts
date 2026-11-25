@@ -12,6 +12,7 @@ import {
 import { expect, it, vi } from "vitest";
 import deepseek from "../extensions/deepseek/index.ts";
 import { logError } from "../extensions/shared/log.ts";
+import { withPiTmux } from "./fixtures/pi-tmux.ts";
 
 vi.mock("../extensions/shared/log.ts", () => ({
   logError: vi.fn<typeof logError>().mockResolvedValue(undefined),
@@ -113,3 +114,23 @@ it.each(["success", "failure"])(
     }
   },
 );
+
+it("renders estimated DeepSeek spend and a fixture balance in Pi's tmux footer", async () => {
+  const cwd = process.cwd();
+  const args = [
+    "--extension",
+    "tests/fixtures/deepseek-tui.ts",
+    "--extension",
+    "extensions/deepseek/index.ts",
+    "--extension",
+    "extensions/status-line.ts",
+    "--model",
+    "deepseek/deepseek-flash",
+    "--no-tools",
+  ];
+  await withPiTmux({ args, cols: 100, cwd, rows: 24 }, async (pane) => {
+    await expect
+      .poll(() => pane.capture(false), { timeout: 4000 })
+      .toMatch(/Model: flash +Spent: \$0\nCache: .*Balance: \$12\.34/u);
+  });
+});

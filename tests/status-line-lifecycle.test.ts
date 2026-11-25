@@ -32,6 +32,7 @@ import {
   type Component,
 } from "@earendil-works/pi-tui";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { writeBaseUrl } from "../extensions/deepseek/config.ts";
 import statusLine from "../extensions/status-line.ts";
 import { PI_LOG_DIRECTORY } from "../extensions/shared/log-path.ts";
 
@@ -69,6 +70,7 @@ const setup = async (provider = "faux") => {
   const root = tmpdir();
   const prefix = join(root, "pi-footer-session-");
   const directory = await mkdtemp(prefix);
+  vi.stubEnv("PI_CODING_AGENT_DIR", directory);
   const settingsManager = SettingsManager.inMemory({
     compaction: { enabled: false },
     retry: { enabled: false },
@@ -111,6 +113,12 @@ const setup = async (provider = "faux") => {
   const runner = session.extensionRunner;
   const registry = runner.getModelRegistry();
   const auth = vi.spyOn(registry, "getProviderAuth");
+  const deepseek = fauxProvider({
+    models: [{ id: "footer-test" }],
+    provider: "deepseek",
+  });
+  modelRuntime.registerNativeProvider(deepseek.provider);
+  const deepseekModel = deepseek.getModel();
   auth.mockResolvedValue({ auth: { apiKey: "synthetic-test-token" } });
   initTheme("dark", false);
   const ui = runner.getUIContext();
@@ -156,6 +164,7 @@ const setup = async (provider = "faux") => {
   vi.useFakeTimers();
   return {
     auth,
+    deepseekModel,
     errors,
     events,
     footers,
@@ -178,6 +187,7 @@ afterEach(async () => {
   await Promise.all(actions);
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   await rm(home, { force: true, recursive: true });
 });
@@ -191,6 +201,25 @@ const renderFooter = (footers: Footer[]): string => {
   if (footer === undefined) throw new Error("test: no footer");
   const lines = footer.render(120);
   return lines.join("\n");
+};
+
+const balanceResponse = (amount: string): Response =>
+  Response.json({
+    balance_infos: [
+      {
+        currency: "USD",
+        granted_balance: "0.00",
+        topped_up_balance: amount,
+        total_balance: amount,
+      },
+    ],
+    is_available: true,
+  });
+
+const expectBalance = (footers: Footer[], amount: string): void => {
+  const footer = renderFooter(footers);
+  const plain = stripVTControlCharacters(footer);
+  expect(plain).toContain(`Balance: ${amount}`);
 };
 
 describe("status line lifecycle", () => {
@@ -643,6 +672,219 @@ describe("status line lifecycle", () => {
     const cleared = renderFooter(runtime.footers);
     const plainCleared = stripVTControlCharacters(cleared);
     expect(plainCleared).toMatch(/Process:$/u);
+    expect(runtime.errors).not.toHaveBeenCalled();
+  });
+
+  it("shows session spend and balance instead of plan windows for DeepSeek", async () => {
+    const runtime = await setup("deepseek");
+    runtime.statuses.set("deepseek-account", "DeepSeek");
+    const response = balanceResponse("11.83");
+    fetchMock.mockResolvedValueOnce(response);
+    await runtime.start("tui");
+    await vi.waitFor(() => {
+      expectBalance(runtime.footers, "$11.83");
+    });
+    const message: AssistantMessage = {
+      api: "openai-completions",
+      content: [],
+      model: "deepseek-flash",
+      provider: "deepseek",
+      role: "assistant",
+      stopReason: "stop",
+      timestamp: Date.UTC(2026, 0, 5, 5, 0),
+      usage: {
+        cacheRead: 0.003,
+        cacheWrite: 0,
+        cost: {
+          cacheRead: 0.003,
+          cacheWrite: 0,
+          input: 0.15,
+          output: 0.6,
+          total: 0.753,
+        },
+        input: 1,
+        output: 1,
+        totalTokens: 3,
+      },
+    };
+    runtime.sessionManager.appendMessage(message);
+    const footer = renderFooter(runtime.footers);
+    const plain = stripVTControlCharacters(footer);
+    const rows = plain.split("\n");
+    expect(rows[0]).toContain("Spent: $0.75");
+    expect(rows[1]).toContain("Balance: $11.83");
+    expect(rows[0]).not.toContain("5h");
+    expect(rows[1]).not.toContain("7d");
+    expect(rows[3]).toContain("Account: DeepSeek");
+    expect(runtime.auth).toHaveBeenCalledWith("deepseek");
+    expect(runtime.errors).not.toHaveBeenCalled();
+  });
+
+  it("refreshes DeepSeek immediately when leaving a pending Codex request", async () => {
+    const runtime = await setup("openai-codex");
+    const pending = Promise.withResolvers<Response>();
+    fetchMock.mockReturnValueOnce(pending.promise);
+    const balance = balanceResponse("8.00");
+    fetchMock.mockResolvedValueOnce(balance);
+    await runtime.start("tui");
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledOnce();
+    });
+    const codexSignal = fetchMock.mock.calls[0]?.[1]?.signal;
+    await runtime.session.setModel(runtime.deepseekModel);
+    await vi.waitFor(() => {
+      expectBalance(runtime.footers, "$8.00");
+    });
+    expect(codexSignal?.aborted).toBe(true);
+    const result = usageResponse();
+    pending.resolve(result);
+  });
+
+  it("rechecks auth and endpoint before reusing an unexpired balance", async () => {
+    const runtime = await setup("deepseek");
+    const first = balanceResponse("8.00");
+    const second = balanceResponse("3.00");
+    const third = balanceResponse("5.00");
+    fetchMock
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(second)
+      .mockResolvedValueOnce(third);
+    await runtime.start("tui");
+    await vi.waitFor(() => {
+      expectBalance(runtime.footers, "$8.00");
+    });
+    const turn = () =>
+      runtime.runner.emitBoundary(
+        {
+          message: { content: "fixture", role: "user", timestamp: 0 },
+          messageEntryId: "fixture",
+          outcome: "completed",
+          toolResultEntryIds: [],
+          toolResults: [],
+          turnIndex: 0,
+          type: "turn_end",
+        },
+        () => ({
+          canContinue: false,
+          contextEntries: [],
+          contextMessages: [],
+          llmMessages: [],
+          pendingMessages: [],
+        }),
+      );
+    await turn();
+    await vi.waitFor(() => {
+      expect(runtime.auth).toHaveBeenCalledTimes(2);
+      const timers = vi.getTimerCount();
+      expect(timers).toBe(1);
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    runtime.auth.mockResolvedValue({ auth: { apiKey: "other-fixture-key" } });
+    await turn();
+    await vi.waitFor(() => {
+      expectBalance(runtime.footers, "$3.00");
+    });
+    expect(fetchMock.mock.calls[1]?.[1]?.headers).toEqual({
+      Authorization: "Bearer other-fixture-key",
+    });
+    await writeBaseUrl("https://deepseek.test/");
+    await turn();
+    await vi.waitFor(() => {
+      expectBalance(runtime.footers, "$5.00");
+    });
+    expect(fetchMock.mock.calls[2]?.[0]).toBe(
+      "https://deepseek.test/user/balance",
+    );
+    runtime.auth.mockResolvedValue(undefined);
+    await turn();
+    await vi.waitFor(() => {
+      expectBalance(runtime.footers, "err");
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("shows unavailable when the DeepSeek balance cannot be used", async () => {
+    const runtime = await setup("deepseek");
+    const response = Response.json({ balance_infos: [], is_available: false });
+    fetchMock.mockResolvedValueOnce(response);
+    await runtime.start("tui");
+    await vi.waitFor(() => {
+      expectBalance(runtime.footers, "unavailable");
+    });
+    const footer = renderFooter(runtime.footers);
+    const redError = runtime.theme.fg("error", "unavailable");
+    expect(footer).toContain(redError);
+    expect(runtime.errors).not.toHaveBeenCalled();
+  });
+
+  it("colors the spent value while DeepSeek peak hours are active", async () => {
+    const runtime = await setup("deepseek");
+    const response = Response.json({ balance_infos: [], is_available: true });
+    fetchMock.mockResolvedValueOnce(response);
+    await runtime.start("tui");
+    const message: AssistantMessage = {
+      api: "openai-completions",
+      content: [],
+      model: "deepseek-flash",
+      provider: "deepseek",
+      role: "assistant",
+      stopReason: "stop",
+      timestamp: Date.UTC(2026, 0, 5, 5, 0),
+      usage: {
+        cacheRead: 0,
+        cacheWrite: 0,
+        cost: {
+          cacheRead: 0,
+          cacheWrite: 0,
+          input: 0.5,
+          output: 0.2,
+          total: 0.7,
+        },
+        input: 1,
+        output: 1,
+        totalTokens: 2,
+      },
+    };
+    runtime.sessionManager.appendMessage(message);
+    const peakTime = Date.UTC(2026, 0, 5, 2, 0);
+    vi.setSystemTime(peakTime);
+    const peakFooter = renderFooter(runtime.footers);
+    const peakValue = runtime.theme.fg("warning", "$0.70");
+    expect(peakFooter).toContain(peakValue);
+    const offPeakTime = Date.UTC(2026, 0, 5, 5, 0);
+    vi.setSystemTime(offPeakTime);
+    const offPeakFooter = renderFooter(runtime.footers);
+    const offPeakValue = runtime.theme.fg("text", "$0.70");
+    expect(offPeakFooter).toContain(offPeakValue);
+    expect(offPeakFooter).not.toContain(peakValue);
+    expect(runtime.errors).not.toHaveBeenCalled();
+  });
+
+  it("counts cache writes in the prompt-cache share", async () => {
+    const runtime = await setup("deepseek");
+    await runtime.start("tui");
+    const message: AssistantMessage = {
+      api: "openai-completions",
+      content: [],
+      model: "deepseek-flash",
+      provider: "deepseek",
+      role: "assistant",
+      stopReason: "stop",
+      timestamp: Date.UTC(2026, 0, 5, 5, 0),
+      usage: {
+        cacheRead: 5000,
+        cacheWrite: 5000,
+        cost: { cacheRead: 0, cacheWrite: 0, input: 0, output: 0, total: 0 },
+        input: 0,
+        output: 0,
+        totalTokens: 10000,
+      },
+    };
+    await runtime.runner.emitMessageEnd({ message, type: "message_end" });
+    const footer = renderFooter(runtime.footers);
+    const plain = stripVTControlCharacters(footer);
+    const rows = plain.split("\n");
+    expect(rows[1]).toMatch(/^Cache: +\u2501{5}\u2500{5} +50% \(5k\)/u);
     expect(runtime.errors).not.toHaveBeenCalled();
   });
 });
