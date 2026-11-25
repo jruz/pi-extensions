@@ -19,7 +19,8 @@ Global Pi extensions, loaded explicitly from `~/dev/projects/agent-config/pi/set
 
 ## Runtimes
 
-- Extensions and their tests run on Node with Vitest; `engines` in `package.json` pins the version.
+- Extensions run on Node and use Vitest for tests.
+- `engines` in `package.json` pins the runtime versions.
 - Scripts run on Bun.
 - pnpm is the only package manager.
 

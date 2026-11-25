@@ -8,6 +8,7 @@
 
 `just mermaid-preview` starts the live-preview server and prints its URL.
 Select a Mermaid diagram or HTML page; both refresh every second when their source changes.
+
 Mermaid pages load Mermaid 11.12.0 from jsDelivr. HTML pages render without Mermaid.
 
 Render locally with `just mermaid-render`. Generated SVGs are ignored by Git.
@@ -16,13 +17,15 @@ Render locally with `just mermaid-render`. Generated SVGs are ignored by Git.
 ## Discovery and lifetime
 
 Peers are running conversations, not an archive. Each conversation owns a local Unix socket
-under `~/.pi/agent/messenger/v3/`. Identity and presence are queried from the live runtime;
+under `~/.pi/agent/messenger/v3/`. Different conversations in the same folder remain distinct peers.
+
+Identity and presence are queried from the live runtime;
 there are no heartbeat JSON records. Shutdown removes the endpoint. Startup and discovery
-prune endpoints left by crashed processes. Different conversations in the same folder
-remain distinct peers.
+prune endpoints left by crashed processes.
 
 Messages, inbox delivery state, and messenger history live in runtime memory.
 Offline sends fail. Reloading or resuming starts a fresh mailbox and does not replay old messages.
+
 Pi's ordinary conversation transcript can still contain previous chat and tool output.
 
 The old `v2/` archive is no longer read or written. Existing agents must reload to join the
@@ -40,17 +43,21 @@ are left untouched rather than deleting another running agent's data.
 
 The checkpoint also covers urgent messages already injected but not yet included in model context.
 Urgent delivery still uses Pi steering. Using `send` instead of `reply` cannot bypass the checkpoint.
+
 Batches exceeding tool output limits arrive in parts; drafts remain withheld until every part is read.
 Messages accepted after the submission checkpoint belong to the next delivery cycle.
 
 A successful send means queue acceptance, not proof of reading or task completion.
 Only an explicit reply acknowledges. Acknowledgment becomes visible in a runtime's history
-when that runtime receives the reply. Ordinary assistant text stays local.
+when that runtime receives the reply.
+
+Ordinary assistant text stays local.
 
 ## Reading the previews
 
 - A and B are distinct Pi conversations, even when project paths match.
-- Example UUIDs are full IDs; labels outside cards are not tool output.
+- Example UUIDs are full IDs.
+- Labels outside cards are not tool output.
 - Incoming messages identify the sender by conversation ID and full project path.
 - The first unsolicited incoming batch includes the messenger-skill introduction.
 - A withheld draft is a tool result, not an extra user-message injection.

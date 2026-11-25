@@ -48,7 +48,7 @@ oxlint-fix:
     sandbox pnpm exec oxlint --config .oxlintrc.json --fix .
 
 oxlint-rules-test:
-    sandbox pnpm run oxlint-rules-test
+    sandbox node --test .oxlint/*.test.ts
 
 skill-check:
     bun "$HOME/.pi/agent/skills/typescript/skill-check/main.ts"

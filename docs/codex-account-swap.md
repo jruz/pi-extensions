@@ -10,7 +10,9 @@ In `~/.pi/agent/auth.json`:
 - Each named value is a complete OAuth credential object.
 - `openai-codex` remains the active login Pi uses.
 
-Keep `type`, `access`, `refresh`, `expires`, and `accountId` in each named entry. Preserve any additional fields. The two entries must identify different accounts. The active login must match one of them. See the [storage schema](../extensions/codex-account-swap/storage.ts).
+Keep `type`, `access`, `refresh`, `expires`, and `accountId` in each named entry. Preserve any additional fields.
+
+The two entries must identify different accounts. The active login must match one of them. See the [storage schema](../extensions/codex-account-swap/storage.ts).
 
 Names come from the configured keys. No `name` field is needed inside the credential objects.
 
@@ -22,7 +24,9 @@ Names come from the configured keys. No `name` field is needed inside the creden
 
 Switch while idle. After a usage-limit error, swap accounts. A successful selection shows `Codex account swapped: <previous> -> <selected>` in the theme's warning color and automatically sends `continue` to resume the agent.
 
-The swap saves the active account's latest credentials to its named entry before replacing `openai-codex`. Updates use Pi's auth-file lock and a private atomic replacement. Other provider entries stay untouched. Pi detects the changed file on its next request.
+The swap saves the active account's latest credentials to its named entry before replacing `openai-codex`. Updates use Pi's auth-file lock and a private atomic replacement.
+
+Other provider entries stay untouched. Pi detects the changed file on its next request.
 
 Model names and conversation history stay unchanged. All Pi processes using this auth file share the active login. Stop other running turns before swapping.
 

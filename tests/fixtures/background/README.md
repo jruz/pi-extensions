@@ -1,6 +1,8 @@
 # Background backend probes
 
-These are prototypes, not a registered Pi tool. Commands are caller-supplied; none of the fixtures imports sandbox tooling. Dependency tooling and Vitest run through `sandbox`. The explicitly approved dependency-free host harness and its audited fixtures run directly with native Node; host tmux orchestration is separate from Vitest.
+These are prototypes, not a registered Pi tool. Commands are caller-supplied, and no fixture imports sandbox tooling. Dependency tooling and Vitest run through `sandbox`.
+
+The approved dependency-free host harness and its audited fixtures run directly with native Node. Host tmux orchestration is separate from Vitest.
 
 ## Dependency-free host integration tests
 
@@ -8,25 +10,42 @@ These are prototypes, not a registered Pi tool. Commands are caller-supplied; no
 just background-test /nix/store/a6wmp2d9v6s39lbsvsb8dssdahdbfc05-nodejs-24.14.1/bin/node
 ```
 
-Node 24 is required. The executable above is verified in this environment; if unavailable, re-establish an explicit Node 24 path rather than silently choosing another executable. The parameter is required because this repository's development shell exposes Node inside sandbox, not on the host PATH. The harness runs on the host and does not invoke sandbox or a package manager.
+Node 24 is required. The executable above is verified in this environment; if unavailable, re-establish an explicit Node 24 path rather than silently choosing another executable.
 
-The audited import graph consists of `scripts/background-test.ts`, `scripts/lib/log.ts`, `extensions/shared/validation.ts`, and the `fast.ts`, `flood.ts`, `worker.ts`, `capture.ts`, `launch-context.ts` fixtures with their local `log.ts` helper. All use only Node built-ins or dependency-free local modules. No Vitest, Zod, Pi SDK, Bun runner, or sandbox wrapper is loaded. `lifecycle.ts` imports external packages and is excluded from this harness.
+The parameter is required because this repository's development shell exposes Node inside sandbox, not on the host PATH. The harness runs on the host and does not invoke sandbox or a package manager.
+
+The audited import graph consists of `scripts/background-test.ts`, `scripts/lib/log.ts`, `extensions/shared/validation.ts`, and the `fast.ts`, `flood.ts`, `worker.ts`, `capture.ts`, `launch-context.ts` fixtures with their local `log.ts` helper. All use only Node built-ins or dependency-free local modules.
+
+No Vitest, Zod, Pi SDK, Bun runner, or sandbox wrapper is loaded. `lifecycle.ts` imports external packages and is excluded from this harness.
 
 `scripts/background-test.ts` uses Node built-ins and local validation/logging helpers. It executes the dependency-free `fast.ts` fixture with the same native Node executable, then tests an unwrapped Bash workload ignoring HUP/TERM/INT. It checks output/exit status, verifies launch process-group ownership, confirms that pane removal alone is insufficient, and escalates only that owned group.
 
-A second run injects an error after resistant-worker launch. A third injects failure while the gated worker and collector are active. Teardown confirms recorded groups, collector/detached-child PIDs, and both private server PIDs have exited before removing the private directory. A separate private control server remains alive during owned-job cleanup. The script is outside Vitest discovery and is not part of `just test`.
+A second run injects an error after resistant-worker launch. A third injects failure while the gated worker and collector are active.
+
+Teardown confirms recorded groups, collector/detached-child PIDs, and both private server PIDs have exited before removing the private directory. A separate private control server remains alive during owned-job cleanup. The script is outside Vitest discovery and is not part of `just test`.
 
 The permanent harness additionally verifies:
 
 - FIFO-gated `pipe-pane` capture of fast startup/final output and exit 3.
-- A 256 KiB flood completing with a 4096-byte rolling log, eviction offsets, independent reads, collector completion/exit, and 0700/0600 permissions. With its collector stopped before launch, the producer remains live after 300 ms with no captured output; resuming the collector allows completion within five seconds. This demonstrates backpressure for this fixture, not a measured universal tmux memory bound.
+- A 256 KiB flood in a 4096-byte rolling log.
+- Correct eviction offsets and independent reads.
+- Collector completion, exit, and 0700/0600 permissions.
+- A live producer with no captured output after 300 ms when the collector is stopped before launch.
+- Producer completion within five seconds after the collector resumes.
 - Shell quoting and tmux format escaping with apostrophe, percent, and Unicode characters in private paths.
 - Literal shell/key-looking text, Enter, handled Ctrl-C, fixture-specific Ctrl-D exit, and final output/exit 7.
 - Actual Linux util-linux `script` PTY attachment, targeted detach, and subsequent worker input.
-- Explicit cwd, retained server test-marker environment with `new-session -E`, and explicit session environment override. No unrelated environment values are inspected or printed.
-- Normal attached-child exit on pane removal; resistant owned-group escalation; deliberately detached child survival and explicit test-owned cleanup.
-- Interactive Bash job control creating a distinct foreground process group in the same pane session. Its resistant worker survives both pane removal and launch-group escalation; validating the foreground group against the pane session and explicitly escalating that group removes it.
+- Explicit working directory and session environment override.
+- Retained server test-marker environment with `new-session -E`.
+- Normal attached-child exit on pane removal.
+- Escalation of a resistant owned group.
+- Survival and explicit cleanup of a deliberately detached test child.
+- A distinct foreground group in the same pane session under Bash job control.
+- Survival of the foreground worker after pane removal and launch-group escalation.
+- Foreground-worker removal after validating its group against the pane session and escalating that group.
 - Collector write failure reported without stopping a responsive workload.
+
+No unrelated environment values are inspected or printed. The flood test shows fixture backpressure, not a universal tmux memory bound.
 
 The attachment harness explicitly selects Bash for util-linux `script`; inheriting the host Nushell caused a parse error during development. Attachment promises are observed immediately so a rejected client cannot bypass fixture teardown. This does not establish Pi lifecycle or macOS support.
 
@@ -85,11 +104,15 @@ The same launch sequence supports `fast.ts` (exit 3), `worker.ts OUTPUT_PATH` (i
 
 For a launched `worker.ts`, send text with `send-keys -l`, then send `Enter` separately. Inspect the fixture's private event file for its JSON-encoded input marker. Key names embedded in text must stay literal.
 
-Attach using the returned private socket and job session. Detach with the normal tmux prefix followed by `d`, or a targeted `detach-client -s job` from another host client. Check that the worker PID remains alive and subsequent input still works. The Linux probe used util-linux `script` to provide an actual client PTY; its input may include harness-generated NUL bytes, so literal-input assertions are separate from attachment assertions.
+Attach using the returned private socket and job session. Detach with the normal tmux prefix followed by `d`, or a targeted `detach-client -s job` from another host client. Check that the worker PID remains alive and subsequent input still works.
+
+The Linux probe used util-linux `script` to provide an actual client PTY; its input may include harness-generated NUL bytes, so literal-input assertions are separate from attachment assertions.
 
 For `stubborn.ts`, read its test-owned PID marker. Direct SIGTERM and SIGINT are ignored, but killing its owned session must remove the worker. A wrapper may react differently to terminal Ctrl-C than the inner worker; observe pane exit status/signal rather than assuming the worker handled it.
 
-The host probe also tested trusted `sleep` workers with an attached shell parent. Removing the owned session removed the attached child. An unwrapped Bash command ignoring HUP, TERM, and INT survived pane removal together with its `sleep` child. The known pane PID was verified as its process-group/session leader before removal; SIGKILL to that exact owned launch group removed both processes. Production therefore needs this small targeted escalation, not tmux-only cleanup or a general descendant supervisor.
+The host probe also tested trusted `sleep` workers with an attached shell parent. Removing the owned session removed the attached child.
+
+An unwrapped Bash command ignoring HUP, TERM, and INT survived pane removal together with its `sleep` child. The known pane PID was verified as its process-group/session leader before removal; SIGKILL to that exact owned launch group removed both processes. Production therefore needs this small targeted escalation, not tmux-only cleanup or a general descendant supervisor.
 
 A deliberate `setsid sleep` child survived pane removal, confirming that detached descendants are outside the guarantee; that exact test-owned child was explicitly terminated afterward. The sandboxed `retained-parent.ts` child disappeared on parent exit, which is wrapper behavior, not proof of generic tmux containment.
 
@@ -146,21 +169,41 @@ Success results are `{ ok: true, action, value }`; operational failures are `{ o
 
 A job snapshot contains `id` (opaque generated UUID), `name`, `command`, `cwd`, `state`, `logPath` (string or null when expired), `attachCommand`, and `exit`. States are `running`, `stopping`, `completed`, `failed`, `stopped`, and `cleanup_failed`; the last remains counted/live until cleanup is confirmed. Exit is a discriminated record: `running`, `code` with numeric `code`, `signal` with a reported `signal`, or `unknown`; never infer workload exit from an absent pane alone.
 
-- Start/stop/input return the job snapshot. Start acknowledges ownership, not readiness.
+- Start, stop, and input return the job snapshot.
+- Start acknowledges ownership, not readiness.
 - List returns `{ jobs: JobSnapshot[] }` in creation order.
-- Logs returns `{ job, text, nextCursor, availableFrom, availableTo, gapBytes, truncated, captureState, rawTerminal: true, encodingErrors }`. Capture state is `open`, `finished`, `failed`, or `expired`; failures are not empty successful reads.
-- Independent byte cursors start at 0. An evicted cursor advances to the first retained complete UTF-8 boundary and reports skipped bytes. A cursor beyond `availableTo` fails. Reads end at complete UTF-8 boundaries and obey both caller limits; malformed source bytes use replacement characters with `encodingErrors: true`.
-- Terminal logs retain ANSI/control sequences; redraws are not pristine application log lines or separate stdout/stderr streams.
+- Logs returns `{ job, text, nextCursor, availableFrom, availableTo, gapBytes, truncated, captureState, rawTerminal: true, encodingErrors }`.
+- Capture state is `open`, `finished`, `failed`, or `expired`.
+- Capture failures are not empty successful reads.
+- Independent byte cursors start at 0.
+- An evicted cursor advances to the first retained complete UTF-8 boundary and reports skipped bytes.
+- A cursor beyond `availableTo` fails.
+- Reads end at complete UTF-8 boundaries and obey both caller limits.
+- Malformed source bytes use replacement characters with `encodingErrors: true`.
+- Terminal logs retain ANSI and control sequences.
+- Redraws are not clean application log lines or separate stdout and stderr streams.
 
 ### Execution and ownership
 
 Require an explicit absolute Bash executable via extension configuration (`--background-shell`); validate it at runtime startup, never fall back to Pi Bash settings or another shell. Invoke it with `--noprofile --norc -c COMMAND`, passed as argv. The dependency-free host harness currently resolves trusted Bash from PATH and supplies its launch argv explicitly; production configuration is separate.
 
-Use a private socket and `/dev/null` tmux config. Each job has one owned session; use a FIFO launch gate until persistent capture is installed. Use `new-session -E`, disable `update-environment`, and pass current execution cwd explicitly. Jobs inherit the private server's initial runtime environment snapshot; later tmux clients do not refresh it. Session-specific test-marker overrides were proven, but an arbitrary environment override is not part of the tool schema. Never inspect or print inherited environment values.
+Use a private socket and `/dev/null` tmux config. Each job has one owned session; use a FIFO launch gate until persistent capture is installed.
 
-Verify the pane PID is the owned launch process-group/session leader before acknowledging launch. Graceful stop sends terminal Ctrl-C to the attached workload. Snapshot the terminal's current foreground group before that request and immediately before pane removal; accept a group only when its leader and session ID match the known pane session. After the graceful deadline, remove the owned session and escalate only those verified foreground groups and the launch group if still alive. Never enumerate arbitrary descendants or accept a caller-supplied PID. Interactive job control requires this foreground-group check: launch-group escalation alone is insufficient even though the workload has not detached. Commands must stay attached; daemonized/`setsid` descendants are outside ownership. Failure teardown must attempt every known resource even when another cleanup fails. A failed cleanup remains visible.
+Use `new-session -E`, disable `update-environment`, and pass current execution cwd explicitly. Jobs inherit the private server's initial runtime environment snapshot; later tmux clients do not refresh it.
 
-The manual attach command names only the returned private socket/session. Detach leaves the job running. Graceful Pi quit removes owned jobs/server; conversation replacement preserves them. Crash recovery is not provided: after SIGKILL, returned attachment information is the manual intervention path.
+Session-specific test-marker overrides were proven, but an arbitrary environment override is not part of the tool schema. Never inspect or print inherited environment values.
+
+Verify the pane PID is the owned launch process-group/session leader before acknowledging launch. Graceful stop sends terminal Ctrl-C to the attached workload.
+
+Snapshot the terminal's current foreground group before that request and immediately before pane removal; accept a group only when its leader and session ID match the known pane session. After the graceful deadline, remove the owned session and escalate only those verified foreground groups and the launch group if still alive. Never enumerate arbitrary descendants or accept a caller-supplied PID.
+
+Interactive job control requires this foreground-group check: launch-group escalation alone is insufficient even though the workload has not detached. Commands must stay attached; daemonized/`setsid` descendants are outside ownership.
+
+Failure teardown must attempt every known resource even when another cleanup fails. A failed cleanup remains visible.
+
+The manual attach command names only the returned private socket/session. Detach leaves the job running.
+
+Graceful Pi quit removes owned jobs/server; conversation replacement preserves them. Crash recovery is not provided: after SIGKILL, returned attachment information is the manual intervention path.
 
 ### Limits and deadlines
 
@@ -179,16 +222,24 @@ The manual attach command names only the returned private socket/session. Detach
 | Collector drain            | 2 seconds after pane removal; error and targeted collector teardown if drain fails                                                         |
 | Directory/files            | 0700/0600, job IDs generated internally, no caller-supplied tmux targets or log paths                                                      |
 
-Aggregate budgeting includes active captures before acknowledging launch; an expired terminal log returns `expired_logs`, not empty text. Production tests must enforce the metadata and total directory budgets as well as payload bounds. Capacity/write failure must mark capture failed and release the pipe without killing an otherwise healthy workload. The observed stopped collector backpressures its attached producer; v1 does not promise that a stalled filesystem leaves producers unaffected.
+Aggregate budgeting includes active captures before acknowledging launch; an expired terminal log returns `expired_logs`, not empty text. Production tests must enforce the metadata and total directory budgets as well as payload bounds.
+
+Capacity/write failure must mark capture failed and release the pipe without killing an otherwise healthy workload. The observed stopped collector backpressures its attached producer; v1 does not promise that a stalled filesystem leaves producers unaffected.
 
 ### Feasibility findings
 
 The tmux approach is feasible on the observed Linux/tmux 3.7c/Node 24.14.1 stack with a launch gate, separate bounded collector, and small verified launch/foreground-group escalation. Tmux-only pane deletion does not provide the cleanup contract. No sandbox-specific behavior or general descendant supervisor is needed for the documented attached-job boundary.
 
-Production tests must still establish transactional log publication/cursors, UTF-8 boundaries, aggregate/temporary-file accounting, drain deadlines, launch cancellation/concurrency, foreground-group handoff during the stop interval, and real background-job Pi lifecycle behavior. The prototype collector rewrites a bounded file per chunk; it must not be copied as a transactional production reader. A stalled collector test establishes local backpressure, not exact tmux buffer memory limits or every filesystem failure mode. Linux attachment uses util-linux `script`; a macOS harness needs its native PTY invocation and remains unverified. Do not advertise macOS support as passing.
+Production tests must still establish transactional log publication/cursors, UTF-8 boundaries, aggregate/temporary-file accounting, drain deadlines, launch cancellation/concurrency, foreground-group handoff during the stop interval, and real background-job Pi lifecycle behavior.
+
+The prototype collector rewrites a bounded file per chunk; it must not be copied as a transactional production reader. A stalled collector test establishes local backpressure, not exact tmux buffer memory limits or every filesystem failure mode.
+
+Linux attachment uses util-linux `script`; a macOS harness needs its native PTY invocation and remains unverified. Do not advertise macOS support as passing.
 
 Phase 1 review must approve these findings before production registration. No built-in Bash or installed Pi files were changed.
 
 ## Evidence limits
 
-Observed on Linux with tmux 3.7c, Node 24, and Pi 0.85.1. macOS remains unverified. The rolling collector is a feasibility prototype: it rewrites a bounded file per chunk and is not a transactional cursor reader. Slow-disk backlog, capture deadlines, UTF-8-safe cursor decoding, aggregate limits, and lifecycle control of real background jobs still need production tests.
+Observed on Linux with tmux 3.7c, Node 24, and Pi 0.85.1. macOS remains unverified.
+
+The rolling collector is a feasibility prototype: it rewrites a bounded file per chunk and is not a transactional cursor reader. Slow-disk backlog, capture deadlines, UTF-8-safe cursor decoding, aggregate limits, and lifecycle control of real background jobs still need production tests.

@@ -53,13 +53,19 @@ THE messenger SHALL treat only explicit replies as acknowledgments.
 - Conversation entity: session UUID, runtime UUID, project path, presence (`idle`, `busy`).
 - Message entity: message UUID, sender identity/path, recipient identity, text, priority, optional reply target, timestamp.
 - Inbox entry: message plus delivery stage (`waiting`, `injected`, `checkpoint`, `read`).
-- Runtime lifecycle: `running` → `stopped`; restarting creates a new runtime.
-- Message lifecycle: `waiting` → `injected` or `checkpoint` → `read`; runtime shutdown discards all entries.
+- Runtime lifecycle: `running` → `stopped`.
+- Restarting creates a new runtime.
+- Message lifecycle: `waiting` → `injected` or `checkpoint` → `read`.
+- Runtime shutdown discards all entries.
 - Commands: register, receive, deliver batch, submit draft, record model context, stop.
 - Queries: identity, live peers, current-runtime history.
 - Calculations: batching, formatting, reply validation, acknowledgment status.
-- Failures: invalid UUID/text/reply target, duplicate ownership, offline recipient, replaced runtime, transport failure, Pi injection failure. Failures are reported rather than converted into successful sends.
-- Invariants: only read incoming messages may be replied to; withholding a draft sends nothing; retries never automatically submit the withheld text; pending messages remain private to the owning runtime.
+- Failures: invalid UUID/text/reply target, duplicate ownership, offline recipient, replaced runtime, transport failure, Pi injection failure.
+- Failures are reported rather than converted into successful sends.
+- Only read incoming messages may be replied to.
+- Withholding a draft sends nothing.
+- Retries never automatically submit the withheld text.
+- Pending messages remain private to the owning runtime.
 
 ## Workflows
 
