@@ -1,15 +1,4 @@
-import { hash } from "node:crypto";
-import type { Stats } from "node:fs";
-import {
-  appendFile,
-  mkdir,
-  readFile,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
-import { homedir } from "node:os";
+import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type {
@@ -17,12 +6,23 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { parseColor, truncateToWidth } from "@earendil-works/pi-tui";
-import { CLAUDE_PROVIDER, fetchClaudeUsage } from "./claude/usage.ts";
+import { z } from "zod";
+import { CLAUDE_PROVIDER, claudeUsageSource } from "./claude/usage.ts";
 import { missingKeyMessage, resolveAccount } from "./deepseek/account.ts";
-import { fetchBalance, type Balance } from "./deepseek/balance.ts";
+import {
+  balanceSchema,
+  balanceSource,
+  type Balance,
+} from "./deepseek/balance.ts";
 import { DEEPSEEK_PROVIDER } from "./deepseek/config.ts";
 import { isPeakHour, spendForUsage } from "./deepseek/pricing.ts";
 import { PI_LOG_DIRECTORY } from "./shared/log-path.ts";
+import {
+  rateLimitFailure,
+  readUsage,
+  type UsageFetchResult,
+  type UsageSource,
+} from "./shared/usage-cache.ts";
 const CODEX_PROVIDER = "openai-codex";
 const usageProvider = (provider: string | undefined): string => {
   if (provider === CLAUDE_PROVIDER || provider === DEEPSEEK_PROVIDER)
@@ -30,15 +30,8 @@ const usageProvider = (provider: string | undefined): string => {
   return CODEX_PROVIDER;
 };
 const USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
-const USAGE_TTL_MS = 60 * 1000;
+const USAGE_TTL_MS = 30 * 1000;
 const USAGE_TIMEOUT_MS = 10 * 1000;
-const USAGE_LOCK_TTL_MS = 30 * 1000;
-const USAGE_LOCK_RETRY_MS = 1000;
-const homeDirectory = homedir();
-const USAGE_CACHE_PATH = resolve(
-  homeDirectory,
-  ".cache/pi/statusline-codex-usage-cache.json",
-);
 const CURRENCY_PREFIXES: Readonly<Record<string, string>> = {
   CNY: "¥",
   EUR: "€",
@@ -49,16 +42,20 @@ const LEFT_COLUMN_WIDTH = 35;
 const CENTER_COLUMN_WIDTH = 22;
 const OTHER_MODEL_COLOR = parseColor("#a855f7");
 
-type RateWindow = Readonly<{
-  remainingPercent: number | undefined;
-  windowMinutes: number | undefined;
-  resetsAt: number | undefined;
-}>;
+const rateWindowSchema = z
+  .object({
+    remainingPercent: z.number().optional(),
+    resetsAt: z.number().optional(),
+    windowMinutes: z.number().optional(),
+  })
+  .readonly();
 
-type UsageLimits = Readonly<{
-  fiveHour: RateWindow;
-  weekly: RateWindow;
-}>;
+const usageLimitsSchema = z
+  .object({ fiveHour: rateWindowSchema, weekly: rateWindowSchema })
+  .readonly();
+
+type RateWindow = z.infer<typeof rateWindowSchema>;
+type UsageLimits = z.infer<typeof usageLimitsSchema>;
 
 type PlanProgress = Readonly<{
   completed: number;
@@ -70,11 +67,6 @@ type PlanState =
   | Readonly<{ status: "missing" }>
   | Readonly<{ status: "success"; value: PlanProgress }>
   | Readonly<{ status: "error"; message: string }>;
-
-type UsageCache = Readonly<{
-  fetchedAt: number;
-  limits: UsageLimits;
-}>;
 
 type ModuleState<T> =
   | Readonly<{ status: "loading" }>
@@ -216,114 +208,6 @@ const reportUsageRefreshError = (error: unknown): Promise<void> =>
 const reportPlanReadError = (error: unknown): Promise<void> =>
   reportStatusError("plan", "read", error);
 
-export const parseUsageCache = (value: unknown): UsageCache => {
-  if (!isRecord(value)) throw new Error("usage cache is not an object");
-  const fetchedAt = value["fetchedAt"];
-  if (typeof fetchedAt !== "number")
-    throw new Error("usage cache timestamp is invalid");
-  const limits = value["limits"];
-  if (!isRecord(limits)) throw new Error("usage cache limits are invalid");
-  return {
-    fetchedAt,
-    limits: {
-      fiveHour: readStoredWindow(limits["fiveHour"]),
-      weekly: readStoredWindow(limits["weekly"]),
-    },
-  };
-};
-
-const readUsageCache = async (
-  cachePath: string,
-): Promise<UsageCache | undefined> => {
-  try {
-    const content = await readFile(cachePath, "utf8");
-    const value: unknown = JSON.parse(content);
-    const cache = parseUsageCache(value);
-    return cache;
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT")
-      return;
-    throw error;
-  }
-};
-
-const writeUsageCache = async (
-  cachePath: string,
-  payload: Readonly<Record<string, unknown>>,
-): Promise<void> => {
-  const cacheDirectory = resolve(cachePath, "..");
-  await mkdir(cacheDirectory, { recursive: true });
-  const temporaryPath = `${cachePath}.${process.pid}.tmp`;
-  const content = JSON.stringify({ fetchedAt: Date.now(), ...payload });
-  await writeFile(temporaryPath, content, "utf8");
-  await rename(temporaryPath, cachePath);
-};
-
-type BalanceSnapshot = Readonly<{
-  accountHash: string;
-  expiresAt: number;
-}>;
-
-const releaseUsageLock = async (lockPath: string): Promise<void> => {
-  await rm(lockPath, { force: true, recursive: true });
-};
-
-const acquireStaleUsageLock = async (lockPath: string): Promise<boolean> => {
-  const staleLockPath = `${lockPath}.${process.pid}.stale`;
-  try {
-    await rename(lockPath, staleLockPath);
-  } catch (renameError) {
-    if (
-      renameError instanceof Error &&
-      "code" in renameError &&
-      renameError.code === "ENOENT"
-    )
-      return acquireUsageLock(lockPath);
-    throw renameError;
-  }
-  try {
-    await mkdir(lockPath);
-    return true;
-  } catch (mkdirError) {
-    await rm(staleLockPath, { force: true, recursive: true });
-    if (
-      mkdirError instanceof Error &&
-      "code" in mkdirError &&
-      mkdirError.code === "EEXIST"
-    )
-      return false;
-    throw mkdirError;
-  }
-};
-
-const readUsageLockStats = async (
-  lockPath: string,
-): Promise<Stats | undefined> => {
-  try {
-    return await stat(lockPath);
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT")
-      return;
-    throw error;
-  }
-};
-
-const acquireUsageLock = async (lockPath: string): Promise<boolean> => {
-  const cacheDirectory = resolve(lockPath, "..");
-  await mkdir(cacheDirectory, { recursive: true });
-  try {
-    await mkdir(lockPath);
-    return true;
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "EEXIST"))
-      throw error;
-    const lockStats = await readUsageLockStats(lockPath);
-    if (lockStats === undefined) return acquireUsageLock(lockPath);
-    if (Date.now() - lockStats.mtimeMs <= USAGE_LOCK_TTL_MS) return false;
-    return acquireStaleUsageLock(lockPath);
-  }
-};
-
 const readPlanProgress = async (cwd: string): Promise<PlanState> => {
   try {
     const planPath = resolve(cwd, "PLAN.md");
@@ -347,26 +231,6 @@ const readNumber = (record: Record<string, unknown>, key: string): number => {
   if (typeof value !== "number")
     throw new Error(`usage field is not a number: ${key}`);
   return value;
-};
-
-const readOptionalNumber = (
-  record: Record<string, unknown>,
-  key: string,
-): number | undefined => {
-  const value = record[key];
-  if (value === undefined) return;
-  if (typeof value !== "number")
-    throw new Error(`usage cache field is not a number: ${key}`);
-  return value;
-};
-
-const readStoredWindow = (value: unknown): RateWindow => {
-  if (!isRecord(value)) throw new Error("usage cache window is invalid");
-  return {
-    remainingPercent: readOptionalNumber(value, "remainingPercent"),
-    resetsAt: readOptionalNumber(value, "resetsAt"),
-    windowMinutes: readOptionalNumber(value, "windowMinutes"),
-  };
 };
 
 const readWindow = (value: unknown): RateWindow => {
@@ -786,15 +650,27 @@ const renderFooter = (
 
 const readJson = (response: Response): Promise<unknown> => response.json();
 
-const fetchUsageLimits = async (
-  ctx: ExtensionContext,
-  provider: string,
+const fetchCodexUsage = async (
+  headers: Headers,
   signal: AbortSignal,
-): Promise<UsageLimits> => {
-  const auth = await ctx.modelRegistry.getProviderAuth(provider);
-  signal.throwIfAborted();
+): Promise<UsageFetchResult<UsageLimits>> => {
+  const response = await fetch(USAGE_URL, {
+    headers,
+    signal: AbortSignal.any([signal, AbortSignal.timeout(USAGE_TIMEOUT_MS)]),
+  });
+  const rateLimited = rateLimitFailure(response);
+  if (rateLimited !== undefined) return { error: rateLimited, success: false };
+  if (!response.ok) throw new Error(`usage request failed: ${response.status}`);
+  const body = await readJson(response);
+  return { data: parseUsageLimits(body), success: true };
+};
+
+const codexUsageSource = async (
+  ctx: ExtensionContext,
+): Promise<UsageSource<UsageLimits>> => {
+  const auth = await ctx.modelRegistry.getProviderAuth(CODEX_PROVIDER);
   if (auth === undefined)
-    throw new Error(`usage companion unavailable: /login ${provider}`);
+    throw new Error(`usage companion unavailable: /login ${CODEX_PROVIDER}`);
   const headers = new Headers();
   if (auth.auth.apiKey !== undefined) {
     headers.set("Authorization", `Bearer ${auth.auth.apiKey}`);
@@ -804,13 +680,8 @@ const fetchUsageLimits = async (
       if (value !== null) headers.set(key, value);
     });
   }
-  const response = await fetch(USAGE_URL, {
-    headers,
-    signal: AbortSignal.any([signal, AbortSignal.timeout(USAGE_TIMEOUT_MS)]),
-  });
-  if (!response.ok) throw new Error(`usage request failed: ${response.status}`);
-  const body = await readJson(response);
-  return parseUsageLimits(body);
+  const identity = [CODEX_PROVIDER, USAGE_URL, JSON.stringify([...headers])];
+  return { fetch: (signal) => fetchCodexUsage(headers, signal), identity };
 };
 
 export default function (pi: ExtensionAPI): void {
@@ -819,7 +690,6 @@ export default function (pi: ExtensionAPI): void {
   let refreshPlan: () => Promise<void> = () => Promise.resolve();
   let stopSession: () => void = () => undefined;
   let accountChanged: () => void = () => undefined;
-  let invalidateCodexUsage = false;
   let updatePromptCache: (usage: PromptCacheUsage | undefined) => void = () =>
     undefined;
 
@@ -880,11 +750,8 @@ export default function (pi: ExtensionAPI): void {
     if (ctx.mode !== "tui") return;
     const provider = usageProvider(ctx.model?.provider);
     accountChanged = () => {
-      invalidateCodexUsage = true;
       if (provider === CODEX_PROVIDER) startSession(ctx);
     };
-    const cachePath = USAGE_CACHE_PATH;
-    const lockPath = `${cachePath}.lock`;
     const controller = new AbortController();
     const isStopped = (): boolean => controller.signal.aborted;
     let renderSession: () => void = () => undefined;
@@ -950,167 +817,81 @@ export default function (pi: ExtensionAPI): void {
 
     refreshPlan = refreshPlanForSession;
 
-    const refreshCodexUsage = async (): Promise<void> => {
+    const refreshCached = async <T>(
+      module: string,
+      schema: z.ZodType<T>,
+      resolveSource: () => Promise<UsageSource<T>>,
+      apply: (value: ModuleState<T>) => void,
+    ): Promise<void> => {
       if (isStopped() || refreshInFlight) return;
       refreshInFlight = true;
       if (refreshTimer !== undefined) clearTimeout(refreshTimer);
-      let cache: UsageCache | undefined;
-      try {
-        if (invalidateCodexUsage) await rm(cachePath, { force: true });
-        if (isStopped()) return;
-        invalidateCodexUsage = false;
-        cache = await readUsageCache(cachePath);
-      } catch (error) {
-        if (isStopped()) return;
-        await reportStatusError("usage", "cache_read", error);
-        await rm(cachePath, { force: true });
-        if (isStopped()) return;
-        state = {
-          ...state,
-          usage: { message: "usage cache read failed", status: "error" },
-        };
-        render();
-      }
-      if (isStopped()) return;
-      if (cache !== undefined) {
-        const cacheIsFresh = Date.now() - cache.fetchedAt < USAGE_TTL_MS;
-        state = {
-          ...state,
-          usage: { status: "success", value: cache.limits },
-        };
-        render();
-        if (cacheIsFresh) {
-          refreshInFlight = false;
-          scheduleRefresh();
-          return;
-        }
-      }
-      let lockAcquired = false;
       let refreshDelay = USAGE_TTL_MS;
       try {
-        lockAcquired = await acquireUsageLock(lockPath);
+        const source = await resolveSource();
         if (isStopped()) return;
-        if (!lockAcquired) {
-          refreshDelay = USAGE_LOCK_RETRY_MS;
-          return;
-        }
-        const latestCache = await readUsageCache(cachePath);
+        const usage = await readUsage({
+          schema,
+          signal: controller.signal,
+          source,
+          ttlMs: USAGE_TTL_MS,
+        });
         if (isStopped()) return;
-        if (
-          latestCache !== undefined &&
-          Date.now() - latestCache.fetchedAt < USAGE_TTL_MS
-        ) {
-          state = {
-            ...state,
-            usage: { status: "success", value: latestCache.limits },
-          };
-          render();
-          return;
-        }
-        const limits = await fetchUsageLimits(
-          ctx,
-          CODEX_PROVIDER,
-          controller.signal,
-        );
-        if (isStopped()) return;
-        await writeUsageCache(cachePath, { limits });
-        if (isStopped()) return;
-        state = {
-          ...state,
-          usage: { status: "success", value: limits },
-        };
-        render();
+        refreshDelay = Math.max(0, usage.refreshAt - Date.now());
+        if (usage.value !== undefined)
+          apply({ status: "success", value: usage.value });
+        else if (usage.rateLimited)
+          apply({ message: `${module} rate limited`, status: "error" });
       } catch (error) {
         if (isStopped()) return;
-        await reportStatusError("usage", "refresh", error);
+        await reportStatusError(module, "refresh", error);
         if (isStopped()) return;
-        state = {
-          ...state,
-          usage: { message: "usage refresh failed", status: "error" },
-        };
-        render();
+        apply({ message: `${module} refresh failed`, status: "error" });
       } finally {
-        if (lockAcquired) await releaseUsageLock(lockPath);
         refreshInFlight = false;
         scheduleRefresh(refreshDelay);
       }
     };
 
-    let snapshot: BalanceSnapshot | undefined;
+    const setUsage = (usage: ModuleState<UsageLimits>): void => {
+      state = { ...state, usage };
+      render();
+    };
+
     const setBalance = (balance: ModuleState<Balance>): void => {
       state = { ...state, balance };
       render();
     };
-    const refreshDeepSeekBalance = async (): Promise<void> => {
-      if (isStopped() || refreshInFlight) return;
-      refreshInFlight = true;
-      if (refreshTimer !== undefined) clearTimeout(refreshTimer);
-      let refreshDelay = USAGE_TTL_MS;
-      try {
-        const account = await resolveAccount(ctx.modelRegistry);
-        if (isStopped()) return;
-        if (account === undefined) throw new Error(missingKeyMessage);
-        const identity = JSON.stringify([account.baseUrl, account.apiKey]);
-        const accountHash = hash("sha256", identity);
-        const now = Date.now();
-        if (snapshot?.accountHash === accountHash && snapshot.expiresAt > now) {
-          refreshDelay = snapshot.expiresAt - now;
-          return;
-        }
-        snapshot = undefined;
-        setBalance({ status: "loading" });
-        const balance = await fetchBalance(account, controller.signal);
-        if (isStopped()) return;
-        snapshot = { accountHash, expiresAt: Date.now() + USAGE_TTL_MS };
-        setBalance({ status: "success", value: balance });
-      } catch (error) {
-        if (isStopped()) return;
-        snapshot = undefined;
-        setBalance({ message: "balance refresh failed", status: "error" });
-        await reportStatusError("balance", "refresh", error);
-      } finally {
-        refreshInFlight = false;
-        scheduleRefresh(refreshDelay);
-      }
-    };
 
-    let claudeRefreshAt = 0;
-    const refreshClaudeUsage = async (): Promise<void> => {
-      if (isStopped() || refreshInFlight || Date.now() < claudeRefreshAt)
-        return;
-      refreshInFlight = true;
-      try {
-        const limits = await fetchClaudeUsage(
-          ctx.modelRegistry,
-          controller.signal,
-        );
-        if (isStopped()) return;
-        state = { ...state, usage: { status: "success", value: limits } };
-        render();
-      } catch (error) {
-        if (isStopped()) return;
-        await reportStatusError("claude-usage", "refresh", error);
-        if (isStopped()) return;
-        state = {
-          ...state,
-          usage: { message: "Claude usage refresh failed", status: "error" },
-        };
-        render();
-      } finally {
-        refreshInFlight = false;
-        claudeRefreshAt = Date.now() + USAGE_TTL_MS;
-        scheduleRefresh();
-      }
+    const deepseekBalanceSource = async (): Promise<UsageSource<Balance>> => {
+      const account = await resolveAccount(ctx.modelRegistry);
+      if (account === undefined) throw new Error(missingKeyMessage);
+      return balanceSource(account);
     };
 
     const refresh = (): Promise<void> => {
       switch (provider) {
         case CLAUDE_PROVIDER:
-          return refreshClaudeUsage();
+          return refreshCached(
+            "claude-usage",
+            usageLimitsSchema,
+            () => claudeUsageSource(ctx.modelRegistry),
+            setUsage,
+          );
         case DEEPSEEK_PROVIDER:
-          return refreshDeepSeekBalance();
+          return refreshCached(
+            "balance",
+            balanceSchema,
+            deepseekBalanceSource,
+            setBalance,
+          );
         default:
-          return refreshCodexUsage();
+          return refreshCached(
+            "usage",
+            usageLimitsSchema,
+            () => codexUsageSource(ctx),
+            setUsage,
+          );
       }
     };
 

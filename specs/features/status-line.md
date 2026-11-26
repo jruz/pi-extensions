@@ -30,15 +30,29 @@ The estimate does not account for DeepSeek's Chinese public holiday exceptions.
 
 THE `Balance` module SHALL request `GET /user/balance`.
 
-THE `Balance` module SHALL cache the response in memory for 60 seconds within the current session.
-
-THE `Balance` module SHALL reuse a response only for the same resolved credential and endpoint.
-
 WHEN model selection switches to DeepSeek, THE footer SHALL refresh the balance immediately.
 
 THE `Balance` module SHALL prefix the reported total with the symbol for the reported currency.
 
 IF the balance response reports `is_available` as false, THEN THE `Balance` module SHALL display `unavailable` in the error color.
+
+## Shared usage cache
+
+THE `5h`, `7d`, and `Balance` modules SHALL read provider responses through one cache shared by every Pi process.
+
+THE shared cache SHALL keep a separate entry for each provider, credential, and endpoint.
+
+THE shared cache SHALL reuse a response for 30 seconds.
+
+WHILE another process refreshes an entry, THE footer SHALL wait for that refresh instead of sending its own request.
+
+WHEN a provider responds with HTTP 429 and a `Retry-After` header, THE shared cache SHALL suspend requests for that entry in every process until the indicated time.
+
+WHILE requests are suspended by a rate limit, THE footer SHALL keep rendering the last cached response.
+
+IF a rate-limited entry has no cached response, THEN THE module SHALL display `err`.
+
+## Prompt cache
 
 THE `Cache` module SHALL render for every provider.
 
@@ -97,6 +111,8 @@ WHEN footer presentation changes, THE verification SHALL include capturing Pi's 
 - [Implementation](../../extensions/status-line.ts)
 - [DeepSeek pricing](../../extensions/deepseek/pricing.ts)
 - [DeepSeek balance](../../extensions/deepseek/balance.ts)
+- [Shared usage cache](../../extensions/shared/usage-cache.ts)
+- [Shared usage cache tests](../../tests/usage-cache.test.ts)
 - [Unit tests](../../tests/status-line.test.ts)
 - [Lifecycle tests](../../tests/status-line-lifecycle.test.ts)
 - [Codex account swap](codex-account-swap.md)

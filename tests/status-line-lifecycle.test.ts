@@ -1,11 +1,4 @@
-import {
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -31,10 +24,18 @@ import {
   TuiMainScreen,
   type Component,
 } from "@earendil-works/pi-tui";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { writeBaseUrl } from "../extensions/deepseek/config.ts";
 import statusLine from "../extensions/status-line.ts";
-import { PI_LOG_DIRECTORY } from "../extensions/shared/log-path.ts";
+import { usageCachePaths } from "../extensions/shared/usage-cache.ts";
 
 const home = await vi.hoisted(async () => {
   const fs = await import("node:fs/promises");
@@ -42,23 +43,36 @@ const home = await vi.hoisted(async () => {
   const path = await import("node:path");
   const root = os.tmpdir();
   const prefix = path.join(root, "pi-footer-home-");
-  return fs.mkdtemp(prefix);
+  const directory = await fs.mkdtemp(prefix);
+  return { current: directory, root: directory };
 });
 
 vi.mock("node:os", async (original) => {
   const actual = await original<typeof import("node:os")>();
-  return { ...actual, homedir: () => home };
+  return { ...actual, homedir: () => home.current };
 });
 
-vi.mock("node:fs/promises", async (original) => {
-  const actual = await original<typeof import("node:fs/promises")>();
-  return { ...actual, stat: vi.fn<typeof actual.stat>(actual.stat) };
+beforeEach(async () => {
+  const prefix = join(home.root, "case-");
+  home.current = await mkdtemp(prefix);
 });
 
-const usageLockPath = join(
-  home,
-  ".cache/pi/statusline-codex-usage-cache.json.lock",
-);
+const seedUsageCache = async (
+  identity: readonly string[],
+  entry: Readonly<Record<string, unknown>>,
+): Promise<void> => {
+  const { cache } = usageCachePaths(identity);
+  const directory = join(cache, "..");
+  const content = JSON.stringify(entry);
+  await mkdir(directory, { recursive: true });
+  await writeFile(cache, content);
+};
+
+const codexIdentity = (token: string): readonly string[] => [
+  "openai-codex",
+  "https://chatgpt.com/backend-api/wham/usage",
+  JSON.stringify([["authorization", `Bearer ${token}`]]),
+];
 
 type ExtensionMode = ExtensionContext["mode"];
 type Footer = Component & Readonly<{ dispose?: () => void }>;
@@ -196,11 +210,10 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
-  await rm(home, { force: true, recursive: true });
 });
 
 afterAll(async () => {
-  await rm(home, { force: true, recursive: true });
+  await rm(home.root, { force: true, recursive: true });
 });
 
 const renderFooter = (footers: Footer[]): string => {
@@ -429,9 +442,6 @@ describe("status line lifecycle", () => {
     const headers = new Headers(request[1]?.headers);
     const authorization = headers.get("Authorization");
     expect(authorization).toBe("Bearer synthetic-account-2-token");
-    const cachePath = join(home, ".cache/pi/statusline-codex-usage-cache.json");
-    const cache = await readFile(cachePath, "utf8");
-    expect(cache).toContain('"limits":{"fiveHour":{},"weekly":{}}');
     expect(runtime.unsubscribe).toHaveBeenCalledOnce();
     expect(runtime.errors).not.toHaveBeenCalled();
   });
@@ -525,17 +535,16 @@ describe("status line lifecycle", () => {
 
   it("shows refresh failure instead of stale cached usage and recovers on retry", async () => {
     const runtime = await setup();
-    const cacheDirectory = join(home, ".cache/pi");
-    await mkdir(cacheDirectory, { recursive: true });
-    const cachePath = join(cacheDirectory, "statusline-codex-usage-cache.json");
-    const cache = JSON.stringify({
-      fetchedAt: Date.now() - 600000,
-      limits: {
-        fiveHour: { remainingPercent: 75, windowMinutes: 300 },
-        weekly: { remainingPercent: 60, windowMinutes: 10080 },
+    const identity = codexIdentity("synthetic-test-token");
+    await seedUsageCache(identity, {
+      snapshot: {
+        fetchedAt: Date.now() - 600000,
+        value: {
+          fiveHour: { remainingPercent: 75, windowMinutes: 300 },
+          weekly: { remainingPercent: 60, windowMinutes: 10080 },
+        },
       },
     });
-    await writeFile(cachePath, cache);
     const failure = new Response(null, { status: 401 });
     fetchMock.mockResolvedValueOnce(failure);
     await runtime.start("tui");
@@ -544,7 +553,7 @@ describe("status line lifecycle", () => {
       expect(footer).toContain("err");
       expect(footer).not.toContain("75%");
     });
-    await vi.advanceTimersByTimeAsync(59999);
+    await vi.advanceTimersByTimeAsync(29999);
     expect(fetchMock).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(1);
     await vi.waitFor(() => {
@@ -555,69 +564,44 @@ describe("status line lifecycle", () => {
     expect(runtime.errors).not.toHaveBeenCalled();
   });
 
-  it("recovers when another session removes the usage lock before stat", async () => {
-    const runtime = await setup();
-    await mkdir(usageLockPath, { recursive: true });
-    const filesystem =
-      await vi.importActual<typeof import("node:fs/promises")>(
-        "node:fs/promises",
-      );
-    vi.mocked(stat).mockImplementationOnce(async () => {
-      await rm(usageLockPath, { recursive: true });
-      return filesystem.stat(usageLockPath);
+  it("keeps cached Claude usage rendered while rate limited", async () => {
+    const runtime = await setup("anthropic");
+    const token = "sk-ant-oat-synthetic";
+    runtime.auth.mockResolvedValue({ auth: { apiKey: token } });
+    await seedUsageCache(
+      ["anthropic", "https://api.anthropic.com/api/oauth/usage", token],
+      {
+        snapshot: {
+          fetchedAt: Date.now() - 600000,
+          value: {
+            fiveHour: { remainingPercent: 75 },
+            weekly: { remainingPercent: 60 },
+          },
+        },
+      },
+    );
+    const limited = new Response(null, {
+      headers: { "retry-after": "120" },
+      status: 429,
     });
+    fetchMock.mockResolvedValueOnce(limited);
     await runtime.start("tui");
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledOnce();
-      const footer = renderFooter(runtime.footers);
+      const rendered = renderFooter(runtime.footers);
+      const footer = stripVTControlCharacters(rendered);
+      expect(footer).toMatch(/5h:.*75%/u);
+      expect(footer).toMatch(/7d:.*60%/u);
       expect(footer).not.toContain("err");
-      const timers = vi.getTimerCount();
-      expect(timers).toBe(1);
     });
-    expect(stat).toHaveBeenCalledExactlyOnceWith(usageLockPath);
+    await vi.advanceTimersByTimeAsync(119999);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
     expect(runtime.errors).not.toHaveBeenCalled();
   });
-
-  it("waits for an existing usage lock and refreshes once it is released", async () => {
-    const runtime = await setup();
-    await mkdir(usageLockPath, { recursive: true });
-    await runtime.start("tui");
-    await vi.waitFor(() => {
-      expect(stat).toHaveBeenCalledWith(usageLockPath);
-      const timers = vi.getTimerCount();
-      expect(timers).toBe(1);
-    });
-    expect(fetchMock).not.toHaveBeenCalled();
-    await rm(usageLockPath, { recursive: true });
-    await vi.advanceTimersByTimeAsync(1000);
-    await vi.waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledOnce();
-    });
-    const footer = renderFooter(runtime.footers);
-    expect(footer).not.toContain("err");
-    expect(runtime.errors).not.toHaveBeenCalled();
-  });
-
-  it.each(["EACCES", "EIO"])(
-    "surfaces unrelated usage-lock stat errors: %s",
-    async (code) => {
-      const runtime = await setup();
-      await mkdir(usageLockPath, { recursive: true });
-      const message = `test: lock stat failed: ${code}`;
-      const failure = Object.assign(new Error(message), { code });
-      vi.mocked(stat).mockRejectedValueOnce(failure);
-      await runtime.start("tui");
-      await vi.waitFor(() => {
-        const footer = renderFooter(runtime.footers);
-        expect(footer).toContain("err");
-      });
-      expect(fetchMock).not.toHaveBeenCalled();
-      const logPath = join(PI_LOG_DIRECTORY, "pi-status-line.log");
-      const log = await readFile(logPath, "utf8");
-      expect(log).toContain(message);
-      expect(runtime.errors).not.toHaveBeenCalled();
-    },
-  );
 
   it("replaces a TUI session without old disposal stopping the new refresh timer", async () => {
     const runtime = await setup();

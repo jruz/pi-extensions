@@ -60,6 +60,7 @@ export const withPiTmux = async (
       "-c",
       cwd,
       "env",
+      `HOME=${directory}/home`,
       `PI_CODING_AGENT_DIR=${directory}/agent`,
       "PI_TELEMETRY=0",
       pi,

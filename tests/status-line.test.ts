@@ -12,7 +12,6 @@ import {
   modelColor,
   modelNameParts,
   parsePlanProgress,
-  parseUsageCache,
   parseUsageLimits,
   renderProgressBar,
   renderColoredBar,
@@ -189,35 +188,6 @@ describe("status line formatting", () => {
     expect(thousands).toBe("12k");
     expect(roundedThousands).toBe("7k");
     expect(millions).toBe("1.2m");
-  });
-
-  test("parses the normalized shared usage cache", () => {
-    const cache = parseUsageCache({
-      fetchedAt: 1_700_000_000_000,
-      limits: {
-        fiveHour: {
-          remainingPercent: 80,
-          resetsAt: 1_700_000_000,
-          windowMinutes: 300,
-        },
-        weekly: {},
-      },
-    });
-    expect(cache).toEqual({
-      fetchedAt: 1_700_000_000_000,
-      limits: {
-        fiveHour: {
-          remainingPercent: 80,
-          resetsAt: 1_700_000_000,
-          windowMinutes: 300,
-        },
-        weekly: {
-          remainingPercent: undefined,
-          resetsAt: undefined,
-          windowMinutes: undefined,
-        },
-      },
-    });
   });
 
   test("parses sanitized account limits", () => {
