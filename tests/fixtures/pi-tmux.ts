@@ -9,6 +9,7 @@ export type PiTmuxOptions = Readonly<{
   cols: number;
   cwd: string;
   rows: number;
+  sessionFile?: string;
 }>;
 
 type PiPane = Readonly<{
@@ -18,7 +19,7 @@ type PiPane = Readonly<{
 }>;
 
 export const withPiTmux = async (
-  { args, cols, cwd, rows }: PiTmuxOptions,
+  { args, cols, cwd, rows, sessionFile }: PiTmuxOptions,
   run: (pane: PiPane) => Promise<void>,
 ) => {
   const root = tmpdir();
@@ -27,6 +28,8 @@ export const withPiTmux = async (
   const socket = join(directory, "tmux.sock");
   const config = join(directory, "tmux.conf");
   const pi = join(cwd, "node_modules/.bin/pi");
+  const sessionArgs =
+    sessionFile === undefined ? ["--no-session"] : ["--session", sessionFile];
   const tmux = async (...flags: string[]) => {
     const { stdout } = await execBuffered(
       "tmux",
@@ -65,7 +68,7 @@ export const withPiTmux = async (
       "PI_TELEMETRY=0",
       pi,
       "--offline",
-      "--no-session",
+      ...sessionArgs,
       "--no-extensions",
       "--no-skills",
       "--no-prompt-templates",
