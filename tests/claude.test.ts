@@ -11,7 +11,9 @@ const existingBlock = {
 };
 const contextBlock = { text: "synthetic system context", type: "text" };
 
-const send = async (apiKey: string, system: readonly object[]) => {
+type StreamOptions = Parameters<NonNullable<ProviderConfig["streamSimple"]>>[2];
+
+const stream = async (options: StreamOptions) => {
   const registerProvider =
     vi.fn<(provider: unknown, config?: ProviderConfig) => void>();
   claude({ registerProvider });
@@ -20,21 +22,6 @@ const send = async (apiKey: string, system: readonly object[]) => {
   const [provider, config] = call;
   expect(provider).toBe("anthropic");
   if (!config?.streamSimple) throw new Error("Claude stream not registered");
-
-  const request = {
-    max_tokens: 64,
-    messages: [{ content: [{ text: "abc", type: "text" }], role: "user" }],
-    model: "claude-haiku-4-5",
-    stream: true,
-    system,
-    tools: [
-      {
-        description: "Read a fixture",
-        input_schema: { type: "object" },
-        name: "Read",
-      },
-    ],
-  };
   const fetchMock = vi.fn<
     (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>
   >(() => {
@@ -54,12 +41,9 @@ const send = async (apiKey: string, system: readonly object[]) => {
   const context = normalizeContext({
     messages: [{ content: "abc", role: "user", timestamp: 0 }],
   });
-  const stream = config.streamSimple(model, context, {
-    apiKey,
-    fetch: mockFetch,
-    onPayload: () => request,
-  });
-  const result = await stream.result();
+  const result = await config
+    .streamSimple(model, context, { ...options, fetch: mockFetch })
+    .result();
   expect(result.errorMessage).toContain("synthetic response");
   expect(fetchMock).toHaveBeenCalledTimes(1);
   const body = fetchMock.mock.calls[0]?.[1]?.body;
@@ -67,7 +51,35 @@ const send = async (apiKey: string, system: readonly object[]) => {
     throw new Error("missing serialized Anthropic request");
   const outgoing = new Response(body);
   const sent: unknown = await outgoing.json();
+  return sent;
+};
+
+const send = async (apiKey: string, system: readonly object[]) => {
+  const request = {
+    max_tokens: 64,
+    messages: [{ content: [{ text: "abc", type: "text" }], role: "user" }],
+    model: "claude-haiku-4-5",
+    stream: true,
+    system,
+    tools: [
+      {
+        description: "Read a fixture",
+        input_schema: { type: "object" },
+        name: "Read",
+      },
+    ],
+  };
+  const sent = await stream({ apiKey, onPayload: () => request });
   return { request, sent };
+};
+
+const cacheControls = (value: unknown): unknown[] => {
+  if (Array.isArray(value)) return value.flatMap(cacheControls);
+  if (typeof value !== "object" || value === null) return [];
+  const entries: [string, unknown][] = Object.entries(value);
+  return entries.flatMap(([key, child]) =>
+    key === "cache_control" ? [child] : cacheControls(child),
+  );
 };
 
 describe("Claude OAuth adapter", () => {
@@ -92,5 +104,24 @@ describe("Claude OAuth adapter", () => {
       contextBlock,
     ]);
     expect(sent).toEqual(request);
+  });
+});
+
+describe("Claude prompt cache", () => {
+  it.each([oauth, "sk-ant-api-synthetic-key"])(
+    "requests the 1h TTL for %s",
+    async (apiKey) => {
+      const sent = await stream({ apiKey });
+      const controls = cacheControls(sent);
+      expect(controls).not.toHaveLength(0);
+      const expected = controls.map(() => ({ ttl: "1h", type: "ephemeral" }));
+      expect(controls).toEqual(expected);
+    },
+  );
+
+  it("keeps caller-disabled caching off", async () => {
+    const sent = await stream({ apiKey: oauth, cacheRetention: "none" });
+    const controls = cacheControls(sent);
+    expect(controls).toEqual([]);
   });
 });

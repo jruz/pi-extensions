@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { CacheRetention } from "@earendil-works/pi-ai";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/compat";
 import type {
   ExtensionAPI,
@@ -71,6 +72,10 @@ const withBillingBlock = (payload: unknown): unknown => {
   };
 };
 
+const claudeCacheRetention = (
+  requested: CacheRetention | undefined,
+): CacheRetention => (requested === "none" ? "none" : "long");
+
 export default function claude(
   pi: Pick<ExtensionAPI, "registerProvider">,
 ): void {
@@ -83,11 +88,15 @@ export default function claude(
     if (model.api !== "anthropic-messages")
       throw new Error(`unexpected Claude API: ${model.api}`);
     const anthropicModel = { ...model, api: model.api };
+    const cachedOptions = {
+      ...options,
+      cacheRetention: claudeCacheRetention(options?.cacheRetention),
+    };
     if (!options?.apiKey?.startsWith("sk-ant-oat"))
-      return delegate.streamSimple(anthropicModel, context, options);
+      return delegate.streamSimple(anthropicModel, context, cachedOptions);
 
     return delegate.streamSimple(anthropicModel, context, {
-      ...options,
+      ...cachedOptions,
       onPayload: async (payload, payloadModel) => {
         const replacement = await options.onPayload?.(payload, payloadModel);
         return withBillingBlock(
