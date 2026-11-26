@@ -3,6 +3,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import { Text, type Component } from "@earendil-works/pi-tui";
 import { z } from "zod";
 import {
+  formatDuration,
   renderToolCard,
   wrapToolCard,
   type ToolCardTheme,
@@ -12,6 +13,7 @@ export type BackgroundCardTheme = ToolCardTheme;
 
 const jobFields = {
   command: z.string().optional(),
+  id: z.uuid().optional(),
   output: z.string().optional(),
 };
 const jobSchema = z.discriminatedUnion("state", [
@@ -28,6 +30,15 @@ const jobSchema = z.discriminatedUnion("state", [
     state: z.literal("interrupted"),
   }),
 ]);
+const launchFailure = z.object({
+  ...jobFields,
+  state: z.literal("launch_failed"),
+});
+const batchEntry = z.union([jobSchema, launchFailure]);
+const batchSchema = z.object({
+  batchId: z.uuid(),
+  entries: z.array(batchEntry).readonly(),
+});
 const listSchema = z.array(jobSchema).readonly();
 const callSchema = z.object({
   command: z.string().optional(),
@@ -55,6 +66,29 @@ const statusFor = (job: CardJob) => {
       return job.signal === "" ? "Interrupted" : `Interrupted (${job.signal})`;
   }
 };
+
+export const batchText = (
+  batch: z.infer<typeof batchSchema>,
+  view: Readonly<{ ids: boolean; diagnostics: boolean }>,
+) =>
+  batch.entries
+    .map((entry, index) => {
+      const status =
+        entry.state === "launch_failed" ? "Launch failed" : statusFor(entry);
+      const id = view.ids && entry.id !== undefined ? ` ${entry.id}` : "";
+      const time =
+        entry.state === "exited" && entry.elapsedSeconds !== undefined
+          ? ` (${formatDuration(entry.elapsedSeconds)})`
+          : "";
+      const command = entry.command === undefined ? "" : ` — ${entry.command}`;
+      const summary = `${index + 1}. ${status}${id}${time}${command}`;
+      return view.diagnostics &&
+        entry.output !== undefined &&
+        entry.output !== ""
+        ? `${summary}\n${entry.output}`
+        : summary;
+    })
+    .join("\n");
 
 const clean = (text: string) =>
   stripVTControlCharacters(text).replace(/[\p{Cc}--[\n\t]]/gv, " ");
@@ -116,6 +150,26 @@ export const renderBackgroundCompletion = (
   { expanded, outputPad }: Readonly<{ expanded: boolean; outputPad: number }>,
   theme: BackgroundCardTheme & Pick<Theme, "bg">,
 ) => {
+  const batch = batchSchema.safeParse(details);
+  if (batch.success) {
+    const isError = batch.data.entries.some(
+      (entry) => entry.state !== "exited" || entry.exitCode !== 0,
+    );
+    const text = batchText(batch.data, { diagnostics: expanded, ids: false });
+    const hint =
+      !expanded &&
+      batch.data.entries.some(
+        (entry) => entry.output !== undefined && entry.output !== "",
+      )
+        ? [theme.fg("muted", "… expand to view failure output")]
+        : [];
+    const content = card(
+      "Batch finished",
+      [...body(text, theme), ...hint],
+      theme,
+    );
+    return wrapToolCard(content, { isError, outputPad }, theme);
+  }
   const parsed = jobSchema.safeParse(details);
   if (!parsed.success) return undefined;
   const job = parsed.data;
@@ -149,6 +203,15 @@ export const renderBackgroundResult = (
     const reason = withoutJobId(text, view.args);
     const rows = body(reason, theme);
     return card("Failed", rows, theme);
+  }
+  const batch = batchSchema.safeParse(details);
+  if (batch.success) {
+    const text = batchText(batch.data, {
+      diagnostics: view.expanded,
+      ids: false,
+    });
+    const rows = body(text, theme);
+    return card("Batch submitted", rows, theme);
   }
   const list = listSchema.safeParse(details);
   if (list.success) {

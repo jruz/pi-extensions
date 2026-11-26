@@ -14,6 +14,7 @@ import { z } from "zod";
 import { execBuffered } from "../../lib/subprocess.ts";
 import type { Job, JobState } from "./jobs.types.ts";
 import { jobPrefix, openRecovery } from "./recovery.ts";
+import { jobLimit } from "./start-request.ts";
 
 const exitCode = z.coerce.number().int().min(0).max(255);
 const pidNumber = z.coerce.number().int().min(2);
@@ -248,9 +249,9 @@ export const createJobs = (workspace: string) => {
       }),
     start: (command: string, cwd: string, signal?: AbortSignal) =>
       operation(signal, async () => {
-        if (jobs.size >= 8)
+        if (jobs.size >= jobLimit)
           throw new Error(
-            "background jobs: limit of 8 reached; stop a job first",
+            `background jobs: limit of ${jobLimit} reached; stop a job first`,
           );
         if (!(await stat(cwd)).isDirectory())
           throw new Error(`not a directory: ${cwd}`);

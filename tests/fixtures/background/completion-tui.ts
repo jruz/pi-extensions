@@ -32,5 +32,21 @@ export default function completionFixture(pi: ExtensionAPI) {
     },
     fauxAssistantMessage("Both cards rendered"),
   ]);
+  pi.on("before_agent_start", (event) => {
+    if (event.messageType !== "user" || event.prompt !== "Show batch cards")
+      return;
+    const batch = fauxToolCall("background", {
+      action: "start_batch",
+      commands: [
+        { command: "sleep 0.5; exit 0" },
+        { command: "printf 'failure%s\\n' '-tail'; exit 7" },
+      ],
+    });
+    faux.setResponses([
+      fauxAssistantMessage(batch),
+      fauxAssistantMessage("Waiting for batch"),
+      fauxAssistantMessage("Batch report rendered"),
+    ]);
+  });
   pi.registerProvider(faux.provider);
 }

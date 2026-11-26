@@ -9,6 +9,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { z } from "zod";
+import { batchRequest } from "./background/start-request.ts";
 import {
   createHookStatus,
   type HookStatus,
@@ -307,29 +308,50 @@ export default function (pi: ExtensionAPI): void {
     const generation = hookStatus.currentGeneration();
     const isBackgroundStart =
       event.toolName === "background" && event.input["action"] === "start";
-    const input = JSON.stringify(
+    const check = async (input: string): Promise<HookDecision> => {
+      const result = await runPreToolUse(hookStatus, ctx, generation, input);
+      if (!hookStatus.isSessionActive(generation)) return { block: false };
+      if (result.status === "failure") {
+        await reportFailure("tool_call", "tool_call", "run", result.failure);
+        if (!hookStatus.isSessionActive(generation)) return { block: false };
+        reportTimeout(ctx, "tool_call", result.failure);
+        return { block: false };
+      }
+      if (result.output === "") return { block: false };
+      try {
+        const parsed = parseJson(result.output);
+        const validDecision = isHookDecision(parsed);
+        if (!validDecision)
+          throw new Error("hook returned an invalid response");
+        return parsed.block ? parsed : { block: false };
+      } catch (error) {
+        const failure =
+          error instanceof Error ? error : new Error("unknown error");
+        await reportFailure("tool_call", "tool_call", "parse", failure);
+        return { block: false };
+      }
+    };
+    if (
+      event.toolName === "background" &&
+      event.input["action"] === "start_batch"
+    ) {
+      const batch = batchRequest.safeParse(event.input);
+      if (!batch.success) return { block: true, reason: batch.error.message };
+      const checkCommand = async (index: number): Promise<HookDecision> => {
+        const input = batch.data.commands[index];
+        if (input === undefined) return { block: false };
+        const payload = JSON.stringify({ ...event, input, toolName: "bash" });
+        const decision = await check(payload);
+        if (decision.block || !hookStatus.isSessionActive(generation))
+          return decision;
+        return checkCommand(index + 1);
+      };
+      return checkCommand(0);
+    }
+    const payload = JSON.stringify(
       isBackgroundStart ? { ...event, toolName: "bash" } : event,
     );
-    const result = await runPreToolUse(hookStatus, ctx, generation, input);
-    if (!hookStatus.isSessionActive(generation)) return { block: false };
-    if (result.status === "failure") {
-      await reportFailure("tool_call", "tool_call", "run", result.failure);
-      if (!hookStatus.isSessionActive(generation)) return { block: false };
-      reportTimeout(ctx, "tool_call", result.failure);
-      return { block: false };
-    }
-    if (result.output === "") return { block: false };
-    try {
-      const parsed = parseJson(result.output);
-      const validDecision = isHookDecision(parsed);
-      if (!validDecision) throw new Error("hook returned an invalid response");
-      return parsed.block ? parsed : { block: false };
-    } catch (error) {
-      const failure =
-        error instanceof Error ? error : new Error("unknown error");
-      await reportFailure("tool_call", "tool_call", "parse", failure);
-      return { block: false };
-    }
+    return check(payload);
   });
 
   pi.on("agent_settled", async (event, ctx) => {

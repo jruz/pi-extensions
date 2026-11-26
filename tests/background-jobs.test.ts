@@ -286,6 +286,92 @@ it("keeps jobs through reload and wakes the idle agent once for opted-in complet
   }
 }, 15_000);
 
+it("reports batch outcomes once, after concurrent jobs settle across reload", async () => {
+  const root = tmpdir();
+  const prefix = join(root, "pi-batch-test-");
+  const cwd = await mkdtemp(prefix);
+  const pi = await createPi(cwd);
+  const completion = () =>
+    pi.session.messages.flatMap((message) =>
+      message.role === "custom" &&
+      message.customType === "background:completion"
+        ? [message.content]
+        : [],
+    );
+  try {
+    const invalid = await pi.call({
+      action: "start_batch",
+      commands: [{ command: "exit 0" }, { command: " " }],
+    });
+    expect(invalid.isError).toBe(true);
+    const jobs = await pi.run({ action: "list" });
+    expect(jobs).toEqual([]);
+
+    const project = join(cwd, "project");
+    await mkdir(project);
+    const result = await pi.run({
+      action: "start_batch",
+      commands: [
+        {
+          command: "until [[ -f ../finish ]]; do sleep 0.05; done; exit 0",
+          cwd: "project",
+        },
+        { command: "echo failure-marker; exit 7" },
+        { command: "exec sleep 60" },
+        { command: "exit 0", cwd: "missing" },
+      ],
+    });
+    const batch = z
+      .object({
+        batchId: z.uuid(),
+        entries: z.tuple([
+          started,
+          started,
+          started,
+          z.object({ state: z.literal("launch_failed") }),
+        ]),
+      })
+      .parse(result);
+    const [success, failed, stopped] = batch.entries;
+    await expect
+      .poll(() => readStatus(pi, failed.id))
+      .toMatchObject({ exitCode: 7 });
+    expect((await readStatus(pi, success.id)).state).toBe("running");
+    expect((await readStatus(pi, stopped.id)).state).toBe("running");
+    await pi.run({ action: "stop", id: stopped.id });
+    await pi.session.reload();
+    await expect
+      .poll(() => pi.setStatus.mock.lastCall, { timeout: 3000 })
+      .toEqual(["background-jobs", "1"]);
+    const beforeFinish = completion();
+    expect(beforeFinish).toEqual([]);
+    pi.faux.setResponses([fauxAssistantMessage("Batch outcome observed")]);
+    const finish = join(cwd, "finish");
+    await writeFile(finish, "");
+    await expect
+      .poll(() => pi.faux.getPendingResponseCount(), { timeout: 4000 })
+      .toBe(0);
+    const notices = completion();
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain(`Background batch ${batch.batchId} finished`);
+    expect(notices[0]).toMatch(
+      /1\. Exited \(0\).*\(\d+\.\ds\)[\s\S]*2\. Exited \(7\)[\s\S]*\nfailure-marker\n3\. Stopped [\s\S]*4\. Launch failed/u,
+    );
+    await pi.session.reload();
+    await readStatus(pi, failed.id);
+    const afterReload = completion();
+    expect(afterReload).toEqual(notices);
+    expect(pi.onError).not.toHaveBeenCalled();
+  } finally {
+    await pi.session.extensionRunner.emit({
+      reason: "quit",
+      type: "session_shutdown",
+    });
+    pi.session.dispose();
+    await rm(cwd, { force: true, recursive: true });
+  }
+}, 15_000);
+
 const jobModule = new URL("../extensions/background/jobs.ts", import.meta.url)
   .href;
 const workerScript = `

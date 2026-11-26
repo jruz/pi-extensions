@@ -9,7 +9,7 @@ import {
 
 export type ToolCardTheme = Pick<Theme, "bold" | "fg">;
 
-const formatDuration = (seconds: number) => {
+export const formatDuration = (seconds: number) => {
   if (seconds < 60) return `${seconds.toFixed(1)}s`;
   const wholeSeconds = Math.floor(seconds);
   const minutes = Math.floor(wholeSeconds / 60);

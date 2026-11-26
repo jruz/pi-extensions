@@ -30,6 +30,28 @@ THE extension SHALL suppress completion messages for explicitly stopped jobs.
 
 WHEN an agent stops a job THE extension SHALL clean up that job.
 
+## Batches
+
+WHEN an agent calls `start_batch` with one to eight `commands` entries containing a Bash `command` and optional `cwd`, THE extension SHALL attempt each launch without waiting for any command to exit.
+
+WHEN the Bash hook blocks any batch command THE extension SHALL reject the entire batch before launching jobs.
+
+WHEN batch launch attempts finish THE tool SHALL return the batch ID, each exact command, and either a job ID or a launch failure for each entry in input order.
+
+WHILE any batch job is running THE extension SHALL withhold its batch completion message.
+
+WHEN all batch entries have exited, been interrupted, been removed by `stop`, or failed to launch THE extension SHALL send one batch completion message instead of individual notifications.
+
+THE batch completion message SHALL show each outcome in input order with the runtime where available and a bounded diagnostic tail for failures.
+
+WHEN Pi reloads or replaces a conversation THE extension SHALL retain pending batch reports within the same Pi process.
+
+A batch has a batch ID and ordered launch outcomes. A started entry references an ordinary job by ID; a failed launch is already terminal. A batch goes from launching to pending to reported.
+
+Pending batches use the same idle/busy delivery as single-job notices. A removed job is reported as stopped if removed before the report is collected. Batch reports are not reconstructed from orphaned jobs after a process exit.
+
+The existing eight-job capacity applies to all launches; capacity and I/O failures affect individual entries.
+
 ## Tool cards
 
 THE card SHALL show a bold lowercase `background` title.
