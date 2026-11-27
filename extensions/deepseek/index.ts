@@ -4,6 +4,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { logError } from "../shared/log.ts";
+import { registerCardTool } from "../shared/tool-card.ts";
 import { missingKeyMessage, resolveAccount } from "./account.ts";
 import { fetchBalance, formatBalance } from "./balance.ts";
 import { buildModels, discoverModelIds, KNOWN_MODEL_IDS } from "./catalog.ts";
@@ -11,7 +12,7 @@ import { registerDeepSeekCommand } from "./command.ts";
 import { DEEPSEEK_PROVIDER, resolveBaseUrl } from "./config.ts";
 
 const registerBalanceTool = (pi: ExtensionAPI): void => {
-  pi.registerTool({
+  registerCardTool(pi, {
     description:
       "Query the DeepSeek account balance via GET /user/balance: is_available plus per-currency " +
       "(USD/CNY) total, granted and topped-up balances. Use when the user asks about DeepSeek " +

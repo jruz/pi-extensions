@@ -9,10 +9,14 @@ import { collectBatch, launchBatch, type BatchLaunch } from "./batches.ts";
 import { createJobs } from "./jobs.ts";
 import type { JobState } from "./jobs.types.ts";
 import {
+  registerCardNotice,
+  registerCardTool,
+  type SendCardNotice,
+} from "../shared/tool-card.ts";
+import {
+  backgroundCompletion,
+  backgroundResult,
   batchText,
-  renderBackgroundCall,
-  renderBackgroundCompletion,
-  renderBackgroundResult,
 } from "./presentation.ts";
 import { batchRequest, jobLimit, startFields } from "./start-request.ts";
 
@@ -94,7 +98,7 @@ const describeState = (job: JobState): string => {
 const watchJobs = (
   { batches, jobs, notifications }: Runtime,
   ctx: ExtensionContext,
-  pi: ExtensionAPI,
+  notify: SendCardNotice,
 ) => {
   const statusKey = "background-jobs";
   const watch: { closed: boolean; timer?: ReturnType<typeof setTimeout> } = {
@@ -120,14 +124,9 @@ const watchJobs = (
       if (watch.closed || !notifications.delete(job.id)) return;
       const title = `${describeState(status)}: ${job.command}`;
       const output = status.output.slice(-2048);
-      pi.sendMessage(
-        {
-          content: `Background job ${job.id}\n${title}\n\nCaptured output:\n${output}`,
-          customType: "background:completion",
-          details: { ...status, output },
-          display: true,
-        },
-        { deliverAs: "followUp", triggerTurn: true },
+      notify(
+        `Background job ${job.id}\n${title}\n\nCaptured output:\n${output}`,
+        { ...status, command: job.command, output },
       );
     });
     const reports = pending.map(async (batch) => {
@@ -139,15 +138,8 @@ const watchJobs = (
         return;
       const report = await collectBatch(jobs, batch, present);
       if (watch.closed || !batches.delete(batch.batchId)) return;
-      pi.sendMessage(
-        {
-          content: `Background batch ${batch.batchId} finished\n\n${batchText(report, { diagnostics: true, ids: true })}`,
-          customType: "background:completion",
-          details: report,
-          display: true,
-        },
-        { deliverAs: "followUp", triggerTurn: true },
-      );
+      const text = batchText(report, { diagnostics: true, ids: true });
+      notify(`Background batch ${batch.batchId} finished\n\n${text}`, report);
     });
     await Promise.all([...notices, ...reports]);
     if (
@@ -186,8 +178,10 @@ const watchJobs = (
 };
 
 export default function background(pi: ExtensionAPI) {
-  pi.registerMessageRenderer("background:completion", (message, view, theme) =>
-    renderBackgroundCompletion(message.details, view, theme),
+  const notify = registerCardNotice(
+    pi,
+    "background:completion",
+    backgroundCompletion,
   );
   const session: {
     runtime?: Runtime;
@@ -213,7 +207,7 @@ export default function background(pi: ExtensionAPI) {
                 : retained.batches,
           };
     session.runtime = runtime;
-    const watcher = watchJobs(runtime, ctx, pi);
+    const watcher = watchJobs(runtime, ctx, notify);
     session.watcher = watcher;
     const failures = retained === undefined ? await runtime.jobs.recover() : [];
     if (session.runtime !== runtime) return;
@@ -238,96 +232,97 @@ export default function background(pi: ExtensionAPI) {
     const key = handoffId(reason, file, ctx.cwd);
     handoffs.set(key, runtime);
   });
-  pi.registerTool({
-    description:
-      "Manage non-interactive background jobs for builds, dev servers, and watchers. Start with a Bash command and optional cwd. Set notify_on_exit for a single finite job, or use start_batch with commands to run independent finite jobs concurrently and wake the agent once with their combined report. Use the returned ID to inspect or stop the job. Jobs stay available across conversation changes and reloads, and stop when Pi quits. Stop finished jobs to free a slot.",
-    async execute(_id, params, signal, _update, ctx) {
-      const input = request.parse(params);
-      const runtime = session.runtime;
-      if (runtime === undefined)
-        throw new Error("background jobs: no active session");
-      const { batches, jobs, notifications } = runtime;
-      switch (input.action) {
-        case "start": {
-          const watcher = session.watcher;
-          const cwd =
-            input.cwd === undefined ? ctx.cwd : resolve(ctx.cwd, input.cwd);
-          const id = await jobs.start(input.command, cwd, signal);
-          if (input.notify_on_exit === true) notifications.add(id);
-          watcher?.update();
-          return result(`Started background job ${id}\n\n${input.command}`, {
-            id,
-            state: "started",
-          });
+  registerCardTool(
+    pi,
+    {
+      description:
+        "Manage non-interactive background jobs for builds, dev servers, and watchers. Start with a Bash command and optional cwd. Set notify_on_exit for a single finite job, or use start_batch with commands to run independent finite jobs concurrently and wake the agent once with their combined report. Use the returned ID to inspect or stop the job. Jobs stay available across conversation changes and reloads, and stop when Pi quits. Stop finished jobs to free a slot.",
+      async execute(_id, params, signal, _update, ctx) {
+        const input = request.parse(params);
+        const runtime = session.runtime;
+        if (runtime === undefined)
+          throw new Error("background jobs: no active session");
+        const { batches, jobs, notifications } = runtime;
+        switch (input.action) {
+          case "start": {
+            const watcher = session.watcher;
+            const cwd =
+              input.cwd === undefined ? ctx.cwd : resolve(ctx.cwd, input.cwd);
+            const id = await jobs.start(input.command, cwd, signal);
+            if (input.notify_on_exit === true) notifications.add(id);
+            watcher?.update();
+            return result(`Started background job ${id}\n\n${input.command}`, {
+              id,
+              state: "started",
+            });
+          }
+          case "start_batch": {
+            const batch = await launchBatch(
+              jobs,
+              input.commands,
+              ctx.cwd,
+              signal,
+            );
+            batches.set(batch.batchId, batch);
+            session.watcher?.update();
+            return result(
+              `Submitted background batch ${batch.batchId}\n\n${batchText(batch, { diagnostics: true, ids: true })}`,
+              batch,
+            );
+          }
+          case "list": {
+            const list = await jobs.list(signal);
+            const rows = list.map(
+              (job) => `${job.id} — ${describeState(job)}\n${job.command}`,
+            );
+            const text =
+              rows.length === 0 ? "No background jobs." : rows.join("\n\n");
+            return result(text, list);
+          }
+          case "status": {
+            const status = await jobs.status(input.id, signal);
+            const output =
+              status.output === "" ? "No output yet." : status.output;
+            return result(
+              `${describeState(status)}: ${status.id}\n\n${output}`,
+              status,
+            );
+          }
+          case "stop":
+            await jobs.stop(input.id, signal);
+            notifications.delete(input.id);
+            return result(`Stopped background job ${input.id}`, {
+              id: input.id,
+              state: "stopped",
+            });
         }
-        case "start_batch": {
-          const batch = await launchBatch(
-            jobs,
-            input.commands,
-            ctx.cwd,
-            signal,
-          );
-          batches.set(batch.batchId, batch);
-          session.watcher?.update();
-          return result(
-            `Submitted background batch ${batch.batchId}\n\n${batchText(batch, { diagnostics: true, ids: true })}`,
-            batch,
-          );
-        }
-        case "list": {
-          const list = await jobs.list(signal);
-          const rows = list.map(
-            (job) => `${job.id} — ${describeState(job)}\n${job.command}`,
-          );
-          const text =
-            rows.length === 0 ? "No background jobs." : rows.join("\n\n");
-          return result(text, list);
-        }
-        case "status": {
-          const status = await jobs.status(input.id, signal);
-          const output =
-            status.output === "" ? "No output yet." : status.output;
-          return result(
-            `${describeState(status)}: ${status.id}\n\n${output}`,
-            status,
-          );
-        }
-        case "stop":
-          await jobs.stop(input.id, signal);
-          notifications.delete(input.id);
-          return result(`Stopped background job ${input.id}`, {
-            id: input.id,
-            state: "stopped",
-          });
-      }
-    },
-    label: "Background job",
-    name: "background",
-    parameters: Type.Object(
-      {
-        action,
-        command: Type.Optional(command),
-        commands: Type.Optional(commandsParameter),
-        cwd: Type.Optional(cwdParameter),
-        id: Type.Optional(idParameter),
-        notify_on_exit: Type.Optional(notifyParameter),
       },
-      { additionalProperties: false },
-    ),
-    renderCall(_args, theme, { isPartial }) {
-      return renderBackgroundCall(theme, isPartial);
+      label: "Background",
+      name: "background",
+      parameters: Type.Object(
+        {
+          action,
+          command: Type.Optional(command),
+          commands: Type.Optional(commandsParameter),
+          cwd: Type.Optional(cwdParameter),
+          id: Type.Optional(idParameter),
+          notify_on_exit: Type.Optional(notifyParameter),
+        },
+        { additionalProperties: false },
+      ),
     },
-    renderResult(response, { expanded }, theme, { args, isError }) {
-      const parts = response.content.flatMap((part) =>
-        part.type === "text" ? [part.text] : [],
-      );
-      const text = parts.join("\n");
-      return renderBackgroundResult(
-        response.details,
-        text,
-        { args, expanded, isError },
-        theme,
-      );
+    {
+      result(response, { expanded }, { args, isError }) {
+        const parts = response.content.flatMap((part) =>
+          part.type === "text" ? [part.text] : [],
+        );
+        const text = parts.join("\n");
+        return backgroundResult(response.details, text, {
+          args,
+          expanded,
+          isError,
+        });
+      },
     },
-  });
+  );
 }

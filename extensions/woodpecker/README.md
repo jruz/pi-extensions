@@ -40,13 +40,13 @@ require both fields.
 
 ## Terminal card design
 
-`presentation.ts` owns the shared Woodpecker card layout used by the watch tools,
-alerts, and preview. Model-facing text is separate from the terminal cards.
+`presentation.ts` supplies Woodpecker card data to [`../shared/tool-card.ts`](../shared/tool-card.ts).
+The shared library renders watch tools, alerts, and previews without changing model-facing text.
 
-- Start with the status icon, `Woodpecker CI`, and the state in the semantic theme color.
-- Put repository, branch or tag, event, pipeline number, and short SHA on the next line.
+- Start with a status circle, bold **Woodpecker CI**, and the status label.
+- Indent the metadata line and separate its fields with middle dots.
 - For watch-only states, show the repository and the watched branch or short commit SHA.
-- Separate fields on each line with middle dots.
+- Show repository, branch or tag, event, pipeline number, and short SHA for a pipeline.
 - Use the same headline and identity for a pipeline in an alert, watch result, or status list.
 - Use muted text for context.
 - Keep monitoring errors distinct from failed builds.

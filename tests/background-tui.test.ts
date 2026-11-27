@@ -41,21 +41,28 @@ it("gives completion notices the same colored padding as background tool results
     const rows = styled.split("\n");
     const headings = rows.flatMap((row, index) => {
       const text = stripVTControlCharacters(row).trim();
-      return text === "background · Exited (0)" ? [index] : [];
+      return text === "● Background · Exited (0)" ? [index] : [];
     });
     expect(headings).toHaveLength(2);
     const padding = headings.map((index) => {
-      const card = rows.slice(index, index + 5).join("\n");
+      const detail = rows[index + 1];
+      if (detail === undefined)
+        throw new Error("missing background card details");
+      const firstDetail = stripVTControlCharacters(detail);
+      const hasCommand = firstDetail.includes("sleep 1;");
+      const end = index + (hasCommand ? 4 : 3);
+      const card = rows.slice(index, end).join("\n");
       const visible = stripVTControlCharacters(card);
-      expect(visible).toMatch(/\n Padding sample *\n *\n Took \d+\.\ds *$/u);
+      expect(visible).toMatch(/\n {3}Padding sample *\n {3}Took \d+\.\ds *$/u);
       return {
-        bottom: blankWidth(rows[index + 5]),
+        bottom: blankWidth(rows[end]),
+        hasCommand,
         top: blankWidth(rows[index - 1]),
       };
     });
     const [completion, status] = padding;
-    expect(status).toEqual({ bottom: cols, top: cols });
-    expect(completion).toEqual(status);
+    expect(status).toEqual({ bottom: cols, hasCommand: false, top: cols });
+    expect(completion).toEqual({ bottom: cols, hasCommand: true, top: cols });
   });
 }, 16_000);
 
@@ -69,8 +76,8 @@ it("shows one batch card with expandable failure diagnostics", async () => {
       .poll(() => capture(false), { timeout: 5000 })
       .toContain("Batch report rendered");
     const collapsed = await capture(false);
-    expect(collapsed).toContain("background · Batch submitted");
-    const headings = collapsed.match(/background · Batch finished/gu);
+    expect(collapsed).toContain("● Background · Batch submitted");
+    const headings = collapsed.match(/● Background · Batch finished/gu);
     expect(headings).toHaveLength(1);
     expect(collapsed).toMatch(/1\. Exited \(0\).*\n.*2\. Exited \(7\)/u);
     expect(collapsed).not.toContain("failure-tail");

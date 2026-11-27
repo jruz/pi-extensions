@@ -1,10 +1,7 @@
 import { z } from "zod";
 import { pipelineSchema } from "../woodpecker/client.ts";
-import {
-  monitoringHeader,
-  renderCard,
-  type CardTheme,
-} from "../woodpecker/presentation.ts";
+import { monitoringCard } from "../woodpecker/presentation.ts";
+import type { ToolCard } from "../shared/tool-card.ts";
 
 export const monitoringPreviewSchema = z
   .object({
@@ -29,12 +26,9 @@ export const monitoringSample: MonitoringPreview = {
   repo: "owner/repo",
 };
 
-export const monitoringLines = (
-  preview: MonitoringPreview,
-  theme: CardTheme,
-): readonly string[] => {
+export const monitoringPreviewCard = (preview: MonitoringPreview): ToolCard => {
   const { repo, branch, reason, lastPipeline } = preview;
-  const header = monitoringHeader({ branch, repo }, theme);
+  const card = monitoringCard({ args: { branch, repo }, reason });
   const quotedRepo = `'${repo.replaceAll("'", "'\\''")}'`;
   const quotedBranch = `'${branch.replaceAll("'", "'\\''")}'`;
   const checkCommand = `woodpecker-cli pipeline ls ${quotedRepo} --branch ${quotedBranch} --limit 1`;
@@ -42,27 +36,20 @@ export const monitoringLines = (
   const resumeCommand = `woodpecker_watch(${watchArgs})`;
   const lastKnown =
     lastPipeline === null
-      ? "  No last-known pipeline status available."
-      : `  Last known: #${lastPipeline.number} ${lastPipeline.status} · ${lastPipeline.commit.slice(0, 7)} (may be stale)`;
-  return [
-    ...header,
-    theme.fg("muted", "  Sample data"),
-    "",
-    theme.fg("text", `  Reason: ${reason}`),
-    theme.fg("muted", lastKnown),
-    "",
-    theme.fg("muted", "  View current status:"),
-    theme.fg("accent", `    ${checkCommand}`),
-    "",
-    theme.fg("muted", "  Resume monitoring:"),
-    theme.fg("accent", `    ${resumeCommand}`),
-  ];
-};
-
-export const renderMonitoringPreview = (
-  preview: MonitoringPreview,
-  theme: CardTheme,
-) => {
-  const lines = monitoringLines(preview, theme);
-  return renderCard(lines, theme, 1);
+      ? "No last-known pipeline status available."
+      : `Last known: #${lastPipeline.number} ${lastPipeline.status} · ${lastPipeline.commit.slice(0, 7)} (may be stale)`;
+  return {
+    ...card,
+    rows: [
+      { text: "Sample data", tone: "muted" },
+      ...card.rows,
+      { text: lastKnown, tone: "muted" },
+      { text: "" },
+      { text: "View current status:", tone: "muted" },
+      { text: `  ${checkCommand}`, tone: "accent" },
+      { text: "" },
+      { text: "Resume monitoring:", tone: "muted" },
+      { text: `  ${resumeCommand}`, tone: "accent" },
+    ],
+  };
 };

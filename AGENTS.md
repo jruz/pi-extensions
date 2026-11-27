@@ -33,6 +33,18 @@ Global Pi extensions, loaded explicitly from `~/dev/projects/agent-config/pi/set
 - `no-restricted-imports` enforces the extension boundary in `.oxlintrc.json`.
 - Regression coverage lives in `tests/subprocess.test.ts`.
 
+## Tool cards
+
+- Use `registerCardTool` from `extensions/shared/tool-card.ts` for extension tools.
+- Use `registerCardNotice` for notices that wake the agent.
+- Use `registerCardPreview` for transcript previews.
+- Provide a semantic state, a short status label, and plain-text details.
+- Leave circles, colors, indentation, and wrapping to the shared renderer.
+- Keep the collapsed card useful.
+- Keep omitted details available on Ctrl+O.
+- Show an expansion hint when details are omitted.
+- Keep model-facing content separate from display data.
+
 ## Status-line verification
 
 Visually verify changes to `extensions/status-line.ts` with Pi in tmux:

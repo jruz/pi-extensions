@@ -1,23 +1,70 @@
 import { describe, expect, it } from "vitest";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import {
-  pipelineStyle,
-  renderMonitoringStopped,
-  renderNotification,
-  renderUnwatch,
-  renderWatchList,
-  renderWatchCall,
-  renderWatchResult,
-  updateLines,
-  type CardTheme,
+  renderNoticeCards,
+  renderToolCards,
+  type ToolCardTheme as CardTheme,
+} from "../shared/tool-card.ts";
+import {
+  monitoringCard,
+  notificationCards,
+  unwatchResult,
+  updateCard,
+  watchCall,
+  watchList,
+  watchResult,
 } from "./presentation.ts";
+
+const renderWatchCall = (args: unknown, theme: CardTheme, partial: boolean) =>
+  renderToolCards(partial ? watchCall(args) : [], theme);
+const renderWatchResult = (
+  ...[details, text, view, theme]: [
+    ...Parameters<typeof watchResult>,
+    CardTheme,
+  ]
+) => {
+  const cards = watchResult(details, text, view);
+  return renderToolCards(cards, theme);
+};
+const renderWatchList = (
+  ...[details, text, view, theme]: [...Parameters<typeof watchList>, CardTheme]
+) => {
+  const cards = watchList(details, text, view);
+  return renderToolCards(cards, theme);
+};
+const renderUnwatch = (
+  ...[details, text, view, theme]: [
+    ...Parameters<typeof unwatchResult>,
+    CardTheme,
+  ]
+) => {
+  const cards = unwatchResult(details, text, view);
+  return renderToolCards(cards, theme);
+};
+const renderMonitoringStopped = (
+  details: Parameters<typeof monitoringCard>[0],
+  theme: CardTheme,
+  pad: number,
+) => renderNoticeCards([monitoringCard(details)], theme, pad);
+const renderNotification = (
+  details: Parameters<typeof notificationCards>[0],
+  theme: CardTheme,
+  pad: number,
+) => {
+  const cards = notificationCards(details);
+  return renderNoticeCards(cards, theme, pad);
+};
+const updateLines = (update: PipelineUpdate, theme: CardTheme) =>
+  renderToolCards([updateCard(update)], theme)
+    .render(160)
+    .map((line) => line.trimEnd());
 import { formatWatchBaseline } from "./baseline.ts";
 import type { PipelineUpdate } from "./notifications.ts";
 
 const theme: CardTheme = {
   bg: (_color, text) => text,
   bold: (text) => text,
-  fg: (color, text) => `[${color}]${text}`,
+  fg: (color, text) => (/^[●○]$/u.test(text) ? `[${color}]${text}` : text),
 };
 const pipeline = {
   branch: "main",
@@ -91,8 +138,8 @@ describe("Woodpecker watch card", () => {
     const lines = body.render(80).map((line) => line.trimEnd());
     expect(lines).toEqual([
       "[accent]● Woodpecker CI · Running",
-      "[text]  jruz/template-rs · main · push · #67 · 2aaa553",
-      "[muted]  Watch active · initial status",
+      "  jruz/template-rs · main · push · #67 · 2aaa553",
+      "  Watch active · initial status",
     ]);
   });
 
@@ -125,7 +172,8 @@ describe("Woodpecker watch card", () => {
       .render(160)
       .map((line) => line.trimEnd())
       .join("\n");
-    expect(bodyText).toContain(`[toolOutput]${baseline}`);
+    expect(bodyText).toContain("Watching Woodpecker CI for");
+    expect(bodyText).toContain(commit);
   });
 
   it.each([
@@ -147,8 +195,8 @@ describe("Woodpecker watch card", () => {
       const expandedText = expanded.render(120).join("\n");
       expect(call).toEqual([]);
       expect(summaryLines).toEqual([
-        `[muted]${title}`,
-        `[text]  ${repo} · commit 2aaa553`,
+        `${duplicate === "active" ? "[accent]" : "[muted]"}${title}`,
+        `  ${repo} · commit 2aaa553`,
       ]);
       expect(expandedText).toContain(`${repo} · commit ${commit}`);
     },
@@ -183,7 +231,7 @@ describe("Woodpecker watch card", () => {
       const watchLines = watch.render(120).map((line) => line.trimEnd());
       const listLines = list.render(120).map((line) => line.trimEnd());
       const watchHeader = watchLines.slice(0, 2);
-      const listHeader = listLines.slice(3, 5);
+      const listHeader = listLines.slice(2, 4);
       expect(watchHeader).toEqual(alert);
       expect(listHeader).toEqual(alert);
     },
@@ -223,7 +271,7 @@ describe("Woodpecker watch card", () => {
     const lines = result.render(120).map((line) => line.trimEnd());
     expect(lines).toEqual([
       `[muted]○ Woodpecker CI · ${title}`,
-      `[text]  ${repo} · commit 2aaa553`,
+      `  ${repo} · commit 2aaa553`,
     ]);
   });
 
@@ -252,10 +300,10 @@ describe("Woodpecker watch card", () => {
       0,
     );
     const lines = card.render(120).map((line) => line.trimEnd());
-    expect(lines).toContain("[error]! Woodpecker CI · Monitoring stopped");
-    expect(lines).toContain(`[text]  ${repo} · commit 2aaa553`);
-    expect(lines).toContain("[text]  Reason: request timeout");
-    expect(lines).toContain("[muted]  Subscribe again to resume monitoring.");
+    expect(lines).toContain("[error]● Woodpecker CI · Monitoring stopped");
+    expect(lines).toContain(`  ${repo} · commit 2aaa553`);
+    expect(lines).toContain("  Reason: request timeout");
+    expect(lines).toContain("  Subscribe again to resume monitoring.");
   });
 
   it("distinguishes an empty baseline from a failed or legacy duplicate watch", () => {
@@ -276,26 +324,24 @@ describe("Woodpecker watch card", () => {
     const errorText = error.render(80).join("");
     const duplicateText = duplicate.render(80).join("");
     expect(pendingText).toContain("Waiting for a matching pipeline");
-    expect(errorText).toContain("[error]subscription failed");
+    expect(errorText).toContain("  subscription failed");
     expect(duplicateText).toContain("Already watching");
   });
 });
 
 describe("reviewed Woodpecker cards", () => {
   it.each([
-    ["success", "success", "✓ Woodpecker CI · Passed"],
-    ["failure", "error", "✗ Woodpecker CI · Failed"],
-    ["running", "accent", "● Woodpecker CI · Running"],
-    ["pending", "muted", "○ Woodpecker CI · Pending"],
-  ])("styles %s without warning orange", (status, color, title) => {
-    const style = pipelineStyle(status);
-    expect(style).toEqual({ color, title });
-  });
-
-  it("keeps unreviewed status values visible rather than claiming success", () => {
-    const style = pipelineStyle("killed");
-    expect(style.title).toContain("killed");
-    expect(style.color).toBe("muted");
+    ["success", "[success]● Woodpecker CI · Passed"],
+    ["failure", "[error]● Woodpecker CI · Failed"],
+    ["running", "[accent]● Woodpecker CI · Running"],
+    ["pending", "[muted]○ Woodpecker CI · Pending"],
+    ["killed", "[muted]○ Woodpecker CI · killed"],
+  ])("styles %s with a status circle", (status, title) => {
+    const lines = updateLines(
+      { kind: "status", pipeline: { ...pipeline, status }, repo: "owner/repo" },
+      theme,
+    );
+    expect(lines[0]).toBe(title);
   });
 
   it("shows error-only lines with a blank before each failed step", () => {
@@ -318,7 +364,7 @@ describe("reviewed Woodpecker cards", () => {
     };
     const lines = updateLines(update, theme);
     const text = lines.join("\n");
-    expect(text).toContain("[error]✗ Woodpecker CI · Failed");
+    expect(text).toContain("[error]● Woodpecker CI · Failed");
     expect(text).toContain("Failed-step diagnostics unavailable");
     expect(text).toContain("log show 'owner/repo' 10");
   });
@@ -360,9 +406,9 @@ describe("reviewed Woodpecker cards", () => {
     const update = { diagnostics, kind: "failure" } as const;
     const lines = updateLines(update, theme);
     expect(lines).toEqual([
-      "[error]✗ Woodpecker CI · Failed",
-      "[text]  owner/repo · branch main · #10 · abc1234",
-      "[muted]  No failed steps reported; inspect the pipeline logs.",
+      "[error]● Woodpecker CI · Failed",
+      "  owner/repo · branch main · #10 · abc1234",
+      "  No failed steps reported; inspect the pipeline logs.",
     ]);
   });
 
@@ -375,7 +421,7 @@ describe("reviewed Woodpecker cards", () => {
     const batch = renderNotification({ updates: [running, failure] }, theme, 0);
     const lines = batch.render(120).map((line) => line.trimEnd());
     const runningLine = lines.indexOf("[accent]● Woodpecker CI · Running");
-    const failedLine = lines.indexOf("[error]✗ Woodpecker CI · Failed");
+    const failedLine = lines.indexOf("[error]● Woodpecker CI · Failed");
     expect(runningLine).toBeGreaterThanOrEqual(0);
     expect(failedLine).toBeGreaterThan(runningLine + 2);
     expect(lines[failedLine - 1]).toBe("");

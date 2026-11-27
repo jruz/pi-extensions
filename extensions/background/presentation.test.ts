@@ -1,12 +1,23 @@
 import { describe, expect, it } from "vitest";
+import { backgroundCompletion, backgroundResult } from "./presentation.ts";
 import {
-  renderBackgroundCall,
-  renderBackgroundCompletion,
-  renderBackgroundResult,
-  type BackgroundCardTheme,
-} from "./presentation.ts";
+  renderNoticeCards,
+  renderToolCards,
+  type ToolCardTheme as BackgroundCardTheme,
+} from "../shared/tool-card.ts";
+
+const renderBackgroundResult = (
+  ...[details, text, view, theme]: [
+    ...Parameters<typeof backgroundResult>,
+    BackgroundCardTheme,
+  ]
+) => {
+  const cards = backgroundResult(details, text, view);
+  return renderToolCards(cards, theme);
+};
 
 const theme: BackgroundCardTheme = {
+  bg: (_color, text) => text,
   bold: (text) => text,
   fg: (_color, text) => text,
 };
@@ -19,7 +30,7 @@ const render = (details: unknown, options = view, text = "") => {
 };
 
 describe("background cards", () => {
-  it("renders completion like a tool result without the ID or command", () => {
+  it("identifies the completed command without exposing the job ID", () => {
     const colors: string[] = [];
     const completionTheme = {
       ...theme,
@@ -28,7 +39,7 @@ describe("background cards", () => {
         return text;
       },
     };
-    const notice = renderBackgroundCompletion(
+    const cards = backgroundCompletion(
       {
         command: "just test",
         exitCode: 0,
@@ -36,14 +47,20 @@ describe("background cards", () => {
         output: "All tests passed",
         state: "exited",
       },
-      { expanded: false, outputPad: 1 },
-      completionTheme,
+      false,
     );
-    const lines = notice?.render(120).map((line) => line.trimEnd());
-    const visible = lines?.filter((line) => line !== "");
-    expect(visible).toEqual([" background · Exited (0)", " All tests passed"]);
-    const usedColors = new Set(colors);
-    expect(usedColors).toEqual(new Set(["toolSuccessBg"]));
+    if (cards === undefined) throw new Error("missing completion cards");
+    const notice = renderNoticeCards(cards, completionTheme, 1);
+    const visible = notice
+      .render(120)
+      .map((line) => line.trimEnd())
+      .filter((line) => line !== "");
+    expect(visible).toEqual([
+      " ● Background · Exited (0)",
+      "   just test",
+      "   All tests passed",
+    ]);
+    expect(new Set(colors)).toEqual(new Set(["customMessageBg"]));
   });
 
   it.each([
@@ -59,31 +76,19 @@ describe("background cards", () => {
       state: "exited",
     });
     expect(lines).toEqual([
-      "background · Exited (0)",
-      "",
-      "Done",
-      "",
-      `Took ${duration}`,
+      "● Background · Exited (0)",
+      "  Done",
+      `  Took ${duration}`,
     ]);
-  });
-
-  it("shows the pending call but leaves the completed result to draw the heading", () => {
-    const pending = renderBackgroundCall(theme, true);
-    const finished = renderBackgroundCall(theme, false);
-    const pendingLines = pending.render(120).map((line) => line.trimEnd());
-    const finishedLines = finished.render(120);
-    expect(pendingLines).toEqual(["background · Working"]);
-    expect(finishedLines).toEqual([]);
   });
 
   it("shows the launch command verbatim as displayed text", () => {
     const args = { command: "echo ready\nsleep 4" };
     const lines = render({ id, state: "started" }, { ...view, args });
     expect(lines).toEqual([
-      "background · Started",
-      "",
-      "echo ready",
-      "sleep 4",
+      "● Background · Started",
+      "  echo ready",
+      "  sleep 4",
     ]);
   });
 
@@ -97,20 +102,18 @@ describe("background cards", () => {
     const collapsed = render(details);
     const expanded = render(details, { ...view, expanded: true });
     expect(collapsed).toEqual([
-      "background · Exited (7)",
-      "",
-      "two",
-      "three",
-      "four",
-      "… expand to view earlier output",
+      "● Background · Exited (7)",
+      "  two",
+      "  three",
+      "  four",
+      "  … expand to view earlier output",
     ]);
     expect(expanded).toEqual([
-      "background · Exited (7)",
-      "",
-      "one",
-      "two",
-      "three",
-      "four",
+      "● Background · Exited (7)",
+      "  one",
+      "  two",
+      "  three",
+      "  four",
     ]);
   });
 
@@ -126,13 +129,18 @@ describe("background cards", () => {
     );
     const collapsed = preview.render(32).map((line) => line.trimEnd());
     const expanded = full.render(32).map((line) => line.trimEnd());
-    expect(collapsed).toEqual([
-      "background · Running",
-      "",
-      ...expanded.slice(-3),
-      "… expand to view earlier output",
-    ]);
-    const wrappedOutput = expanded.slice(2).join("");
+    expect(collapsed[0]).toBe("● Background · Running");
+    const recent = collapsed.slice(1, 4);
+    const expectedRecent = expanded.slice(-3);
+    const hint = collapsed.slice(4).join(" ");
+    expect(recent).toEqual(expectedRecent);
+    expect(hint).toContain("expand to view earlier");
+    expect(expanded[1]).toMatch(/^ {2}x/u);
+    expect(expanded[2]).toMatch(/^ {2}x/u);
+    const wrappedOutput = expanded
+      .slice(1)
+      .map((line) => line.trimStart())
+      .join("");
     expect(wrappedOutput).toBe(output);
   });
 
@@ -143,19 +151,20 @@ describe("background cards", () => {
       { ...view, args: { id }, isError: true },
       `Unknown job: ${id}`,
     );
-    expect(stopped).toEqual(["background · Stopped"]);
-    expect(error).toEqual(["background · Failed", "", "Unknown job"]);
+    expect(stopped).toEqual(["○ Background · Stopped"]);
+    expect(error).toEqual(["● Background · Failed", "  Unknown job"]);
   });
 
   it("lists commands and states without job IDs", () => {
     const jobs = render([{ command: "pnpm dev", id, state: "running" }]);
     const empty = render([]);
-    expect(jobs).toEqual(["background · Jobs", "", "pnpm dev — Running"]);
-    expect(empty).toEqual(["background · No jobs"]);
+    expect(jobs).toEqual(["○ Background · Jobs", "  pnpm dev — Running"]);
+    expect(empty).toEqual(["○ Background · No jobs"]);
   });
 
   it("uses the built-in tool title color and keeps the status and command unbolded", () => {
     const styled: BackgroundCardTheme = {
+      ...theme,
       bold: (text) => `<bold>${text}</bold>`,
       fg: (color, text) => `<${color}>${text}</${color}>`,
     };
@@ -167,9 +176,8 @@ describe("background cards", () => {
     );
     const lines = card.render(120).map((line) => line.trimEnd());
     expect(lines).toEqual([
-      "<toolTitle><bold>background</bold></toolTitle><muted> · </muted><accent>Started</accent>",
-      "",
-      "<toolOutput>echo ready</toolOutput>",
+      "<accent>●</accent> <toolTitle><bold>Background</bold></toolTitle><muted> · </muted><accent>Started</accent>",
+      "  <toolOutput>echo ready</toolOutput>",
     ]);
   });
 });

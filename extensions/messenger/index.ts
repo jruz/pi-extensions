@@ -4,6 +4,7 @@ import { join, resolve, sep } from "node:path";
 import { Type, type Static } from "typebox";
 import { truncateHead } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { registerCardTool } from "../shared/tool-card.ts";
 import { formatPeers, POLL_INTERVAL_MS, type AgentRecord } from "./protocol.ts";
 import {
   createRuntime,
@@ -71,7 +72,7 @@ export default function messenger(pi: ExtensionAPI): void {
     );
   };
 
-  pi.registerTool({
+  registerCardTool(pi, {
     description:
       "Identify your conversation with me, discover online peers, send or reply using full IDs, and read current-runtime history. Normal messages batch while busy; urgent messages steer. Sending with unread incoming messages withholds the draft and returns the waiting batch: review it and retry with an updated response. Offline sends fail. Queues/history disappear on reload or shutdown. History defaults to 20; limit 1–100 and offset page older messages. Text is limited to 8000 characters. Only an explicit reply acknowledges.",
     async execute(_id, params) {

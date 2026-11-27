@@ -1,15 +1,10 @@
-import { stripVTControlCharacters } from "node:util";
-import type { Theme } from "@earendil-works/pi-coding-agent";
-import { Text, type Component } from "@earendil-works/pi-tui";
-import { z } from "zod";
 import {
-  formatDuration,
-  renderToolCard,
-  wrapToolCard,
-  type ToolCardTheme,
+  type CardRow,
+  type CardState,
+  type ToolCard,
 } from "../shared/tool-card.ts";
-
-export type BackgroundCardTheme = ToolCardTheme;
+import { z } from "zod";
+import { formatDuration } from "../shared/tool-card.ts";
 
 const jobFields = {
   command: z.string().optional(),
@@ -90,50 +85,49 @@ export const batchText = (
     })
     .join("\n");
 
-const clean = (text: string) =>
-  stripVTControlCharacters(text).replace(/[\p{Cc}--[\n\t]]/gv, " ");
-
 const card = (
+  state: CardState,
   status: string,
-  rows: readonly string[],
-  theme: BackgroundCardTheme,
-  output?: Component,
-  elapsedSeconds?: number,
-) => {
-  const label = clean(status);
-  const text = rows.join("\n");
-  const details = rows.length === 0 ? [] : [new Text(text, 0, 0)];
-  const content = output === undefined ? details : [...details, output];
-  return renderToolCard("background", label, content, theme, elapsedSeconds);
-};
+  rows: readonly CardRow[] = [],
+): ToolCard => ({ rows, state, status, title: "Background" });
 
-const body = (value: string, theme: BackgroundCardTheme) => {
-  const text = clean(value);
-  return text.split("\n").map((line) => theme.fg("toolOutput", line));
-};
+const body = (text: string): CardRow => ({ text, tone: "toolOutput" });
 
-const renderOutput = (
-  output: string,
+const jobCard = (
+  job: CardJob,
   expanded: boolean,
-  theme: BackgroundCardTheme,
-): Component => {
-  const styled =
-    output === ""
-      ? theme.fg("muted", "No output yet")
-      : body(output, theme).join("\n");
-  const text = new Text(styled, 0, 0);
-  const prompt = theme.fg("muted", "… expand to view earlier output");
-  const hint = new Text(prompt, 0, 0);
+  command?: string,
+): ToolCard => {
+  const state = ((): CardState => {
+    switch (job.state) {
+      case "started":
+      case "running":
+        return "running";
+      case "stopped":
+        return "idle";
+      case "interrupted":
+        return "failure";
+      case "exited":
+        return job.exitCode === 0 ? "success" : "failure";
+    }
+  })();
+  const rows: CardRow[] = command === undefined ? [] : [body(command)];
+  const status = statusFor(job);
+  const base = card(
+    state,
+    status,
+    job.output === ""
+      ? [...rows, { text: "No output yet", tone: "muted" }]
+      : rows,
+  );
   return {
-    invalidate: () => {
-      text.invalidate();
-      hint.invalidate();
-    },
-    render: (width) => {
-      const rows = text.render(width);
-      if (expanded || rows.length <= 3) return rows;
-      return [...rows.slice(-3), ...hint.render(width)];
-    },
+    ...base,
+    ...(job.output === undefined || job.output === ""
+      ? {}
+      : { tail: { expanded, text: job.output } }),
+    ...(job.state === "exited" && job.elapsedSeconds !== undefined
+      ? { elapsedSeconds: job.elapsedSeconds }
+      : {}),
   };
 };
 
@@ -145,102 +139,69 @@ const withoutJobId = (text: string, args: unknown) => {
     : text.replaceAll(`: ${id}`, "").replaceAll(id, "[job]");
 };
 
-export const renderBackgroundCompletion = (
-  details: unknown,
-  { expanded, outputPad }: Readonly<{ expanded: boolean; outputPad: number }>,
-  theme: BackgroundCardTheme & Pick<Theme, "bg">,
-) => {
+export const backgroundCompletion = (details: unknown, expanded: boolean) => {
   const batch = batchSchema.safeParse(details);
   if (batch.success) {
     const isError = batch.data.entries.some(
       (entry) => entry.state !== "exited" || entry.exitCode !== 0,
     );
     const text = batchText(batch.data, { diagnostics: expanded, ids: false });
-    const hint =
+    const hint: CardRow[] =
       !expanded &&
       batch.data.entries.some(
         (entry) => entry.output !== undefined && entry.output !== "",
       )
-        ? [theme.fg("muted", "… expand to view failure output")]
+        ? [{ text: "… expand to view failure output", tone: "muted" }]
         : [];
-    const content = card(
-      "Batch finished",
-      [...body(text, theme), ...hint],
-      theme,
-    );
-    return wrapToolCard(content, { isError, outputPad }, theme);
+    return [
+      card(isError ? "failure" : "success", "Batch finished", [
+        body(text),
+        ...hint,
+      ]),
+    ];
   }
   const parsed = jobSchema.safeParse(details);
   if (!parsed.success) return undefined;
   const job = parsed.data;
-  const isError = job.state === "interrupted";
-  const output =
-    job.output === undefined || job.output === ""
-      ? undefined
-      : renderOutput(job.output, expanded, theme);
-  const status = statusFor(job);
-  const elapsedSeconds =
-    job.state === "exited" ? job.elapsedSeconds : undefined;
-  const content = card(status, [], theme, output, elapsedSeconds);
-  return wrapToolCard(content, { isError, outputPad }, theme);
+  return [jobCard(job, expanded, job.command)];
 };
 
-export const renderBackgroundCall = (
-  theme: BackgroundCardTheme,
-  isPartial: boolean,
-) => {
-  if (!isPartial) return new Text("", 0, 0);
-  return card("Working", [], theme);
-};
-
-export const renderBackgroundResult = (
+export const backgroundResult = (
   details: unknown,
   text: string,
   view: CardView,
-  theme: BackgroundCardTheme,
 ) => {
   if (view.isError) {
     const reason = withoutJobId(text, view.args);
-    const rows = body(reason, theme);
-    return card("Failed", rows, theme);
+    return [card("failure", "Failed", [body(reason)])];
   }
   const batch = batchSchema.safeParse(details);
   if (batch.success) {
-    const text = batchText(batch.data, {
+    const summary = batchText(batch.data, {
       diagnostics: view.expanded,
       ids: false,
     });
-    const rows = body(text, theme);
-    return card("Batch submitted", rows, theme);
+    return [card("running", "Batch submitted", [body(summary)])];
   }
   const list = listSchema.safeParse(details);
   if (list.success) {
-    if (list.data.length === 0) return card("No jobs", [], theme);
-    const rows = list.data.flatMap((job) => {
+    if (list.data.length === 0) return [card("idle", "No jobs")];
+    const rows = list.data.map((job) => {
       const label = statusFor(job);
-      const summary =
-        job.command === undefined ? label : `${job.command} — ${label}`;
-      return body(summary, theme);
+      return body(
+        job.command === undefined ? label : `${job.command} — ${label}`,
+      );
     });
-    return card("Jobs", rows, theme);
+    return [card("idle", "Jobs", rows)];
   }
   const parsed = jobSchema.safeParse(details);
   if (!parsed.success) {
-    const detailsText = withoutJobId(text, view.args);
-    const rows = body(detailsText, theme);
-    return card("Result", rows, theme);
+    const summary = withoutJobId(text, view.args);
+    return [card("success", "Result", [body(summary)])];
   }
   const job = parsed.data;
-  const label = statusFor(job);
   const call = callSchema.safeParse(view.args);
   const command =
     job.state === "started" && call.success ? call.data.command : undefined;
-  const commandRows = command === undefined ? [] : body(command, theme);
-  const output =
-    job.output === undefined
-      ? undefined
-      : renderOutput(job.output, view.expanded, theme);
-  const elapsedSeconds =
-    job.state === "exited" ? job.elapsedSeconds : undefined;
-  return card(label, commandRows, theme, output, elapsedSeconds);
+  return [jobCard(job, view.expanded, command)];
 };

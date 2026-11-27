@@ -1,11 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import {
-  monitoringLines,
+  monitoringPreviewCard,
   monitoringSample,
-  renderMonitoringPreview,
+  type MonitoringPreview,
 } from "./monitoring.ts";
-import type { CardTheme } from "../woodpecker/presentation.ts";
+import {
+  renderNoticeCards,
+  type ToolCardTheme as CardTheme,
+} from "../shared/tool-card.ts";
+
+const renderMonitoringPreview = (
+  preview: MonitoringPreview,
+  theme: CardTheme,
+) => renderNoticeCards([monitoringPreviewCard(preview)], theme, 1);
+const monitoringLines = (preview: MonitoringPreview, theme: CardTheme) =>
+  renderMonitoringPreview(preview, theme).render(120);
 
 const theme: CardTheme = {
   bg: (_color, text) => text,

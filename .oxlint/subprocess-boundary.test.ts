@@ -109,7 +109,7 @@ await it("enforces the shared layout boundary for background cards", () => {
       status: 1,
     },
     {
-      code: 'import { renderToolCard } from "../../shared/tool-card.ts"; export const card = renderToolCard;',
+      code: 'import { registerCardTool } from "../../shared/tool-card.ts"; export const card = registerCardTool;',
       name: "shared card",
       status: 0,
     },

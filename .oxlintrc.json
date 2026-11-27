@@ -206,6 +206,7 @@
     {
       "files": ["extensions/**/*.ts"],
       "rules": {
+        "local/tool-card-boundary": "error",
         "no-restricted-imports": [
           "error",
           {
