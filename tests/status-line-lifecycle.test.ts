@@ -20,6 +20,9 @@ import {
   type ExtensionUIContext,
 } from "@earendil-works/pi-coding-agent";
 import {
+  colorToOklch,
+  oklchColor,
+  parseColor,
   ProcessTerminal,
   TuiMainScreen,
   type Component,
@@ -436,6 +439,8 @@ describe("status line lifecycle", () => {
     if (processLine === undefined) throw new Error("test: no process line");
     const plainProcessLine = stripVTControlCharacters(processLine);
     expect(plainProcessLine).toContain("Account: Codex/account-2");
+    const codex = runtime.theme.fg("accent", "Codex");
+    expect(processLine).toContain(`${codex}/account-2`);
     expect(plainProcessLine).toMatch(/Process:$/u);
     const request = fetchMock.mock.calls[1];
     if (request === undefined) throw new Error("test: no swapped request");
@@ -707,6 +712,19 @@ describe("status line lifecycle", () => {
     expect(rows[0]).not.toContain("5h");
     expect(rows[1]).not.toContain("7d");
     expect(rows[3]).toContain("Account: DeepSeek");
+    const deepseekBaseColor = parseColor("#4d6bfe");
+    const deepseekChannels = colorToOklch(deepseekBaseColor);
+    const accentColor = runtime.theme.colors.accent;
+    const accentLightness = colorToOklch(accentColor).l;
+    const deepseekColor = oklchColor(
+      accentLightness,
+      deepseekChannels.c,
+      deepseekChannels.h,
+    );
+    const blueAccount = runtime.theme.style("DeepSeek", {
+      fg: deepseekColor,
+    });
+    expect(footer.split("\n")[3]).toContain(blueAccount);
     expect(runtime.auth).toHaveBeenCalledWith("deepseek");
     expect(runtime.errors).not.toHaveBeenCalled();
   });
@@ -740,6 +758,11 @@ describe("status line lifecycle", () => {
       const rendered = renderFooter(runtime.footers);
       const footer = stripVTControlCharacters(rendered);
       expect(footer).toContain("Account: Claude");
+      const claudeColor = parseColor("#c86c51");
+      const terracottaAccount = runtime.theme.style("Claude", {
+        fg: claudeColor,
+      });
+      expect(rendered.split("\n")[3]).toContain(terracottaAccount);
       expect(footer).toContain("Model: opus-5-5");
       expect(footer).toMatch(/5h:.*80% \(1h\)/u);
       expect(footer).toMatch(/7d:.*65% \(1h\)/u);

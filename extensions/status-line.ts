@@ -5,7 +5,12 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { parseColor, truncateToWidth } from "@earendil-works/pi-tui";
+import {
+  colorToOklch,
+  oklchColor,
+  parseColor,
+  truncateToWidth,
+} from "@earendil-works/pi-tui";
 import { z } from "zod";
 import { CLAUDE_PROVIDER, claudeUsageSource } from "./claude/usage.ts";
 import { missingKeyMessage, resolveAccount } from "./deepseek/account.ts";
@@ -41,6 +46,16 @@ const PROGRESS_WIDTH = 10;
 const LEFT_COLUMN_WIDTH = 35;
 const CENTER_COLUMN_WIDTH = 22;
 const OTHER_MODEL_COLOR = parseColor("#a855f7");
+const DEEPSEEK_ACCOUNT_COLOR = parseColor("#4d6bfe");
+const CLAUDE_ACCOUNT_COLOR = parseColor("#c86c51");
+const matchAccentLightness = (
+  theme: FooterTheme,
+  color: ReturnType<typeof parseColor>,
+) => {
+  const { c, h } = colorToOklch(color);
+  const { l } = colorToOklch(theme.colors.accent);
+  return oklchColor(l, c, h);
+};
 
 const rateWindowSchema = z
   .object({
@@ -483,25 +498,32 @@ const renderUsageRows = (
   };
 };
 
-const accountName = (
-  ctx: ExtensionContext,
+const renderAccountValue = (
+  provider: string | undefined,
+  theme: FooterTheme,
   extensionStatuses: ReadonlyMap<string, string>,
-): string | undefined =>
-  (() => {
-    switch (ctx.model?.provider) {
-      case CLAUDE_PROVIDER:
-        return "Claude";
-      case DEEPSEEK_PROVIDER:
-        return extensionStatuses.get("deepseek-account");
-      case CODEX_PROVIDER: {
-        const account = extensionStatuses.get("codex-account-swap");
-        if (account === "err") return account;
-        return account === undefined ? "Codex" : `Codex/${account}`;
-      }
-      default:
-        return undefined;
+): string | undefined => {
+  switch (provider) {
+    case CLAUDE_PROVIDER:
+      return theme.style("Claude", { fg: CLAUDE_ACCOUNT_COLOR });
+    case DEEPSEEK_PROVIDER: {
+      const account = extensionStatuses.get("deepseek-account");
+      if (account === undefined) return undefined;
+      if (account === "err") return theme.fg("error", account);
+      return theme.style(account, {
+        fg: matchAccentLightness(theme, DEEPSEEK_ACCOUNT_COLOR),
+      });
     }
-  })();
+    case CODEX_PROVIDER: {
+      const account = extensionStatuses.get("codex-account-swap");
+      if (account === "err") return theme.fg("error", account);
+      const codex = theme.fg("accent", "Codex");
+      return account === undefined ? codex : `${codex}/${account}`;
+    }
+    default:
+      return undefined;
+  }
+};
 
 const renderFooter = (
   ctx: ExtensionContext,
@@ -618,7 +640,6 @@ const renderFooter = (
   const renderForeground = (color: RuntimeColor, text: string): string =>
     theme.fg(color, text);
   const hookStatus = extensionStatuses.get("agent-hooks");
-  const accountStatus = accountName(ctx, extensionStatuses);
   const third = renderPlanLine(
     renderForeground,
     ctx.cwd,
@@ -626,12 +647,15 @@ const renderFooter = (
     hookStatus,
     width,
   );
-  const account = (() => {
-    if (accountStatus === undefined) return "";
-    const label = theme.fg("muted", "Account:");
-    const color = accountStatus === "err" ? "error" : "text";
-    return `${label} ${theme.fg(color, accountStatus)}`;
-  })();
+  const accountValue = renderAccountValue(
+    ctx.model?.provider,
+    theme,
+    extensionStatuses,
+  );
+  const account =
+    accountValue === undefined
+      ? ""
+      : `${theme.fg("muted", "Account:")} ${accountValue}`;
   const accountColumn = renderColumn(account, LEFT_COLUMN_WIDTH);
   const background = extensionStatuses.get("background-jobs");
   const processLabel = theme.fg("muted", "Process:");

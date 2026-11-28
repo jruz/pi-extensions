@@ -66,11 +66,17 @@ THE `Model` module SHALL render the `sol` suffix in the theme's `warning` color.
 
 THE `Model` module SHALL display `opus-5-5` for `anthropic/claude-opus-5-5`.
 
-THE `Account` module SHALL show `Codex/<account>` for Codex sessions.
+## Account
 
-THE `Account` module SHALL show `Claude` for Anthropic sessions.
+THE `Account` label SHALL use the theme's `muted` foreground color.
 
-THE `Account` module SHALL show `DeepSeek` for DeepSeek sessions.
+WHILE a Codex session is active, THE `Account` module SHALL show `Codex` in the theme's `accent` color.
+
+WHILE a Codex account is selected, THE `Account` module SHALL append `/<account>` in the default terminal foreground color.
+
+WHILE an Anthropic session is active, THE `Account` module SHALL show `Claude` in muted terracotta (`#c86c51`).
+
+WHILE the DeepSeek account status is available, THE `Account` module SHALL show `DeepSeek` in blue, with its OKLCH lightness matched to the theme's `accent` color.
 
 ## Failures
 
