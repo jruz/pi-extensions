@@ -534,6 +534,7 @@ const renderFooter = (
   width: number,
   reportError: (module: string, operation: string, error: unknown) => void,
   extensionStatuses: ReadonlyMap<string, string>,
+  activeNestedCallCount: number,
 ): string[] => {
   const contextState: ModuleState<
     NonNullable<ReturnType<ExtensionContext["getContextUsage"]>>
@@ -660,12 +661,16 @@ const renderFooter = (
       : `${theme.fg("muted", "Account:")} ${accountValue}`;
   const accountColumn = renderColumn(account, LEFT_COLUMN_WIDTH);
   const background = extensionStatuses.get("background-jobs");
+  const processCount =
+    background === undefined
+      ? activeNestedCallCount
+      : Number(background) + activeNestedCallCount;
   const processLabel = theme.fg("muted", "Process:");
   const process =
-    background === undefined
+    processCount === 0
       ? processLabel
-      : `${processLabel} ${theme.fg("warning", background)}`;
   const fourth = `${accountColumn}${process}`;
+      : `${processLabel} ${theme.fg("warning", `${processCount}`)}`;
   return [
     truncateToWidth(first, width),
     truncateToWidth(second, width),
@@ -718,6 +723,8 @@ export default function (pi: ExtensionAPI): void {
   let accountChanged: () => void = () => undefined;
   let updatePromptCache: (usage: PromptCacheUsage | undefined) => void = () =>
     undefined;
+  const activeToolCalls = new Map<string, string | undefined>();
+  const activeNestedCalls = new Set<string>();
 
   pi.events.on("codex-account-swap:changed", () => {
     accountChanged();
@@ -735,7 +742,35 @@ export default function (pi: ExtensionAPI): void {
   pi.on("thinking_level_select", () => {
     requestRender();
   });
+  pi.on("tool_execution_start", (event) => {
+    const parentRootId =
+      event.parentToolCallId === undefined
+        ? undefined
+        : activeToolCalls.get(event.parentToolCallId);
+    const codemodeRootId =
+      event.toolName === "codemode" && event.parentToolCallId === undefined
+        ? event.toolCallId
+        : parentRootId;
+    activeToolCalls.set(event.toolCallId, codemodeRootId);
+    if (codemodeRootId === undefined || codemodeRootId === event.toolCallId)
+      return;
+    activeNestedCalls.add(event.toolCallId);
+    requestRender();
+  });
+  pi.on("tool_execution_end", (event) => {
+    const codemodeRootId = activeToolCalls.get(event.toolCallId);
+    activeToolCalls.delete(event.toolCallId);
+    if (
+      codemodeRootId === undefined ||
+      codemodeRootId === event.toolCallId ||
+      !activeNestedCalls.delete(event.toolCallId)
+    )
+      return;
+    requestRender();
+  });
   pi.on("session_shutdown", () => {
+    activeToolCalls.clear();
+    activeNestedCalls.clear();
     stopSession();
     accountChanged = () => undefined;
     requestRender = () => undefined;
@@ -767,6 +802,8 @@ export default function (pi: ExtensionAPI): void {
   });
 
   const startSession = (ctx: ExtensionContext): void => {
+    activeToolCalls.clear();
+    activeNestedCalls.clear();
     stopSession();
     accountChanged = () => undefined;
     requestRender = () => undefined;
@@ -940,6 +977,7 @@ export default function (pi: ExtensionAPI): void {
             width,
             reportError,
             extensionStatuses,
+            activeNestedCalls.size,
           );
         },
       };

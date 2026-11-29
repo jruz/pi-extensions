@@ -96,11 +96,11 @@ WHEN a user expands a status card THE card SHALL show all captured output return
 
 THE status line SHALL keep the Process label visible when the count is blank.
 
-WHILE jobs are running in an interactive Pi session THE Process section SHALL show only the number of running background jobs.
+WHILE jobs are running in an interactive Pi session THE Process section SHALL include the number of running background jobs alongside active nested tool calls made by codemode scripts.
 
-THE status line SHALL render the Process count in the theme's warning color.
+THE status line SHALL render a positive Process count in the theme's warning color.
 
-WHEN the last job exits THE extension SHALL clear the background count without waiting for another agent turn.
+WHEN the last job exits THE extension SHALL clear the background contribution without waiting for another agent turn.
 
 ## Cleanup
 

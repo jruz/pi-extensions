@@ -78,6 +78,20 @@ WHILE an Anthropic session is active, THE `Account` module SHALL show `Claude` i
 
 WHILE the DeepSeek account status is available, THE `Account` module SHALL show `DeepSeek` in blue, with its OKLCH lightness matched to the theme's `accent` color.
 
+## Process
+
+THE status line SHALL keep the Process label visible when its count is zero.
+
+WHILE background jobs are running THE Process count SHALL include each running background job.
+
+WHILE a top-level `codemode` script has nested tools running THE Process count SHALL include each active nested tool call descended from that script.
+
+THE Process count SHALL exclude the top-level `codemode` script and unrelated top-level tools with their descendants.
+
+THE Process count SHALL clear each nested call by its `toolCallId` when execution ends.
+
+THE Process count SHALL render in the theme's `warning` foreground color when positive.
+
 ## Failures
 
 IF a status-line module fails, THEN THE status line SHALL display `err` for that module.

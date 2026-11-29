@@ -645,29 +645,78 @@ describe("status line lifecycle", () => {
     expect(runtime.errors).not.toHaveBeenCalled();
   });
 
-  it("shows only the background job count in the Process section", async () => {
+  it("sums calls under top-level codemode scripts with running jobs", async () => {
     const runtime = await setup();
     await runtime.start("tui");
-    await runtime.runner.emit({
-      args: {},
-      toolCallId: "parent",
-      toolName: "codemode",
-      type: "tool_execution_start",
-    });
-    const toolActive = renderFooter(runtime.footers);
-    const plainToolActive = stripVTControlCharacters(toolActive);
-    expect(plainToolActive).toMatch(/Process:$/u);
-    runtime.statuses.set("background-jobs", "2");
-    const displayed = renderFooter(runtime.footers);
-    const plain = stripVTControlCharacters(displayed);
-    expect(plain).toMatch(/Process: 2$/u);
-    const warningCount = runtime.theme.fg("warning", "2");
-    const hasWarningCount = displayed.endsWith(warningCount);
-    expect(hasWarningCount).toBe(true);
+    const startCall = async (
+      toolCallId: string,
+      toolName: string,
+      parentToolCallId?: string,
+    ) =>
+      runtime.runner.emit({
+        args: {},
+        ...(parentToolCallId === undefined ? {} : { parentToolCallId }),
+        toolCallId,
+        toolName,
+        type: "tool_execution_start",
+      });
+    const endCall = async (
+      toolCallId: string,
+      toolName: string,
+      isError = false,
+    ) =>
+      runtime.runner.emit({
+        durationMs: 1,
+        isError,
+        result: {},
+        toolCallId,
+        toolName,
+        type: "tool_execution_end",
+      });
+
+    await startCall("top-bash", "bash");
+    await startCall("unrelated-read", "read", "top-bash");
+    await startCall("top-codemode", "codemode");
+    const topLevelFooter = renderFooter(runtime.footers);
+    const plainTopLevelFooter = stripVTControlCharacters(topLevelFooter);
+    expect(plainTopLevelFooter).toMatch(/Process:$/u);
+
+    await startCall("nested-bash", "bash", "top-codemode");
+    await startCall("nested-read", "read", "top-codemode");
+    await startCall("nested-bash-child", "bash", "nested-read");
+    await startCall("unrelated-codemode", "codemode", "top-bash");
+    await startCall("unrelated-child", "bash", "unrelated-codemode");
+    const nested = renderFooter(runtime.footers);
+    const plainNested = stripVTControlCharacters(nested);
+    const warningThree = runtime.theme.fg("warning", "3");
+    const nestedWarningCount = nested.endsWith(warningThree);
+    expect(plainNested).toMatch(/Process: 3$/u);
+    expect(nestedWarningCount).toBe(true);
+
+    runtime.statuses.set("background-jobs", "3");
+    const combined = renderFooter(runtime.footers);
+    const plainCombined = stripVTControlCharacters(combined);
+    const warningSix = runtime.theme.fg("warning", "6");
+    const combinedWarningCount = combined.endsWith(warningSix);
+    expect(plainCombined).toMatch(/Process: 6$/u);
+    expect(combinedWarningCount).toBe(true);
+
+    await endCall("nested-bash", "bash", true);
+    const afterFailure = renderFooter(runtime.footers);
+    const plainAfterFailure = stripVTControlCharacters(afterFailure);
+    expect(plainAfterFailure).toMatch(/Process: 5$/u);
+    await endCall("nested-read", "read", true);
+    await endCall("nested-bash-child", "bash", true);
     runtime.statuses.delete("background-jobs");
     const cleared = renderFooter(runtime.footers);
     const plainCleared = stripVTControlCharacters(cleared);
     expect(plainCleared).toMatch(/Process:$/u);
+
+    await startCall("nested-bash-reset", "bash", "top-codemode");
+    await runtime.start("tui");
+    const afterReset = renderFooter(runtime.footers);
+    const plainAfterReset = stripVTControlCharacters(afterReset);
+    expect(plainAfterReset).toMatch(/Process:$/u);
     expect(runtime.errors).not.toHaveBeenCalled();
   });
 
