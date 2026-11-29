@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import {
   createHookStatus,
   type HookStatusContext,
-} from "../extensions/shared/agent-hooks-status.ts";
+} from "./agent-hooks-status.ts";
 
 type ScheduledTimer = Readonly<{
   callback: () => void;

@@ -6,7 +6,7 @@ const execFileAsync = promisify(execFile);
 
 it("loads Pi extensions with Node's native TypeScript support", async () => {
   const result = await execFileAsync(process.execPath, [
-    "tests/fixtures/node-runtime.ts",
+    "integration/fixtures/node-runtime.ts",
   ]);
   expect(result.stdout).toBe("");
   expect(result.stderr).toBe("");

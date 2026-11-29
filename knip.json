@@ -2,7 +2,7 @@
   "entry": [
     "extensions/*.ts!",
     "extensions/*/index.ts!",
-    "tests/fixtures/**/*.ts",
+    "integration/fixtures/**/*.ts",
     ".oxlint/**/*.test.ts",
     "scripts/*.ts!",
     "!scripts/**/*.test.ts!",

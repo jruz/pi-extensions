@@ -2,7 +2,7 @@ import { normalizeContext } from "@earendil-works/pi-ai/compat";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
-import claude from "../extensions/claude.ts";
+import claude from "./claude.ts";
 
 const oauth = "sk-ant-oat-synthetic-token";
 const existingBlock = {

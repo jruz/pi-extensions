@@ -1,7 +1,7 @@
 import type { AssistantMessage, StopReason } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { describe, expect, test } from "vitest";
-import { lastTurnFailed } from "../extensions/shared/settled-turn.ts";
+import { lastTurnFailed } from "./settled-turn.ts";
 
 const usage: AssistantMessage["usage"] = {
   cacheRead: 0,

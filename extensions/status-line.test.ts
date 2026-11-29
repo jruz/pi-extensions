@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { resolvePiLogDirectory } from "../extensions/shared/log-path.ts";
+import { resolvePiLogDirectory } from "./shared/log-path.ts";
 import {
   formatDisplayPath,
   formatDuration,
@@ -16,7 +16,7 @@ import {
   renderProgressBar,
   renderColoredBar,
   renderPlanLine,
-} from "../extensions/status-line.ts";
+} from "./status-line.ts";
 
 describe("Pi log path", () => {
   test("uses XDG_STATE_HOME when configured", () => {

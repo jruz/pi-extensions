@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isPeakHour, spendForUsage } from "../extensions/deepseek/pricing.ts";
+import { isPeakHour, spendForUsage } from "./pricing.ts";
 
 const usage = {
   cacheRead: 0.003,

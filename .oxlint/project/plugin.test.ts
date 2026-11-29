@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { RuleTester } from "oxlint/plugins-dev";
-import projectPlugin from "../.oxlint/project/plugin.ts";
+import projectPlugin from "./plugin.ts";
 
 const tester = new RuleTester({
   languageOptions: { parserOptions: { lang: "ts" } },

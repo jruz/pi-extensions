@@ -24,7 +24,7 @@ import {
   usageCachePaths,
   type UsageFetchResult,
   type UsageSource,
-} from "../extensions/shared/usage-cache.ts";
+} from "./usage-cache.ts";
 
 const home = await vi.hoisted(async () => {
   const fs = await import("node:fs/promises");

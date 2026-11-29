@@ -10,7 +10,7 @@ const args = [
   "--extension",
   "./extensions/tool-visibility.ts",
   "--extension",
-  "./tests/fixtures/tool-visibility-probe.ts",
+  "./integration/fixtures/tool-visibility-probe.ts",
 ];
 
 it("toggles completed and streaming tool text in Pi without changing model context", async () => {

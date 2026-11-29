@@ -9,8 +9,8 @@ Global Pi extensions, loaded explicitly from `~/dev/projects/agent-config/pi/set
 
 ## Layout
 
-- `extensions/` — extensions loaded by Pi
-- `tests/` — integration tests and fixtures
+- `extensions/` — extensions loaded by Pi and their unit tests
+- `integration/` — integration tests and fixtures
 - `specs/` — feature requirements, diagrams, and HTML previews
 - `scripts/` — repository scripts
 - `~/.local/state/pi/log/` — extension logs
@@ -31,7 +31,7 @@ Global Pi extensions, loaded explicitly from `~/dev/projects/agent-config/pi/set
 - Forward diagnostics to stderr only outside the Pi TUI.
 - Keep stdout reserved for protocol output.
 - `no-restricted-imports` enforces the extension boundary in `.oxlintrc.json`.
-- Regression coverage lives in `tests/subprocess.test.ts`.
+- Regression coverage lives in `integration/subprocess.test.ts`.
 
 ## Tool cards
 

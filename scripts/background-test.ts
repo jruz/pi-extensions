@@ -31,7 +31,7 @@ type Probe = Readonly<{
 const execute = promisify(execFile);
 const fixture = resolve(
   import.meta.dirname,
-  "../tests/fixtures/background/fast.ts",
+  "../integration/fixtures/background/fast.ts",
 );
 
 const tmux = async (
@@ -284,7 +284,7 @@ const resistantCleanup = async (probe: Probe, group: number): Promise<void> => {
 };
 
 const fixturePath = (name: string): string =>
-  resolve(import.meta.dirname, `../tests/fixtures/background/${name}.ts`);
+  resolve(import.meta.dirname, `../integration/fixtures/background/${name}.ts`);
 
 const quote = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
 

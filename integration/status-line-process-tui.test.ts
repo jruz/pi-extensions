@@ -9,7 +9,7 @@ it("counts ordinary bash calls running under built-in codemode in Pi", async () 
     "--extension",
     "builtin:codemode",
     "--extension",
-    "tests/fixtures/status-line-process-tui.ts",
+    "integration/fixtures/status-line-process-tui.ts",
     "--extension",
     "extensions/status-line.ts",
     "--provider",

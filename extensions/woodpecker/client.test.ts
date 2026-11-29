@@ -1,10 +1,6 @@
 import { describe, it } from "vitest";
 import assert from "node:assert/strict";
-import {
-  changedPipelines,
-  formatPipeline,
-  pipelineSchema,
-} from "../extensions/woodpecker/client.ts";
+import { changedPipelines, formatPipeline, pipelineSchema } from "./client.ts";
 
 const running = {
   branch: "feature",

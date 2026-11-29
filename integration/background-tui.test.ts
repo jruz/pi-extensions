@@ -21,7 +21,7 @@ const options = {
     "--extension",
     "./extensions/background/index.ts",
     "--extension",
-    "./tests/fixtures/background/completion-tui.ts",
+    "./integration/fixtures/background/completion-tui.ts",
   ],
   cols,
   cwd: resolve(import.meta.dirname, ".."),

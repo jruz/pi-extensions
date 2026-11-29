@@ -15,7 +15,7 @@ it("renders Woodpecker preview and status cards in Pi without CI requests", asyn
         "--extension",
         "./extensions/chat-preview.ts",
         "--extension",
-        "./tests/fixtures/woodpecker-card-tui.ts",
+        "./integration/fixtures/woodpecker-card-tui.ts",
       ],
       cols: 100,
       cwd: resolve(import.meta.dirname, ".."),

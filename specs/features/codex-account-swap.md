@@ -72,4 +72,4 @@ THE account failure log SHALL include the project directory.
 
 - [Implementation](../../extensions/codex-account-swap.ts)
 - [Storage](../../extensions/codex-account-swap/storage.ts)
-- [Tests](../../tests/codex-account-swap.test.ts)
+- [Tests](../../integration/codex-account-swap.test.ts)

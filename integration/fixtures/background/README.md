@@ -52,7 +52,7 @@ The attachment harness explicitly selects Bash for util-linux `script`; inheriti
 ## Automated fixture tests
 
 ```bash
-sandbox pnpm exec vitest run tests/background-fixtures.test.ts
+sandbox pnpm exec vitest run integration/background-fixtures.test.ts
 ```
 
 These tests execute native Node subprocesses for fast exit, resistant signals, literal input, bounded rolling capture, permissions, and write errors. They do not execute tmux or establish Pi integration correctness.
@@ -79,8 +79,8 @@ The anchor keeps the prototype server alive while terminal panes are inspected. 
 A constant shell gate waits for the host to install `pipe-pane`. It executes the supplied argv only after release. The gate belongs to the launch adapter, not the sandbox wrapper.
 
 ```bash
-tmux -f /dev/null -S "$probe/owned.sock" new-session -d -E -s job -c "$root" "$shell" --noprofile --norc -c 'IFS= read -r launch < "$1"; shift; exec "$@"' background-gate "$probe/start.gate" sandbox node "$root/tests/fixtures/background/flood.ts"
-tmux -f /dev/null -S "$probe/owned.sock" pipe-pane -O -t job "cd '$root' && exec sandbox node tests/fixtures/background/capture.ts '$probe/output.log' '$probe/capture.json' 4096"
+tmux -f /dev/null -S "$probe/owned.sock" new-session -d -E -s job -c "$root" "$shell" --noprofile --norc -c 'IFS= read -r launch < "$1"; shift; exec "$@"' background-gate "$probe/start.gate" sandbox node "$root/integration/fixtures/background/flood.ts"
+tmux -f /dev/null -S "$probe/owned.sock" pipe-pane -O -t job "cd '$root' && exec sandbox node integration/fixtures/background/capture.ts '$probe/output.log' '$probe/capture.json' 4096"
 printf 'start\n' > "$probe/start.gate"
 tmux -f /dev/null -S "$probe/owned.sock" display-message -p -t job '#{pane_dead}:#{pane_dead_status}:#{pane_pipe}'
 stat --format='%a %s' "$probe/output.log"
@@ -124,7 +124,7 @@ Use a private agent directory and explicit fixture extension. No model requests 
 
 ```bash
 mkdir --mode=700 "$probe/pi-agent"
-tmux -f /dev/null -S "$probe/owned.sock" new-session -d -s pi-probe -c "$root" env PI_CODING_AGENT_DIR="$probe/pi-agent" PI_TELEMETRY=0 sandbox pnpm exec pi --offline --no-session --no-tools --no-extensions --no-skills --no-prompt-templates --no-themes --no-context-files --no-approve --extension "$root/tests/fixtures/background/lifecycle.ts" --background-probe-output "$probe/lifecycle.events"
+tmux -f /dev/null -S "$probe/owned.sock" new-session -d -s pi-probe -c "$root" env PI_CODING_AGENT_DIR="$probe/pi-agent" PI_TELEMETRY=0 sandbox pnpm exec pi --offline --no-session --no-tools --no-extensions --no-skills --no-prompt-templates --no-themes --no-context-files --no-approve --extension "$root/integration/fixtures/background/lifecycle.ts" --background-probe-output "$probe/lifecycle.events"
 tmux -f /dev/null -S "$probe/owned.sock" send-keys -l -t pi-probe -- /new
 tmux -f /dev/null -S "$probe/owned.sock" send-keys -t pi-probe Enter
 ```

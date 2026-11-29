@@ -6,7 +6,7 @@ it.each([0, 7])(
   (exitCode) => {
     const result = spawnSync(
       process.execPath,
-      ["tests/fixtures/subprocess.ts", String(exitCode)],
+      ["integration/fixtures/subprocess.ts", String(exitCode)],
       {
         encoding: "utf8",
         maxBuffer: 4 * 1024 * 1024,

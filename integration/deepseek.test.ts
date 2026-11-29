@@ -119,7 +119,7 @@ it("renders estimated DeepSeek spend and a fixture balance in Pi's tmux footer",
   const cwd = process.cwd();
   const args = [
     "--extension",
-    "tests/fixtures/deepseek-tui.ts",
+    "integration/fixtures/deepseek-tui.ts",
     "--extension",
     "extensions/deepseek/index.ts",
     "--extension",
