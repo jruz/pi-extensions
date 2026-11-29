@@ -224,6 +224,7 @@ export const registerCardNotice = (
     details: unknown,
     expanded: boolean,
   ) => readonly ToolCard[] | undefined,
+  options?: Readonly<{ deliverAs: "steer" | "followUp" }>,
 ): SendCardNotice => {
   pi.registerMessageRenderer(type, (message, view, theme) => {
     const content = cards(message.details, view.expanded);
@@ -231,10 +232,15 @@ export const registerCardNotice = (
     return renderNoticeCards(content, theme, view.outputPad);
   });
   return (content, details) => {
-    pi.sendMessage(
-      { content, customType: type, details, display: true },
-      { deliverAs: "followUp", triggerTurn: true },
-    );
+    const message = { content, customType: type, details, display: true };
+    if (options === undefined) {
+      pi.sendMessage(message, { deliverAs: "followUp", triggerTurn: true });
+      return;
+    }
+    pi.sendMessage(message, {
+      deliverAs: options.deliverAs,
+      triggerTurn: true,
+    });
   };
 };
 

@@ -66,6 +66,20 @@ it("gives completion notices the same colored padding as background tool results
   });
 }, 16_000);
 
+it("steers a busy run with a batch completion notice", async () => {
+  await withPiTmux(options, async ({ capture, submit }) => {
+    await expect
+      .poll(() => capture(false), { timeout: 4000 })
+      .toContain("Press ctrl+o");
+    await submit("Show busy batch notice");
+    await expect
+      .poll(() => capture(false), { timeout: 8000 })
+      .toContain(
+        "Batch notice arrived during active run; hold tool completed normally",
+      );
+  });
+}, 16_000);
+
 it("shows one batch card with expandable failure diagnostics", async () => {
   await withPiTmux(options, async ({ capture, key, submit }) => {
     await expect

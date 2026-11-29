@@ -30,7 +30,7 @@ THE completion message SHALL identify the job and include its outcome and a boun
 
 WHEN the active agent is idle THE completion message SHALL start a turn.
 
-WHILE the active agent is busy THE completion message SHALL queue a follow-up.
+WHILE the active agent is busy THE completion message SHALL steer the current run.
 
 THE extension SHALL suppress completion messages for explicitly stopped jobs.
 
@@ -52,9 +52,13 @@ THE batch completion message SHALL show each outcome in input order with the run
 
 WHEN Pi reloads or replaces a conversation THE extension SHALL retain pending batch reports within the same Pi process.
 
+WHEN a batch report is ready while the agent is busy THE extension SHALL deliver the report as a steering message.
+
+WHEN a batch report is ready while the agent is idle THE extension SHALL start a turn.
+
 A batch has a batch ID and ordered launch outcomes. A started entry references an ordinary job by ID; a failed launch is already terminal. A batch goes from launching to pending to reported.
 
-Pending batches use the same idle/busy delivery as single-job notices. A removed job is reported as stopped if removed before the report is collected. Batch reports are not reconstructed from orphaned jobs after a process exit.
+A removed job is reported as stopped if removed before the report is collected. Batch reports are not reconstructed from orphaned jobs after a process exit.
 
 The eight-running-job capacity applies to all launches; capacity and I/O failures affect individual entries.
 

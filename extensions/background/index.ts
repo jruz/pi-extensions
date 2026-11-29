@@ -182,6 +182,7 @@ export default function background(pi: ExtensionAPI) {
     pi,
     "background:completion",
     backgroundCompletion,
+    { deliverAs: "steer" },
   );
   const session: {
     runtime?: Runtime;

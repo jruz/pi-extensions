@@ -4,6 +4,8 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { setTimeout } from "node:timers/promises";
+import { Type } from "typebox";
 
 export default function completionFixture(pi: ExtensionAPI) {
   const faux = fauxProvider({ models: [{ id: "probe" }], provider: "probe" });
@@ -33,6 +35,45 @@ export default function completionFixture(pi: ExtensionAPI) {
     fauxAssistantMessage("Both cards rendered"),
   ]);
   pi.on("before_agent_start", (event) => {
+    if (
+      event.messageType === "user" &&
+      event.prompt === "Show busy batch notice"
+    ) {
+      const start = fauxToolCall("background", {
+        action: "start_batch",
+        commands: [
+          { command: "sleep 0.5; printf 'finished normally\\n'" },
+          { command: "printf 'also finished\\n'" },
+        ],
+      });
+      const hold = fauxToolCall("notice_hold", {});
+      faux.setResponses([
+        fauxAssistantMessage(start),
+        fauxAssistantMessage(hold),
+        (ctx) => {
+          const notice = ctx.messages.some(
+            (message) =>
+              message.role === "user" &&
+              typeof message.content !== "string" &&
+              message.content.some(
+                (part) =>
+                  part.type === "text" &&
+                  part.text.includes("Background batch "),
+              ),
+          );
+          const completed = ctx.messages.some(
+            (message) =>
+              message.role === "toolResult" && message.toolCallId === hold.id,
+          );
+          if (!notice || !completed)
+            throw new Error("Completion notice missed the active run");
+          return fauxAssistantMessage(
+            "Batch notice arrived during active run; hold tool completed normally",
+          );
+        },
+      ]);
+      return;
+    }
     if (event.messageType !== "user" || event.prompt !== "Show batch cards")
       return;
     const batch = fauxToolCall("background", {
@@ -47,6 +88,19 @@ export default function completionFixture(pi: ExtensionAPI) {
       fauxAssistantMessage("Waiting for batch"),
       fauxAssistantMessage("Batch report rendered"),
     ]);
+  });
+  pi.registerTool({
+    description: "Keep the current agent run active for a completion notice",
+    execute: async () => {
+      await setTimeout(3000);
+      return {
+        content: [{ text: "Hold tool completed normally", type: "text" }],
+        details: undefined,
+      };
+    },
+    label: "Notice hold",
+    name: "notice_hold",
+    parameters: Type.Object({}),
   });
   pi.registerProvider(faux.provider);
 }
