@@ -1,5 +1,5 @@
-mod ts '.just/ts.justfile'
-mod bun '.just/bun.justfile'
+mod ts '.just/ts.just'
+mod bun '.just/bun.just'
 mod tools '.just/tools.just'
 
 setup:
@@ -24,4 +24,4 @@ background-test NODE:
     "{{ NODE }}" scripts/background-test.ts
 
 mermaid-preview:
-    bun scripts/mermaid-preview.ts
+    nu scripts/mermaid-preview.nu

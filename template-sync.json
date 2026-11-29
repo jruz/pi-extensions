@@ -1,4 +1,5 @@
 {
-  "revision": "d9cde80db5abf08b1ea8deef060c7c02fba4e2bd",
+  "review": ["Dockerfile.node"],
+  "revision": "da23d01d598670559632db8e3de7c6d54567a32c",
   "template": "jruz/template-ts"
 }

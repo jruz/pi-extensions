@@ -9,4 +9,4 @@ Run `just mermaid-preview` to browse the Messenger diagrams and HTML previews.
 
 ## License
 
-[0BSD](LICENSE)
+Licensed under the [EUPL](LICENSE).

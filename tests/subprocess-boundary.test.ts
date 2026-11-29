@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { it } from "node:test";
+import { expect, it } from "vitest";
 
 const cases = [
   {
@@ -45,7 +45,11 @@ const cases = [
   },
 ];
 
-const checkImports = (relativeDirectory: string, imports: typeof cases) => {
+const checkLint = (
+  relativeDirectory: string,
+  imports: typeof cases,
+  expectedDiagnostics: readonly RegExp[],
+) => {
   const temporaryRoot = tmpdir();
   const prefix = join(temporaryRoot, "pi-lint-fixtures-");
   const workspace = mkdtempSync(prefix);
@@ -53,6 +57,8 @@ const checkImports = (relativeDirectory: string, imports: typeof cases) => {
     const config = ".oxlintrc.json";
     const projectConfig = join(workspace, config);
     copyFileSync(config, projectConfig);
+    const baseConfig = join(workspace, ".oxlintrc.base.json");
+    copyFileSync(".oxlintrc.base.json", baseConfig);
     const links = [".oxlint", "node_modules", "lib", "tsconfig.json"];
     links.forEach((name) => {
       const source = resolve(name);
@@ -84,7 +90,9 @@ const checkImports = (relativeDirectory: string, imports: typeof cases) => {
         `${testCase.name}: ${result.stdout}${result.stderr}`,
       );
       if (testCase.status === 1) {
-        assert.match(result.stdout, /no-restricted-imports/u);
+        expectedDiagnostics.forEach((diagnostic) => {
+          assert.match(result.stdout, diagnostic);
+        });
       }
     });
   } finally {
@@ -92,31 +100,55 @@ const checkImports = (relativeDirectory: string, imports: typeof cases) => {
   }
 };
 
-await it("enforces the subprocess import boundary with the real Oxlint config", () => {
-  checkImports("extensions/subprocess-lint", cases);
+it("enforces the subprocess import boundary with the real Oxlint config", () => {
+  expect(() => {
+    checkLint("extensions/subprocess-lint", cases, [/no-restricted-imports/u]);
+  }).not.toThrow();
 });
 
-await it("enforces the shared layout boundary for background cards", () => {
-  checkImports("extensions/background/card-lint", [
-    {
-      code: 'import { Box as Panel } from "@earendil-works/pi-tui"; export const panel = new Panel();',
-      name: "direct box",
-      status: 1,
-    },
-    {
-      code: 'import { Spacer } from "@earendil-works/pi-tui"; export const space = new Spacer(1);',
-      name: "direct spacer",
-      status: 1,
-    },
-    {
-      code: 'import { registerCardTool } from "../../shared/tool-card.ts"; export const card = registerCardTool;',
-      name: "shared card",
-      status: 0,
-    },
-    {
-      code: 'import { spawn } from "node:child_process"; export const child = spawn("true");',
-      name: "direct spawn remains restricted",
-      status: 1,
-    },
-  ]);
+it("enforces the shared layout boundary for background cards", () => {
+  expect(() => {
+    checkLint(
+      "extensions/background/card-lint",
+      [
+        {
+          code: 'import { Box as Panel } from "@earendil-works/pi-tui"; export const panel = new Panel();',
+          name: "direct box",
+          status: 1,
+        },
+        {
+          code: 'import { Spacer } from "@earendil-works/pi-tui"; export const space = new Spacer(1);',
+          name: "direct spacer",
+          status: 1,
+        },
+        {
+          code: 'import { registerCardTool } from "../../shared/tool-card.ts"; export const card = registerCardTool;',
+          name: "shared card",
+          status: 0,
+        },
+        {
+          code: 'import { spawn } from "node:child_process"; export const child = spawn("true");',
+          name: "direct spawn remains restricted",
+          status: 1,
+        },
+      ],
+      [/no-restricted-imports/u],
+    );
+  }).not.toThrow();
+});
+
+it("loads both template and project plugins in one lint run", () => {
+  expect(() => {
+    checkLint(
+      "extensions/config-lint",
+      [
+        {
+          code: 'export const sum = [1, 2].reduce((a, b) => a + b, 0); pi.registerTool({ name: "example" });',
+          name: "shared accumulator rule and project card rule",
+          status: 1,
+        },
+      ],
+      [/local\(no-reduce\)/u, /project\(tool-card-boundary\)/u],
+    );
+  }).not.toThrow();
 });

@@ -1,13 +1,15 @@
 {
-  description = "DevShell";
-
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs?ref=nixos-26.05";
     flake-utils.url = "github:numtide/flake-utils";
   };
 
   outputs =
-    { nixpkgs, flake-utils, ... }:
+    {
+      nixpkgs,
+      flake-utils,
+      ...
+    }:
     flake-utils.lib.eachDefaultSystem (
       system:
       let
@@ -21,15 +23,14 @@
               pkgs.coreutils
             ]
           }:"$PATH"
-          exec ${pkgs.nushell}/bin/nu --no-config-file ${./scripts/sandbox.nu} "$@"
+          exec ${pkgs.nushell}/bin/nu ${./scripts/sandbox.nu} "$@"
         '';
         defaultPackages = with pkgs; [
-          bun
+          fd
           just
           nushell
           ripgrep
           sandbox
-          tmux
         ];
       in
       {
@@ -38,8 +39,8 @@
 
           shellHook = ''
             echo ""
-            echo "  Pi Extensions Shell"
-            echo "  ──────────────────────"
+            echo "  Development Shell"
+            echo "  ─────────────────"
             echo "  nixpkgs      ${pkgs.lib.trivial.release}"
             echo "  node         ${engines.node} (docker)"
             echo "  pnpm         ${engines.pnpm} (docker)"

@@ -1,5 +1,9 @@
-.direnv
-node_modules/
+.direnv/
+/node_modules/
+/tmp/*
+!/tmp/.gitkeep
+/PLAN.md
+result
+
+# project entries below, everything above is managed by template-sync
 .pnpm-store/
-PLAN.md
-/tmp/

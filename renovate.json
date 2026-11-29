@@ -12,6 +12,7 @@
   "automergeType": "pr",
   "platformAutomerge": true,
   "automergeStrategy": "squash",
+  "rebaseWhen": "behind-base-branch",
   "packageRules": [
     {
       "matchPackageNames": ["bun", "@types/bun"],

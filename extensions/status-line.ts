@@ -133,11 +133,13 @@ const deepseekMessages = (ctx: ExtensionContext): AssistantMessage[] =>
         : [],
     );
 
-export const sessionSpend = (ctx: ExtensionContext): number =>
-  deepseekMessages(ctx).reduce(
-    (total, message) => total + spendForUsage(message.usage, message.timestamp),
-    0,
-  );
+export const sessionSpend = (ctx: ExtensionContext): number => {
+  const spend = { total: 0 };
+  deepseekMessages(ctx).forEach(({ usage, timestamp }) => {
+    spend.total += spendForUsage(usage, timestamp);
+  });
+  return spend.total;
+};
 
 const clampPercent = (percent: number): number => {
   const bounded = Math.min(100, percent);

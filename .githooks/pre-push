@@ -1,2 +1,3 @@
-#!/bin/sh
-just check test
+#!/usr/bin/env nu
+^just check
+^just test

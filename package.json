@@ -1,6 +1,7 @@
 {
   "name": "pi-extensions",
   "private": true,
+  "license": "EUPL-1.2+",
   "type": "module",
   "scripts": {
     "knip-check": "knip",
@@ -16,21 +17,21 @@
     "@earendil-works/pi-ai": "1.4.0",
     "@earendil-works/pi-coding-agent": "1.4.0",
     "@earendil-works/pi-tui": "1.5.2",
-    "@oxlint/plugins": "1.90.0",
+    "@oxlint/plugins": "1.93.0",
     "@tsconfig/strictest": "2.0.9",
     "@types/bun": "1.4.4",
     "@types/node": "26.6.6",
-    "knip": "6.46.1",
-    "oxfmt": "0.79.0",
-    "oxlint": "1.90.0",
-    "oxlint-tsgolint": "7.0.2005",
+    "knip": "6.45.1",
+    "oxfmt": "0.78.0",
+    "oxlint": "1.93.0",
+    "oxlint-tsgolint": "7.0.2007",
     "typebox": "1.4.7",
     "typescript": "7.0.2",
     "vitest": "5.1.1"
   },
   "engines": {
-    "bun": "1.4.5",
+    "bun": "1.4.4",
     "node": "26.13.1",
-    "pnpm": "12.22.0"
+    "pnpm": "12.21.0"
   }
 }

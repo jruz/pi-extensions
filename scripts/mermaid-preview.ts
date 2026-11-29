@@ -175,7 +175,7 @@ const html = `<!DOCTYPE html>
 </body>
 </html>`;
 
-const server = Bun.serve({
+Bun.serve({
   fetch: async (req) => {
     try {
       const url = new URL(req.url);
@@ -204,7 +204,5 @@ const server = Bun.serve({
     }
   },
   hostname: "0.0.0.0",
-  port: 0,
+  port: 3000,
 });
-
-log.ok(`mermaid preview: ${server.url.href}`);
