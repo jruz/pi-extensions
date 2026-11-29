@@ -669,8 +669,19 @@ const renderFooter = (
   const process =
     processCount === 0
       ? processLabel
-  const fourth = `${accountColumn}${process}`;
       : `${processLabel} ${theme.fg("warning", `${processCount}`)}`;
+  const activeAgents = extensionStatuses.get("luna-agents");
+  const processColumn =
+    activeAgents === undefined
+      ? process
+      : renderColumn(process, CENTER_COLUMN_WIDTH);
+  const agentsLabel = theme.fg("muted", "Agents:");
+  const agents = (() => {
+    if (activeAgents === undefined) return "";
+    if (activeAgents === "0") return agentsLabel;
+    return `${agentsLabel} ${theme.fg("warning", activeAgents)}`;
+  })();
+  const fourth = `${accountColumn}${processColumn}${agents}`;
   return [
     truncateToWidth(first, width),
     truncateToWidth(second, width),

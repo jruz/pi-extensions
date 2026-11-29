@@ -92,6 +92,14 @@ THE Process count SHALL clear each nested call by its `toolCallId` when executio
 
 THE Process count SHALL render in the theme's `warning` foreground color when positive.
 
+## Agents
+
+WHEN Luna is enabled THE footer SHALL show `Agents:` directly below `Path:`.
+
+WHILE workers have active turns THE `Agents` module SHALL show their count in the theme's `warning` foreground color.
+
+WHEN no workers have active turns THE `Agents` module SHALL show only its label.
+
 ## Failures
 
 IF a status-line module fails, THEN THE status line SHALL display `err` for that module.

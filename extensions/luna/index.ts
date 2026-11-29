@@ -1,0 +1,278 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { z } from "zod";
+import {
+  registerCardNotice,
+  registerCardTool,
+  type CardRow,
+  type CardState,
+  type ToolCard,
+} from "../shared/tool-card.ts";
+import {
+  createLunaRuntime,
+  type LunaRuntime,
+  type LunaStatus,
+} from "./runtime.ts";
+import { openLuna } from "./worker.ts";
+
+const message = z.string().trim().min(1).max(16000);
+const id = z.number().int().positive();
+const request = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("start"), message }),
+  z.object({ action: z.literal("steer"), id, message }),
+  z.object({ action: z.literal("status") }),
+  z.object({ action: z.literal("close"), id }),
+]);
+
+const messageParameter = Type.String({
+  description: "Assignment for start, or correction for steer.",
+  maxLength: 16000,
+  minLength: 1,
+});
+const toolMessage = Type.Optional(messageParameter);
+const workerId = Type.Integer({
+  description: "Worker ID for steer or close.",
+  minimum: 1,
+});
+const toolId = Type.Optional(workerId);
+
+const conversation = z
+  .object({ question: z.string(), reply: z.string() })
+  .readonly();
+const replyText = z.string();
+const replies = z.array(replyText).readonly();
+const sharedOutcome = {
+  assignment: z.string(),
+  conversations: z.array(conversation).readonly(),
+  id,
+  replies,
+  transcript: z.string(),
+};
+const reviewState = z.literal("review");
+const failedState = z.literal("failed");
+const inputState = z.literal("input");
+const reviewOutcome = z
+  .object({ ...sharedOutcome, state: reviewState })
+  .readonly();
+const failedOutcome = z
+  .object({ ...sharedOutcome, error: z.string(), state: failedState })
+  .readonly();
+const inputOutcome = z
+  .object({ ...sharedOutcome, question: z.string(), state: inputState })
+  .readonly();
+const outcomeVariants: readonly [
+  typeof reviewOutcome,
+  typeof failedOutcome,
+  typeof inputOutcome,
+] = [reviewOutcome, failedOutcome, inputOutcome];
+const outcome = z.discriminatedUnion("state", outcomeVariants);
+
+const working = z.object({
+  assignment: z.string(),
+  id,
+  transcript: z.string(),
+});
+const expandHint: CardRow = { text: "… expand to view details", tone: "muted" };
+
+const workingCard = (
+  details: unknown,
+  expanded: boolean,
+): ToolCard | undefined => {
+  const parsed = working.safeParse(details);
+  if (!parsed.success) return undefined;
+  const { assignment, id, transcript } = parsed.data;
+  return {
+    rows: expanded
+      ? [
+          { text: `Assigned prompt: ${assignment}` },
+          { text: `Transcript: ${transcript}`, tone: "muted" },
+        ]
+      : [expandHint],
+    state: "running",
+    status: "Working",
+    title: `Luna #${id}`,
+  };
+};
+
+const errors = {
+  "closed-during-start": "Luna was closed during startup.",
+  "no-worker": "Unknown Luna worker ID.",
+  "not-streaming":
+    "Luna is between streaming turns. Feedback was not queued. Check status before retrying.",
+};
+
+const result = (text: string, isError = false, details?: unknown) => ({
+  content: [{ text, type: "text" as const }],
+  details,
+  isError,
+});
+
+const describe = (status: LunaStatus): string => {
+  const name = `Luna #${status.id}`;
+  switch (status.state) {
+    case "opening":
+      return `Opening ${name}.`;
+    case "running":
+      return `${name} is working. Transcript: ${status.transcript}`;
+    case "input":
+      return `${name} needs input: ${status.question} Transcript: ${status.transcript}`;
+    case "review":
+      return `${name} is ready for review. Review the workspace diff and transcript before accepting the work or sending feedback. Transcript: ${status.transcript}`;
+    case "failed":
+      return `${name}'s turn failed: ${status.error}\nTranscript path: ${status.transcript}`;
+  }
+};
+
+export const registerLuna = (pi: ExtensionAPI, open: typeof openLuna) => {
+  const notice = registerCardNotice(pi, "luna:review", (details, expanded) => {
+    const parsed = outcome.safeParse(details);
+    if (!parsed.success) return undefined;
+    const data = parsed.data;
+    let status = "Ready for review";
+    let state: CardState = "success";
+    if (data.state === "input") {
+      status = "Needs input";
+      state = "pending";
+    }
+    if (data.state === "failed") {
+      status = "Failed";
+      state = "failure";
+    }
+    let rows: CardRow[];
+    if (expanded) {
+      rows = [
+        { text: `Assigned prompt: ${data.assignment}` },
+        ...data.conversations.flatMap(({ question, reply }) => [
+          { text: `Luna asked: ${question}` },
+          { text: `Sol replied: ${reply}` },
+        ]),
+        ...data.replies.map((reply) => ({ text: `Luna replied: ${reply}` })),
+      ];
+      if (data.state === "input")
+        rows.push({ text: `Luna asked: ${data.question}` });
+      if (data.state === "failed")
+        rows.push({ text: data.error, tone: "error" });
+      rows.push({
+        text: `Transcript: ${data.transcript}`,
+        tone: "muted",
+      });
+    } else if (data.state === "input") {
+      rows = [{ text: data.question }, expandHint];
+    } else {
+      rows = [expandHint];
+    }
+    return [
+      {
+        rows,
+        state,
+        status,
+        title: `Luna #${data.id}`,
+      },
+    ];
+  });
+  const owner: { runtime?: LunaRuntime } = {};
+  const statusKey = "luna-agents";
+  pi.on("session_start", (_event, { cwd, mode, ui }) => {
+    if (mode === "tui") ui.setStatus(statusKey, "0");
+    owner.runtime = createLunaRuntime(
+      () => open(cwd),
+      (report) => {
+        const text = describe(report);
+        notice(text, report);
+      },
+      (count) => {
+        if (mode === "tui") ui.setStatus(statusKey, `${count}`);
+      },
+    );
+  });
+  pi.on("session_shutdown", (_event, { mode, ui }) => {
+    owner.runtime?.closeAll();
+    delete owner.runtime;
+    if (mode === "tui") ui.setStatus(statusKey, undefined);
+  });
+  registerCardTool(
+    pi,
+    {
+      description:
+        "Start independent Luna workers for scoped coding assignments in the shared workspace. Status lists workers. Steer and close require the worker ID. Start returns before work finishes. Include allowed files, constraints, and acceptance checks. When Luna settles, inspect its transcript and the workspace diff; settlement is not acceptance. Steer sends feedback to the same session or continues it after settlement. Close stops Luna and leaves its saved transcript. Do not edit the same files concurrently.",
+      async execute(_id, params) {
+        const input = request.safeParse(params);
+        if (!input.success)
+          return result(
+            "Invalid Luna action. Start and steer require a message. Steer and close require a worker ID.",
+            true,
+          );
+        const runtime = owner.runtime;
+        if (runtime === undefined)
+          return result("No active parent session.", true);
+        const { data } = input;
+        switch (data.action) {
+          case "status": {
+            const status = runtime.status();
+            if (status.length === 0) return result("No Luna workers.");
+            const text = status.map(describe).join("\n");
+            return result(text);
+          }
+          case "close":
+            if (!runtime.close(data.id))
+              return result(errors["no-worker"], true);
+            return result(
+              `Closed Luna #${data.id}. Saved messages are retained.`,
+            );
+          case "start":
+          case "steer": {
+            const reply =
+              data.action === "start"
+                ? await runtime.start(data.message)
+                : await runtime.steer(data.id, data.message);
+            if (!reply.success) return result(errors[reply.error], true);
+            const prefix =
+              data.action === "steer" ? "Feedback submitted. " : "";
+            const text = describe(reply.data);
+            const details =
+              data.action === "start" && reply.data.state === "running"
+                ? reply.data
+                : undefined;
+            return result(prefix + text, false, details);
+          }
+        }
+      },
+      label: "Luna",
+      name: "luna",
+      parameters: Type.Object(
+        {
+          action: Type.Union([
+            Type.Literal("start"),
+            Type.Literal("status"),
+            Type.Literal("steer"),
+            Type.Literal("close"),
+          ]),
+          id: toolId,
+          message: toolMessage,
+        },
+        { additionalProperties: false },
+      ),
+    },
+    {
+      result: (output, view, context) => {
+        const card = workingCard(output.details, view.expanded);
+        if (card !== undefined) return [card];
+        const rows = output.content.flatMap((part) =>
+          part.type === "text" ? [{ text: part.text }] : [],
+        );
+        return [
+          {
+            rows,
+            state: context.isError ? "failure" : "success",
+            status: context.isError ? "Failed" : "Done",
+            title: "Luna",
+          },
+        ];
+      },
+    },
+  );
+};
+
+export default function luna(pi: ExtensionAPI) {
+  registerLuna(pi, openLuna);
+}

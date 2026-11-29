@@ -645,6 +645,17 @@ describe("status line lifecycle", () => {
     expect(runtime.errors).not.toHaveBeenCalled();
   });
 
+  it("shows the active agent count in the warning color", async () => {
+    const runtime = await setup();
+    await runtime.start("tui");
+    runtime.statuses.set("luna-agents", "2");
+    const footer = renderFooter(runtime.footers);
+    const warningCount = runtime.theme.fg("warning", "2");
+    expect(footer).toContain(warningCount);
+    const plain = stripVTControlCharacters(footer);
+    expect(plain).toMatch(/Agents: 2$/u);
+  });
+
   it("sums calls under top-level codemode scripts with running jobs", async () => {
     const runtime = await setup();
     await runtime.start("tui");
