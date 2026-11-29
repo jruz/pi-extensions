@@ -24,7 +24,7 @@ export const launchBatch = async (
     async ({ command, cwd: directory }): Promise<Launch> => {
       try {
         const jobCwd = directory === undefined ? cwd : resolve(cwd, directory);
-        const id = await jobs.start(command, jobCwd, signal);
+        const id = await jobs.start(command, jobCwd, signal, true);
         return { command, id, state: "started" };
       } catch (error) {
         return {

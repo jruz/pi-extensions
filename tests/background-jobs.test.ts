@@ -1,5 +1,12 @@
 import { once } from "node:events";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -20,6 +27,7 @@ import {
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import background from "../extensions/background/index.ts";
+import { createJobs } from "../extensions/background/jobs.ts";
 import { parseJson } from "../extensions/shared/validation.ts";
 import { execBuffered, spawnWithDiagnostics } from "../lib/subprocess.ts";
 
@@ -234,6 +242,49 @@ it("starts real tmux jobs from Pi, retains bounded output, and cleans up on stop
   }
 }, 15_000);
 
+it("reclaims finished tmux jobs without reducing running capacity", async () => {
+  const root = tmpdir();
+  const cwd = await mkdtemp(`${root}/pi-capacity-test-`);
+  const jobs = createJobs(cwd);
+  const gated =
+    'printf "%s\\n" "${TMUX%%,*}"; until [[ -f finish ]]; do sleep 0.05; done; echo done';
+  try {
+    const first = await jobs.start(gated, cwd);
+    const workers = Array.from({ length: 7 }, () =>
+      jobs.start("exec sleep 60", cwd),
+    );
+    await Promise.all(workers);
+    const overCapacity = jobs.start("exit 0", cwd);
+    await expect(overCapacity).rejects.toThrow("limit of 8 running jobs");
+    await expect
+      .poll(async () => (await jobs.status(first)).output)
+      .toMatch(/\/socket$/u);
+    const { output: socket } = await jobs.status(first);
+    const finish = join(cwd, "finish");
+    await writeFile(finish, "");
+    await expect
+      .poll(() => jobs.status(first))
+      .toMatchObject({ state: "exited" });
+    const replacement = await jobs.start("exec sleep 60", cwd);
+    const socketInfo = stat(socket);
+    await expect(socketInfo).rejects.toMatchObject({ code: "ENOENT" });
+    const archived = await jobs.status(first);
+    expect(archived).toMatchObject({
+      exitCode: 0,
+      output: `${socket}\ndone`,
+      state: "exited",
+    });
+    const list = await jobs.list();
+    const running = list.filter((job) => job.state === "running");
+    expect(running).toHaveLength(8);
+    const replacementStatus = await jobs.status(replacement);
+    expect(replacementStatus).toMatchObject({ state: "running" });
+  } finally {
+    await jobs.close();
+    await rm(cwd, { force: true, recursive: true });
+  }
+}, 15_000);
+
 it("keeps jobs through reload and wakes the idle agent once for opted-in completion", async () => {
   const root = tmpdir();
   const prefix = join(root, "pi-notify-test-");
@@ -343,6 +394,14 @@ it("reports batch outcomes once, after concurrent jobs settle across reload", as
     await expect
       .poll(() => pi.setStatus.mock.lastCall, { timeout: 3000 })
       .toEqual(["background-jobs", "1"]);
+    await pi.run({ action: "list" });
+    const fillHistory = async (remaining: number): Promise<void> => {
+      if (remaining === 0) return;
+      await pi.run({ action: "start", command: "exit 0" });
+      await fillHistory(remaining - 1);
+    };
+    await fillHistory(34);
+    await pi.run({ action: "list" });
     const beforeFinish = completion();
     expect(beforeFinish).toEqual([]);
     pi.faux.setResponses([fauxAssistantMessage("Batch outcome observed")]);
@@ -358,7 +417,8 @@ it("reports batch outcomes once, after concurrent jobs settle across reload", as
       /1\. Exited \(0\).*\(\d+\.\ds\)[\s\S]*2\. Exited \(7\)[\s\S]*\nfailure-marker\n3\. Stopped [\s\S]*4\. Launch failed/u,
     );
     await pi.session.reload();
-    await readStatus(pi, failed.id);
+    const evicted = await pi.call({ action: "status", id: failed.id });
+    expect(evicted.isError).toBe(true);
     const afterReload = completion();
     expect(afterReload).toEqual(notices);
     expect(pi.onError).not.toHaveBeenCalled();

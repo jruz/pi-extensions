@@ -128,6 +128,7 @@ const watchJobs = (
         `Background job ${job.id}\n${title}\n\nCaptured output:\n${output}`,
         { ...status, command: job.command, output },
       );
+      await jobs.releaseReports([job.id]);
     });
     const reports = pending.map(async (batch) => {
       if (
@@ -140,21 +141,20 @@ const watchJobs = (
       if (watch.closed || !batches.delete(batch.batchId)) return;
       const text = batchText(report, { diagnostics: true, ids: true });
       notify(`Background batch ${batch.batchId} finished\n\n${text}`, report);
+      const ids = batch.entries.flatMap((entry) =>
+        entry.state === "started" ? [entry.id] : [],
+      );
+      await jobs.releaseReports(ids);
     });
     await Promise.all([...notices, ...reports]);
-    if (
-      (ctx.mode === "tui" && count > 0) ||
-      notifications.size > 0 ||
-      batches.size > 0
-    )
-      schedule(1000);
+    if (count > 0 || notifications.size > 0 || batches.size > 0) schedule(1000);
   };
   const refresh = () => {
     sample().catch((error: unknown) => {
       if (watch.closed) return;
       if (ctx.mode === "tui") ctx.ui.setStatus(statusKey, undefined);
       ctx.ui.notify(`Background status unavailable: ${String(error)}`, "error");
-      if (batches.size > 0) schedule(1000);
+      schedule(1000);
     });
   };
   const schedule = (ms: number) => {
@@ -236,7 +236,7 @@ export default function background(pi: ExtensionAPI) {
     pi,
     {
       description:
-        "Manage non-interactive background jobs for builds, dev servers, and watchers. Start with a Bash command and optional cwd. Set notify_on_exit for a single finite job, or use start_batch with commands to run independent finite jobs concurrently and wake the agent once with their combined report. Use the returned ID to inspect or stop the job. Jobs stay available across conversation changes and reloads, and stop when Pi quits. Stop finished jobs to free a slot.",
+        "Manage non-interactive background jobs for builds, dev servers, and watchers. Start with a Bash command and optional cwd. Set notify_on_exit for a single finite job, or use start_batch with commands to run independent finite jobs concurrently and wake the agent once with their combined report. Use the returned ID to inspect or stop the job. Jobs stay available across conversation changes and reloads, and stop when Pi quits. Up to eight jobs can run at once. Finished jobs free their slot automatically; recent results remain available by ID.",
       async execute(_id, params, signal, _update, ctx) {
         const input = request.parse(params);
         const runtime = session.runtime;
@@ -248,7 +248,12 @@ export default function background(pi: ExtensionAPI) {
             const watcher = session.watcher;
             const cwd =
               input.cwd === undefined ? ctx.cwd : resolve(ctx.cwd, input.cwd);
-            const id = await jobs.start(input.command, cwd, signal);
+            const id = await jobs.start(
+              input.command,
+              cwd,
+              signal,
+              input.notify_on_exit,
+            );
             if (input.notify_on_exit === true) notifications.add(id);
             watcher?.update();
             return result(`Started background job ${id}\n\n${input.command}`, {

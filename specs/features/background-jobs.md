@@ -16,7 +16,13 @@ WHEN an agent lists jobs THE extension SHALL return only jobs owned by the curre
 
 WHEN an agent checks a job THE extension SHALL report its state and a bounded terminal output tail.
 
-WHEN a job exits normally THE extension SHALL retain its exit code until the job is removed or Pi quits.
+THE extension SHALL limit new launches to eight concurrent running jobs.
+
+WHEN a job finishes THE extension SHALL capture its final status and bounded output tail before releasing its tmux session.
+
+THE extension SHALL keep the 32 most recent completed results available to `list` and `status` within the Pi process.
+
+WHILE a completion notice or batch report is pending THE extension SHALL retain its completed results regardless of recent-history eviction.
 
 WHEN a job started with `notify_on_exit: true` finishes THE extension SHALL send one completion message to the active conversation.
 
@@ -50,7 +56,7 @@ A batch has a batch ID and ordered launch outcomes. A started entry references a
 
 Pending batches use the same idle/busy delivery as single-job notices. A removed job is reported as stopped if removed before the report is collected. Batch reports are not reconstructed from orphaned jobs after a process exit.
 
-The existing eight-job capacity applies to all launches; capacity and I/O failures affect individual entries.
+The eight-running-job capacity applies to all launches; capacity and I/O failures affect individual entries.
 
 ## Tool cards
 

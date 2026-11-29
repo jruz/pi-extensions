@@ -12,9 +12,11 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { execBuffered } from "../../lib/subprocess.ts";
-import type { Job, JobState } from "./jobs.types.ts";
+import type { CompletedJob, Job, JobState } from "./jobs.types.ts";
 import { jobPrefix, openRecovery } from "./recovery.ts";
 import { jobLimit } from "./start-request.ts";
+
+const historyLimit = 32;
 
 const exitCode = z.coerce.number().int().min(0).max(255);
 const pidNumber = z.coerce.number().int().min(2);
@@ -91,6 +93,18 @@ const elapsedTime = async (job: Job) => {
   const seconds = time.trim().replace(",", ".");
   const parsed = z.coerce.number().nonnegative();
   return { elapsedSeconds: parsed.parse(seconds) };
+};
+
+const captureOutput = async (job: Job) => {
+  const output = await tmux(job, [
+    "capture-pane",
+    "-p",
+    "-t",
+    paneTarget(job),
+    "-S",
+    "-100",
+  ]);
+  return output.trimEnd().slice(-16_384);
 };
 
 const signalGroup = (pid: number, signal: "SIGTERM" | "SIGKILL") => {
@@ -178,8 +192,10 @@ const survives = async (job: Job) => {
 export const createJobs = (workspace: string) => {
   const recovery = openRecovery(workspace);
   const jobs = new Map<string, Job>();
+  const completed = new Map<string, CompletedJob>();
+  const pendingReports = new Set<string>();
   const queue = { closed: false, pending: Promise.resolve() };
-  const enqueue = <T>(run: () => Promise<T>) => {
+  const enqueue = <T>(run: () => T | Promise<T>) => {
     const result = queue.pending.then(run);
     queue.pending = result.then(
       () => undefined,
@@ -189,7 +205,7 @@ export const createJobs = (workspace: string) => {
   };
   const operation = <T>(
     signal: AbortSignal | undefined,
-    run: () => Promise<T>,
+    run: () => T | Promise<T>,
   ) =>
     enqueue(() => {
       if (queue.closed) throw new Error("background jobs: session closed");
@@ -205,10 +221,53 @@ export const createJobs = (workspace: string) => {
     await clear(job);
     jobs.delete(job.id);
   };
+  const trimHistory = () => {
+    const excess = Math.max(0, completed.size - historyLimit);
+    const ids = [...completed.keys()].slice(0, excess);
+    ids.forEach((id) => {
+      if (!pendingReports.has(id)) completed.delete(id);
+    });
+  };
+  const sweep = async () => {
+    const probes = [...jobs.values()].map(async (job) => ({
+      job,
+      status: await state(job),
+    }));
+    const samples = await Promise.all(probes);
+    const running = samples.flatMap(({ job, status }) =>
+      status.state === "running"
+        ? [{ command: job.command, id: job.id, ...status }]
+        : [],
+    );
+    const reaps = samples.map(async ({ job, status }) => {
+      if (status.state === "running") return;
+      const output = await captureOutput(job);
+      const timing = status.state === "exited" ? await elapsedTime(job) : {};
+      await remove(job);
+      completed.set(job.id, {
+        command: job.command,
+        id: job.id,
+        ...status,
+        ...timing,
+        output,
+      });
+    });
+    const outcomes = await Promise.allSettled(reaps);
+    trimHistory();
+    const failures = outcomes.flatMap((outcome) =>
+      outcome.status === "rejected" ? [String(outcome.reason)] : [],
+    );
+    if (failures.length > 0)
+      throw new Error(`background reap failed: ${failures.join("; ")}`);
+    return running;
+  };
+
   return {
     close: () => {
       queue.closed = true;
       return enqueue(async () => {
+        completed.clear();
+        pendingReports.clear();
         const removals = [...jobs.values()].map(async (job) => {
           try {
             await remove(job);
@@ -227,13 +286,24 @@ export const createJobs = (workspace: string) => {
       });
     },
     list: (signal?: AbortSignal) =>
-      operation(signal, () => {
-        const summaries = [...jobs.values()].map(async (job) => ({
-          command: job.command,
-          id: job.id,
-          ...(await state(job)),
-        }));
-        return Promise.all(summaries);
+      operation(signal, async () => {
+        const running = await sweep();
+        const recent = [...completed.values()].map((job) =>
+          job.state === "exited"
+            ? {
+                command: job.command,
+                exitCode: job.exitCode,
+                id: job.id,
+                state: job.state,
+              }
+            : {
+                command: job.command,
+                id: job.id,
+                signal: job.signal,
+                state: job.state,
+              },
+        );
+        return [...running, ...recent];
       }),
     recover: () =>
       operation(undefined, async () => {
@@ -247,11 +317,23 @@ export const createJobs = (workspace: string) => {
           return [];
         });
       }),
-    start: (command: string, cwd: string, signal?: AbortSignal) =>
+    releaseReports: (ids: readonly string[]) =>
+      operation(undefined, () => {
+        ids.forEach((id) => pendingReports.delete(id));
+        trimHistory();
+      }),
+    start: (
+      command: string,
+      cwd: string,
+      signal?: AbortSignal,
+      retainUntilReport = false,
+    ) =>
       operation(signal, async () => {
+        if (jobs.size >= jobLimit) await sweep();
+        signal?.throwIfAborted();
         if (jobs.size >= jobLimit)
           throw new Error(
-            `background jobs: limit of ${jobLimit} reached; stop a job first`,
+            `background jobs: limit of ${jobLimit} running jobs reached; wait for one to finish or stop one`,
           );
         if (!(await stat(cwd)).isDirectory())
           throw new Error(`not a directory: ${cwd}`);
@@ -302,6 +384,7 @@ export const createJobs = (workspace: string) => {
           );
           if (queue.closed) throw new Error("background jobs: session closed");
           signal?.throwIfAborted();
+          if (retainUntilReport) pendingReports.add(job.id);
           return job.id;
         } catch (error) {
           await remove(job).catch((cleanupError: unknown) => {
@@ -315,28 +398,26 @@ export const createJobs = (workspace: string) => {
       }),
     status: (id: string, signal?: AbortSignal) =>
       operation(signal, async () => {
+        const archived = completed.get(id);
+        if (archived !== undefined) {
+          const { command: _command, ...status } = archived;
+          return status;
+        }
         const job = requireJob(id);
         const status = await state(job);
-        const output = await tmux(job, [
-          "capture-pane",
-          "-p",
-          "-t",
-          paneTarget(job),
-          "-S",
-          "-100",
-        ]);
+        const output = await captureOutput(job);
         const timing = status.state === "exited" ? await elapsedTime(job) : {};
-        return {
-          ...status,
-          ...timing,
-          id,
-          output: output.trimEnd().slice(-16_384),
-        };
+        return { ...status, ...timing, id, output };
       }),
     stop: (id: string, signal?: AbortSignal) =>
       operation(signal, async () => {
+        if (completed.delete(id)) {
+          pendingReports.delete(id);
+          return;
+        }
         const job = requireJob(id);
         await remove(job);
+        pendingReports.delete(id);
       }),
   };
 };
