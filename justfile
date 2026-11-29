@@ -23,5 +23,14 @@ node-test:
 background-test NODE:
     "{{ NODE }}" scripts/background-test.ts
 
+[positional-arguments]
+tools-report *ARGS:
+    #!/usr/bin/env nu
+    let sessions = "/home/jruz/.pi/agent/sessions"
+    let args = ("{{ ARGS }}" | split row ' ' | where { |arg| $arg != "" })
+    (^sandbox --network none
+        --mount $"type=bind,src=($sessions),dst=($sessions),readonly"
+        -- bun scripts/tools-report.ts ...$args)
+
 mermaid-preview:
     nu scripts/mermaid-preview.nu

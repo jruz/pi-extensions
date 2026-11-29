@@ -58,6 +58,12 @@ tmux kill-session -t pi-check
 
 Check the captured footer, not only unit tests.
 
+## Tools report
+
+- `just tools-report` — rank tool errors across saved Pi sessions
+- `just tools-report cv --latest` — inspect the newest session for a project
+- Add `--json` for structured output with file and line references.
+
 ## Recipes
 
 - `just setup` — install dependencies and enable git hooks
