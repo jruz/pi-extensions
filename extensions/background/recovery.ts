@@ -8,7 +8,7 @@ import {
   rename,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir, userInfo } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { parseJson } from "../shared/validation.ts";
@@ -64,7 +64,9 @@ export const openRecovery = async (cwd: string) => {
   const boot = await readFile("/proc/sys/kernel/random/boot_id", "utf8");
   const namespace = await readlink("/proc/self/ns/pid");
   const host = `${boot.trim()}:${namespace}`;
-  const uid = userInfo().uid;
+  const uid = process.geteuid?.();
+  if (uid === undefined)
+    throw new Error("background recovery: cannot identify current user");
   const pid = `${process.pid}`;
   const start = await processStart(pid);
   if (start === undefined)
