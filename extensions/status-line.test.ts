@@ -57,8 +57,8 @@ describe("status line formatting", () => {
     const astra = modelColor("gpt-5.6-astra");
     const other = modelColor("gpt-5.6-other");
     const extended = modelColor("gpt-5.6-terra-extra");
-    expect(terra).toBe("accent");
-    expect(sol).toBe("warning");
+    expect(terra).toBe("warning");
+    expect(sol).toBe("error");
     expect(astra).toBe("error");
     expect(other).toBe("purple");
     expect(extended).toBe("purple");
@@ -73,6 +73,20 @@ describe("status line formatting", () => {
     expect(vision).toBe("purple");
   });
 
+  test("colors Opus only for the Claude provider", () => {
+    const claudeOpus = modelColor("opus-5-5", "anthropic");
+    const otherOpus = modelColor("opus-5-5", "other");
+    const parts = modelNameParts("opus-5-5", "anthropic");
+    expect(claudeOpus).toBe("warning");
+    expect(otherOpus).toBe("purple");
+    expect(parts).toEqual({
+      color: "warning",
+      prefix: "",
+      suffix: "opus",
+      trailing: "-5-5",
+    });
+  });
+
   test("colors luna like flash", () => {
     const luna = modelColor("gpt-6-luna");
     const flash = modelColor("deepseek-flash");
@@ -83,6 +97,7 @@ describe("status line formatting", () => {
       color: "accent",
       prefix: "gpt-6-",
       suffix: "luna",
+      trailing: "",
     });
   });
 
@@ -90,12 +105,23 @@ describe("status line formatting", () => {
     const flash = modelNameParts("deepseek-flash");
     const pro = modelNameParts("deepseek-v4-pro");
     const vision = modelNameParts("deepseek-v4-flash-vision-exp");
-    expect(flash).toEqual({ color: "accent", prefix: "", suffix: "flash" });
-    expect(pro).toEqual({ color: "warning", prefix: "", suffix: "v4-pro" });
+    expect(flash).toEqual({
+      color: "accent",
+      prefix: "",
+      suffix: "flash",
+      trailing: "",
+    });
+    expect(pro).toEqual({
+      color: "warning",
+      prefix: "",
+      suffix: "v4-pro",
+      trailing: "",
+    });
     expect(vision).toEqual({
       color: "purple",
       prefix: "",
       suffix: "v4-flash-vision-exp",
+      trailing: "",
     });
   });
 
@@ -123,29 +149,34 @@ describe("status line formatting", () => {
     const futureGpt = modelNameParts("gpt-6-astra");
     const claude = modelNameParts("claude");
     expect(terra).toEqual({
-      color: "accent",
-      prefix: "gpt-5.6-",
-      suffix: "terra",
-    });
-    expect(sol).toEqual({
       color: "warning",
       prefix: "gpt-5.6-",
+      suffix: "terra",
+      trailing: "",
+    });
+    expect(sol).toEqual({
+      color: "error",
+      prefix: "gpt-5.6-",
       suffix: "sol",
+      trailing: "",
     });
     expect(olderGpt).toEqual({
       color: "purple",
       prefix: "gpt-4o-",
       suffix: "mini",
+      trailing: "",
     });
     expect(futureGpt).toEqual({
       color: "error",
       prefix: "gpt-6-",
       suffix: "astra",
+      trailing: "",
     });
     expect(claude).toEqual({
       color: "purple",
       prefix: "claude",
       suffix: "",
+      trailing: "",
     });
   });
 

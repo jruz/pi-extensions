@@ -301,10 +301,14 @@ export const formatDuration = (resetsAt: number, now = Date.now()): string => {
 type BarColor = "accent" | "dim" | "error" | "success" | "warning";
 type ModelColor = "accent" | "warning" | "error" | "purple";
 
-export const modelColor = (model: string): ModelColor => {
-  if (model.endsWith("-terra")) return "accent";
+const CLAUDE_OPUS = "opus";
+
+export const modelColor = (model: string, provider?: string): ModelColor => {
+  if (provider === CLAUDE_PROVIDER && model.includes(CLAUDE_OPUS))
+    return "warning";
+  if (model.endsWith("-terra")) return "warning";
   if (model.endsWith("-luna")) return "accent";
-  if (model.endsWith("-sol")) return "warning";
+  if (model.endsWith("-sol")) return "error";
   if (model.endsWith("-astra")) return "error";
   if (model.includes("vision")) return "purple";
   if (model.endsWith("-flash")) return "accent";
@@ -317,21 +321,44 @@ const DEEPSEEK_PREFIX = "deepseek-";
 
 export const modelNameParts = (
   model: string,
-): Readonly<{ prefix: string; suffix: string; color: ModelColor }> => {
+  provider?: string,
+): Readonly<{
+  prefix: string;
+  suffix: string;
+  trailing: string;
+  color: ModelColor;
+}> => {
+  if (provider === CLAUDE_PROVIDER && model.includes(CLAUDE_OPUS)) {
+    const opusIndex = model.indexOf(CLAUDE_OPUS);
+    const opusEnd = opusIndex + CLAUDE_OPUS.length;
+    return {
+      color: modelColor(model, provider),
+      prefix: model.slice(0, opusIndex),
+      suffix: CLAUDE_OPUS,
+      trailing: model.slice(opusEnd),
+    };
+  }
   if (model.startsWith(DEEPSEEK_PREFIX))
     return {
-      color: modelColor(model),
+      color: modelColor(model, provider),
       prefix: "",
       suffix: model.slice(DEEPSEEK_PREFIX.length),
+      trailing: "",
     };
   const match = modelPrefix.exec(model);
   if (match === null)
-    return { color: modelColor(model), prefix: model, suffix: "" };
+    return {
+      color: modelColor(model, provider),
+      prefix: model,
+      suffix: "",
+      trailing: "",
+    };
   const prefix = match[0];
   return {
-    color: modelColor(model),
+    color: modelColor(model, provider),
     prefix,
     suffix: model.slice(prefix.length),
+    trailing: "",
   };
 };
 
@@ -340,15 +367,17 @@ const renderModelName = (
     NonNullable<Parameters<NonNullable<ExtensionContext["ui"]["setFooter"]>>[0]>
   >[1],
   model: string,
+  provider?: string,
 ): string => {
-  const parts = modelNameParts(model);
+  const parts = modelNameParts(model, provider);
   if (parts.suffix === "") return theme.fg("text", parts.prefix);
   const coloredPrefix = theme.fg("text", parts.prefix);
   const coloredSuffix =
     parts.color === "purple"
       ? theme.style(parts.suffix, { fg: OTHER_MODEL_COLOR })
       : theme.fg(parts.color, parts.suffix);
-  return coloredPrefix + coloredSuffix;
+  const coloredTrailing = theme.fg("text", parts.trailing);
+  return coloredPrefix + coloredSuffix + coloredTrailing;
 };
 
 export const contextBarColor = (percent: number | undefined): BarColor => {
@@ -613,7 +642,7 @@ const renderFooter = (
   const modelName = (() => {
     if (modelState.status === "error") return theme.fg("error", "err");
     if (modelState.status === "loading") return theme.fg("text", "...");
-    return renderModelName(theme, modelState.value);
+    return renderModelName(theme, modelState.value, ctx.model?.provider);
   })();
   const modelText = `${theme.fg("muted", "Model:")} ${modelName}`;
   const thinkingValue =
