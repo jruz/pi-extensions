@@ -585,11 +585,10 @@ const renderFooter = (
     try {
       const model = ctx.model;
       if (model === undefined) return { status: "loading" };
-      const label =
-        model.provider === CLAUDE_PROVIDER && model.id === "claude-opus-5-5"
-          ? "opus-5-5"
-          : model.id;
-      return { status: "success", value: label };
+      return {
+        status: "success",
+        value: model.provider === CLAUDE_PROVIDER ? model.name : model.id,
+      };
     } catch (error) {
       reportError("model", "read", error);
       return {

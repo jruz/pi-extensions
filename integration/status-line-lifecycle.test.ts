@@ -141,7 +141,7 @@ const setup = async (provider = "faux") => {
     provider: "anthropic",
   });
   modelRuntime.registerNativeProvider(claude.provider);
-  const claudeModel = claude.getModel();
+  const claudeModel = { ...claude.getModel(), name: "opus-5.5" };
   auth.mockResolvedValue({ auth: { apiKey: "synthetic-test-token" } });
   initTheme("dark", false);
   const ui = runner.getUIContext();
@@ -823,7 +823,7 @@ describe("status line lifecycle", () => {
         fg: claudeColor,
       });
       expect(rendered.split("\n")[3]).toContain(terracottaAccount);
-      expect(footer).toContain("Model: opus-5-5");
+      expect(footer).toContain("Model: opus-5.5");
       expect(footer).toMatch(/5h:.*80% \(1h\)/u);
       expect(footer).toMatch(/7d:.*65% \(1h\)/u);
     });

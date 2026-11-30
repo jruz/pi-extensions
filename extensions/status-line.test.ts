@@ -76,14 +76,14 @@ describe("status line formatting", () => {
   test("colors Opus only for the Claude provider", () => {
     const claudeOpus = modelColor("opus-5-5", "anthropic");
     const otherOpus = modelColor("opus-5-5", "other");
-    const parts = modelNameParts("opus-5-5", "anthropic");
+    const parts = modelNameParts("opus-5.5", "anthropic");
     expect(claudeOpus).toBe("warning");
     expect(otherOpus).toBe("purple");
     expect(parts).toEqual({
       color: "warning",
       prefix: "",
       suffix: "opus",
-      trailing: "-5-5",
+      trailing: "-5.5",
     });
   });
 
