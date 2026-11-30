@@ -10,8 +10,9 @@ import {
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import { lastTurnFailed } from "../shared/settled-turn.ts";
+import { readSubagentConfig, type SubagentConfig } from "./config.ts";
 
-export type LunaWorker = Readonly<{
+export type Worker = Readonly<{
   transcript: string;
   isStreaming: () => boolean;
   prompt: (message: string) => Promise<WorkerTurn>;
@@ -25,21 +26,21 @@ export type WorkerTurn = Readonly<{
 }>;
 
 const instructions = [
-  "You are Luna, a coding worker reporting to Sol.",
+  "You are a coding subagent reporting to the parent agent.",
   "Stay within the assigned scope. Do not commit, push, or edit PLAN.md.",
   "Verify your work against the assignment before stopping.",
   "Report changed files, checks and their results, and any unfinished work or blockers.",
-  "If you need a decision or information from Sol, call request_input with the exact question. Do not ask through ordinary text.",
-  "After Sol replies, continue the same assignment and do not ask the user directly.",
+  "If you need a decision or information from the parent agent, call request_input with the exact question. Do not ask through ordinary text.",
+  "After the parent agent replies, continue the same assignment and do not ask the user directly.",
 ].join("\n");
 
-export const createLunaWorker = async (
+const createWorker = async (
   cwd: string,
+  agentDir: string,
   modelRuntime: ModelRuntime,
   model: Model<string>,
-): Promise<LunaWorker> => {
-  const agentDir = getAgentDir();
-
+  thinkingLevel: SubagentConfig["thinkingLevel"],
+): Promise<Worker> => {
   const resourceLoader = new DefaultResourceLoader({
     agentDir,
     appendSystemPromptOverride: (base) => [...base, instructions],
@@ -47,16 +48,16 @@ export const createLunaWorker = async (
     noExtensions: true,
   });
   await resourceLoader.reload();
-  const directory = join(agentDir, "luna-sessions");
+  const directory = join(agentDir, "subagent-sessions");
   const manager = SessionManager.create(cwd, directory);
   const transcript = manager.getSessionFile();
   if (transcript === undefined)
-    throw new Error("Luna transcript path unavailable");
+    throw new Error("Subagent transcript path unavailable");
 
   let question: string | undefined;
   const requestInput = defineTool({
     description:
-      "Pause this Luna turn and ask Sol for the exact information or decision needed. Use only when blocked on a user decision.",
+      "Pause this turn and ask the parent agent for the exact information or decision needed. Use only when blocked on a user decision.",
     execute: (_toolCallId, params) => {
       question = params.question;
       return Promise.resolve({
@@ -77,7 +78,7 @@ export const createLunaWorker = async (
     modelRuntime,
     resourceLoader,
     sessionManager: manager,
-    thinkingLevel: "high",
+    thinkingLevel,
     tools: ["read", "bash", "edit", "write", "request_input"],
   });
   return {
@@ -111,7 +112,9 @@ export const createLunaWorker = async (
         const error =
           last?.role === "assistant" ? last.errorMessage : undefined;
         throw new Error(
-          error === undefined ? "Luna's turn did not finish normally" : error,
+          error === undefined
+            ? "The subagent's turn did not finish normally"
+            : error,
         );
       } finally {
         unsubscribe();
@@ -119,16 +122,27 @@ export const createLunaWorker = async (
       }
     },
     steer: async (message) => {
-      await session.steer(`Feedback from Sol:\n${message}`);
+      await session.steer(`Feedback from the parent agent:\n${message}`);
     },
     transcript,
   };
 };
 
-export const openLuna = async (cwd: string): Promise<LunaWorker> => {
-  const modelRuntime = await ModelRuntime.create();
-  const model = modelRuntime.getModel("openai-codex", "gpt-6-luna");
+export const openWorker = async (
+  cwd: string,
+  createRuntime: () => Promise<ModelRuntime> = () => ModelRuntime.create(),
+): Promise<Worker> => {
+  const agentDir = getAgentDir();
+  const {
+    model: modelId,
+    provider,
+    thinkingLevel,
+  } = await readSubagentConfig(agentDir);
+  const modelRuntime = await createRuntime();
+  const model = modelRuntime.getModel(provider, modelId);
   if (model === undefined)
-    throw new Error("Luna model unavailable: openai-codex/gpt-6-luna");
-  return createLunaWorker(cwd, modelRuntime, model);
+    throw new Error(
+      `Subagent model unavailable: ${provider}/${modelId} (subagents.json)`,
+    );
+  return createWorker(cwd, agentDir, modelRuntime, model, thinkingLevel);
 };

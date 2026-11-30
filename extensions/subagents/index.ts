@@ -9,23 +9,23 @@ import {
   type ToolCard,
 } from "../shared/tool-card.ts";
 import {
-  createLunaRuntime,
-  type LunaRuntime,
-  type LunaStatus,
+  createSubagentRuntime,
+  type SubagentRuntime,
+  type SubagentStatus,
 } from "./runtime.ts";
-import { openLuna } from "./worker.ts";
+import { openWorker } from "./worker.ts";
 
 const message = z.string().trim().min(1).max(16000);
 const id = z.number().int().positive();
 const request = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("start"), message }),
+  z.object({ action: z.literal("spawn"), message }),
   z.object({ action: z.literal("steer"), id, message }),
   z.object({ action: z.literal("status") }),
   z.object({ action: z.literal("close"), id }),
 ]);
 
 const messageParameter = Type.String({
-  description: "Assignment for start, or correction for steer.",
+  description: "Assignment for spawn, or correction for steer.",
   maxLength: 16000,
   minLength: 1,
 });
@@ -90,15 +90,15 @@ const workingCard = (
       : [expandHint],
     state: "running",
     status: "Working",
-    title: `Luna #${id}`,
+    title: `Subagent #${id}`,
   };
 };
 
 const errors = {
-  "closed-during-start": "Luna was closed during startup.",
-  "no-worker": "Unknown Luna worker ID.",
+  "closed-during-start": "The agent was closed during startup.",
+  "no-worker": "Unknown agent ID.",
   "not-streaming":
-    "Luna is between streaming turns. Feedback was not queued. Check status before retrying.",
+    "The agent is between streaming turns. Feedback was not queued. Check status before retrying.",
 };
 
 const result = (text: string, isError = false, details?: unknown) => ({
@@ -107,8 +107,8 @@ const result = (text: string, isError = false, details?: unknown) => ({
   isError,
 });
 
-const describe = (status: LunaStatus): string => {
-  const name = `Luna #${status.id}`;
+const describe = (status: SubagentStatus): string => {
+  const name = `Subagent #${status.id}`;
   switch (status.state) {
     case "opening":
       return `Opening ${name}.`;
@@ -123,58 +123,67 @@ const describe = (status: LunaStatus): string => {
   }
 };
 
-export const registerLuna = (pi: ExtensionAPI, open: typeof openLuna) => {
-  const notice = registerCardNotice(pi, "luna:review", (details, expanded) => {
-    const parsed = outcome.safeParse(details);
-    if (!parsed.success) return undefined;
-    const data = parsed.data;
-    let status = "Ready for review";
-    let state: CardState = "success";
-    if (data.state === "input") {
-      status = "Needs input";
-      state = "pending";
-    }
-    if (data.state === "failed") {
-      status = "Failed";
-      state = "failure";
-    }
-    let rows: CardRow[];
-    if (expanded) {
-      rows = [
-        { text: `Assigned prompt: ${data.assignment}` },
-        ...data.conversations.flatMap(({ question, reply }) => [
-          { text: `Luna asked: ${question}` },
-          { text: `Sol replied: ${reply}` },
-        ]),
-        ...data.replies.map((reply) => ({ text: `Luna replied: ${reply}` })),
+export const registerSubagents = (
+  pi: ExtensionAPI,
+  open: typeof openWorker,
+) => {
+  const notice = registerCardNotice(
+    pi,
+    "subagents:review",
+    (details, expanded) => {
+      const parsed = outcome.safeParse(details);
+      if (!parsed.success) return undefined;
+      const data = parsed.data;
+      let status = "Ready for review";
+      let state: CardState = "success";
+      if (data.state === "input") {
+        status = "Needs input";
+        state = "pending";
+      }
+      if (data.state === "failed") {
+        status = "Failed";
+        state = "failure";
+      }
+      let rows: CardRow[];
+      if (expanded) {
+        rows = [
+          { text: `Assigned prompt: ${data.assignment}` },
+          ...data.conversations.flatMap(({ question, reply }) => [
+            { text: `Subagent asked: ${question}` },
+            { text: `Parent replied: ${reply}` },
+          ]),
+          ...data.replies.map((reply) => ({
+            text: `Subagent replied: ${reply}`,
+          })),
+        ];
+        if (data.state === "input")
+          rows.push({ text: `Subagent asked: ${data.question}` });
+        if (data.state === "failed")
+          rows.push({ text: data.error, tone: "error" });
+        rows.push({
+          text: `Transcript: ${data.transcript}`,
+          tone: "muted",
+        });
+      } else if (data.state === "input") {
+        rows = [{ text: data.question }, expandHint];
+      } else {
+        rows = [expandHint];
+      }
+      return [
+        {
+          rows,
+          state,
+          status,
+          title: `Subagent #${data.id}`,
+        },
       ];
-      if (data.state === "input")
-        rows.push({ text: `Luna asked: ${data.question}` });
-      if (data.state === "failed")
-        rows.push({ text: data.error, tone: "error" });
-      rows.push({
-        text: `Transcript: ${data.transcript}`,
-        tone: "muted",
-      });
-    } else if (data.state === "input") {
-      rows = [{ text: data.question }, expandHint];
-    } else {
-      rows = [expandHint];
-    }
-    return [
-      {
-        rows,
-        state,
-        status,
-        title: `Luna #${data.id}`,
-      },
-    ];
-  });
-  const owner: { runtime?: LunaRuntime } = {};
-  const statusKey = "luna-agents";
+    },
+  );
+  const owner: { runtime?: SubagentRuntime } = {};
+  const statusKey = "subagents";
   pi.on("session_start", (_event, { cwd, mode, ui }) => {
     if (mode === "tui") ui.setStatus(statusKey, "0");
-    owner.runtime = createLunaRuntime(
+    owner.runtime = createSubagentRuntime(
       () => open(cwd),
       (report) => {
         const text = describe(report);
@@ -194,12 +203,12 @@ export const registerLuna = (pi: ExtensionAPI, open: typeof openLuna) => {
     pi,
     {
       description:
-        "Start independent Luna workers for scoped coding assignments in the shared workspace. Status lists workers. Steer and close require the worker ID. Start returns before work finishes. Include allowed files, constraints, and acceptance checks. When Luna settles, inspect its transcript and the workspace diff; settlement is not acceptance. Steer sends feedback to the same session or continues it after settlement. Close stops Luna and leaves its saved transcript. Do not edit the same files concurrently.",
+        "Spawn independent subagents for scoped coding assignments in the shared workspace. Status lists subagents. Steer and close require the agent ID. Spawn returns before work finishes. Include allowed files, constraints, and acceptance checks. When a subagent settles, inspect its transcript and the workspace diff; settlement is not acceptance. Steer sends feedback to the same session or continues it after settlement. Close stops the subagent and leaves its saved transcript. Do not edit the same files concurrently.",
       async execute(_id, params) {
         const input = request.safeParse(params);
         if (!input.success)
           return result(
-            "Invalid Luna action. Start and steer require a message. Steer and close require a worker ID.",
+            "Invalid subagents action. Spawn and steer require a message. Steer and close require a worker ID.",
             true,
           );
         const runtime = owner.runtime;
@@ -209,7 +218,7 @@ export const registerLuna = (pi: ExtensionAPI, open: typeof openLuna) => {
         switch (data.action) {
           case "status": {
             const status = runtime.status();
-            if (status.length === 0) return result("No Luna workers.");
+            if (status.length === 0) return result("No subagents.");
             const text = status.map(describe).join("\n");
             return result(text);
           }
@@ -217,12 +226,12 @@ export const registerLuna = (pi: ExtensionAPI, open: typeof openLuna) => {
             if (!runtime.close(data.id))
               return result(errors["no-worker"], true);
             return result(
-              `Closed Luna #${data.id}. Saved messages are retained.`,
+              `Closed Subagent #${data.id}. Saved messages are retained.`,
             );
-          case "start":
+          case "spawn":
           case "steer": {
             const reply =
-              data.action === "start"
+              data.action === "spawn"
                 ? await runtime.start(data.message)
                 : await runtime.steer(data.id, data.message);
             if (!reply.success) return result(errors[reply.error], true);
@@ -230,19 +239,19 @@ export const registerLuna = (pi: ExtensionAPI, open: typeof openLuna) => {
               data.action === "steer" ? "Feedback submitted. " : "";
             const text = describe(reply.data);
             const details =
-              data.action === "start" && reply.data.state === "running"
+              data.action === "spawn" && reply.data.state === "running"
                 ? reply.data
                 : undefined;
             return result(prefix + text, false, details);
           }
         }
       },
-      label: "Luna",
-      name: "luna",
+      label: "Subagents",
+      name: "subagents",
       parameters: Type.Object(
         {
           action: Type.Union([
-            Type.Literal("start"),
+            Type.Literal("spawn"),
             Type.Literal("status"),
             Type.Literal("steer"),
             Type.Literal("close"),
@@ -265,7 +274,7 @@ export const registerLuna = (pi: ExtensionAPI, open: typeof openLuna) => {
             rows,
             state: context.isError ? "failure" : "success",
             status: context.isError ? "Failed" : "Done",
-            title: "Luna",
+            title: "Subagents",
           },
         ];
       },
@@ -273,6 +282,6 @@ export const registerLuna = (pi: ExtensionAPI, open: typeof openLuna) => {
   );
 };
 
-export default function luna(pi: ExtensionAPI) {
-  registerLuna(pi, openLuna);
+export default function subagents(pi: ExtensionAPI) {
+  registerSubagents(pi, openWorker);
 }

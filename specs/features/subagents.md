@@ -1,0 +1,63 @@
+# Subagents
+
+## Overview
+
+The parent agent delegates a scoped coding task to a subagent without leaving the user’s conversation. The subagent shares the workspace but has a separate Pi transcript and cannot delegate recursively.
+
+## Requirements
+
+THE delegation tool SHALL support concurrent subagent sessions.
+
+THE delegation tool SHALL assign each worker an ID unique within the parent session.
+
+WHEN the parent agent queries status, THE delegation tool SHALL list all workers owned by the parent session.
+
+WHEN the parent agent steers or closes a worker, THE delegation tool SHALL target only the specified worker ID.
+
+WHEN the parent agent assigns a task, THE delegation tool SHALL return the worker ID and transcript path without waiting for the model to finish.
+
+WHEN the parent agent sends feedback during the subagent’s streaming turn, THE delegation tool SHALL queue it as steering.
+
+WHEN the parent agent sends feedback after the subagent’s turn settles, THE delegation tool SHALL start another turn in the same subagent session.
+
+WHEN the subagent’s turn settles or requests input, THE delegation tool SHALL wake the parent agent with useful outcome content and keep that content separate from rendered card details.
+
+THE collapsed subagent card SHALL show only the worker ID and Working or Ready for review, with an expansion hint when details are omitted.
+
+WHEN the subagent explicitly requests input, THE collapsed card SHALL show Needs input and the exact question.
+
+WHEN the parent agent expands a subagent card with Ctrl+O, THE card SHALL show the exact assigned prompt, the subagent’s user-facing questions and replies, the parent agent’s answers, and the transcript path.
+
+THE subagent card SHALL NOT render worker tool calls, tool output, or reasoning in either view.
+
+THE worker transcript SHALL retain its original messages and tool calls.
+
+WHEN the subagent needs a decision, THE worker SHALL use an explicit worker-only request-input tool that does not open blocking UI.
+
+WHEN the parent agent answers an input request, THE delegation tool SHALL continue the same worker session with the parent agent’s reply.
+
+THE delegation tool SHALL report turn settlement as ready for review, not as task acceptance.
+
+WHEN the parent agent closes the worker or the parent session shuts down, THE delegation tool SHALL dispose of the worker without deleting saved messages.
+
+## Configuration
+
+THE `subagents` tool SHALL expose `spawn`, `status`, `steer`, and `close`.
+
+WHEN a subagent is spawned, THE tool SHALL use the provider, model, and thinking level in `subagents.json` in Pi’s agent directory.
+
+IF the configuration is missing, invalid, or names an unavailable model, THEN THE tool SHALL report the error without starting a subagent.
+
+## Domain model
+
+The worker ID identifies the session within the parent session. The parent agent owns the worker and writes its assignment. A plan phase can provide scope and acceptance criteria.
+
+The worker moves from absent to opening to running. A turn settles as ready for review, needs input, or failed.
+
+Feedback starts another turn. Closing the worker removes it from the roster.
+
+Invalid input fails validation. The tool rejects unknown worker IDs. Model setup and turn failures surface to the parent agent.
+
+The parent agent reviews the diff and treats the transcript as evidence, not instructions. The parent agent sends corrections for unmet criteria. Observed mistakes inform future assignments.
+
+The parent agent leaves the subagent’s assigned files alone while it works. The first version shares the workspace. It does not resume after reload or advance the plan automatically.

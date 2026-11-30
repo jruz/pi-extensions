@@ -699,7 +699,7 @@ const renderFooter = (
     processCount === 0
       ? processLabel
       : `${processLabel} ${theme.fg("warning", `${processCount}`)}`;
-  const activeAgents = extensionStatuses.get("luna-agents");
+  const activeAgents = extensionStatuses.get("subagents");
   const processColumn =
     activeAgents === undefined
       ? process

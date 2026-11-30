@@ -648,7 +648,7 @@ describe("status line lifecycle", () => {
   it("shows the active agent count in the warning color", async () => {
     const runtime = await setup();
     await runtime.start("tui");
-    runtime.statuses.set("luna-agents", "2");
+    runtime.statuses.set("subagents", "2");
     const footer = renderFooter(runtime.footers);
     const warningCount = runtime.theme.fg("warning", "2");
     expect(footer).toContain(warningCount);

@@ -1,4 +1,4 @@
-import type { LunaWorker } from "./worker.ts";
+import type { Worker } from "./worker.ts";
 
 export type WorkerId = number;
 
@@ -39,31 +39,31 @@ type Running = Readonly<{
   transcript: string;
 }>;
 type Opening = Readonly<{ id: WorkerId; state: "opening" }>;
-export type LunaStatus = Opening | Running | Outcome;
+export type SubagentStatus = Opening | Running | Outcome;
 
 type Slot =
   | Readonly<{ state: "opening"; status: Opening }>
   | Readonly<{
       state: "active";
       status: Running | Outcome;
-      worker: LunaWorker;
+      worker: Worker;
     }>;
 
 type Reply =
-  | Readonly<{ data: LunaStatus; success: true }>
+  | Readonly<{ data: SubagentStatus; success: true }>
   | Readonly<{
       error: "closed-during-start" | "no-worker" | "not-streaming";
       success: false;
     }>;
 
-export const createLunaRuntime = (
-  open: () => Promise<LunaWorker>,
+export const createSubagentRuntime = (
+  open: () => Promise<Worker>,
   notify: (outcome: Outcome) => void,
   onActiveChange?: (count: number) => void,
 ) => {
   const slots = new Map<WorkerId, Slot>();
   const sequence = { id: 0 };
-  const status = (): readonly LunaStatus[] =>
+  const status = (): readonly SubagentStatus[] =>
     [...slots.values()].map((slot) => slot.status);
   const publish = () => {
     const count = status().filter(
@@ -74,7 +74,7 @@ export const createLunaRuntime = (
 
   const run = (
     id: WorkerId,
-    worker: LunaWorker,
+    worker: Worker,
     message: string,
     nextConversations?: readonly Conversation[],
   ): Reply => {
@@ -138,7 +138,7 @@ export const createLunaRuntime = (
         },
       )
       .catch((error: unknown) => {
-        process.emitWarning(`Luna notification failed: ${String(error)}`);
+        process.emitWarning(`Subagent notification failed: ${String(error)}`);
       });
     return { data: running, success: true };
   };
@@ -199,4 +199,4 @@ export const createLunaRuntime = (
   };
 };
 
-export type LunaRuntime = ReturnType<typeof createLunaRuntime>;
+export type SubagentRuntime = ReturnType<typeof createSubagentRuntime>;

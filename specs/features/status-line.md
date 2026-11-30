@@ -94,7 +94,7 @@ THE Process count SHALL render in the theme's `warning` foreground color when po
 
 ## Agents
 
-WHEN Luna is enabled THE footer SHALL show `Agents:` directly below `Path:`.
+WHEN the Subagents extension is enabled THE footer SHALL show `Agents:` directly below `Path:`.
 
 WHILE workers have active turns THE `Agents` module SHALL show their count in the theme's `warning` foreground color.
 

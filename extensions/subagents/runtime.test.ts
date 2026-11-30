@@ -1,25 +1,25 @@
 import { expect, it, vi } from "vitest";
-import { createLunaRuntime } from "./runtime.ts";
-import type { LunaWorker, WorkerTurn } from "./worker.ts";
+import { createSubagentRuntime } from "./runtime.ts";
+import type { Worker, WorkerTurn } from "./worker.ts";
 
-const transcript = "/sessions/luna.jsonl";
+const transcript = "/sessions/subagent.jsonl";
 
 const setup = () => {
   const pending = Promise.withResolvers<WorkerTurn>();
-  const worker: LunaWorker = {
-    close: vi.fn<LunaWorker["close"]>(),
-    isStreaming: vi.fn<LunaWorker["isStreaming"]>(() => true),
-    prompt: vi.fn<LunaWorker["prompt"]>(() => pending.promise),
-    steer: vi.fn<LunaWorker["steer"]>().mockResolvedValue(undefined),
+  const worker: Worker = {
+    close: vi.fn<Worker["close"]>(),
+    isStreaming: vi.fn<Worker["isStreaming"]>(() => true),
+    prompt: vi.fn<Worker["prompt"]>(() => pending.promise),
+    steer: vi.fn<Worker["steer"]>().mockResolvedValue(undefined),
     transcript,
   };
-  const open = vi.fn<() => Promise<LunaWorker>>().mockResolvedValue(worker);
-  const notice = vi.fn<Parameters<typeof createLunaRuntime>[1]>();
+  const open = vi.fn<() => Promise<Worker>>().mockResolvedValue(worker);
+  const notice = vi.fn<Parameters<typeof createSubagentRuntime>[1]>();
   return {
     notice,
     open,
     pending,
-    runtime: createLunaRuntime(open, notice),
+    runtime: createSubagentRuntime(open, notice),
     worker,
   };
 };
@@ -65,7 +65,7 @@ it("starts asynchronously, steers the active session, and continues it after rev
   expect(open).toHaveBeenCalledTimes(1);
 });
 
-it("records explicit input requests and resumes the same worker with Sol's reply", async () => {
+it("records explicit input requests and resumes the same worker with the parent's reply", async () => {
   const { notice, open, pending, runtime, worker } = setup();
   vi.mocked(worker.prompt)
     .mockImplementationOnce(() => pending.promise)
@@ -122,8 +122,8 @@ it("reports a failed turn and ignores completion after close", async () => {
 
 it("disposes a worker that finishes opening after shutdown", async () => {
   const { worker, notice } = setup();
-  const opening = Promise.withResolvers<LunaWorker>();
-  const runtime = createLunaRuntime(() => opening.promise, notice);
+  const opening = Promise.withResolvers<Worker>();
+  const runtime = createSubagentRuntime(() => opening.promise, notice);
   const start = runtime.start("Implement a task");
   const status = runtime.status();
   expect(status).toEqual([{ id: 1, state: "opening" }]);
@@ -138,11 +138,11 @@ it("targets workers independently and counts running turns", async () => {
   const first = setup();
   const second = setup();
   const open = vi
-    .fn<() => Promise<LunaWorker>>()
+    .fn<() => Promise<Worker>>()
     .mockResolvedValueOnce(first.worker)
     .mockResolvedValueOnce(second.worker);
   const onActiveChange = vi.fn<(count: number) => void>();
-  const runtime = createLunaRuntime(open, first.notice, onActiveChange);
+  const runtime = createSubagentRuntime(open, first.notice, onActiveChange);
   const one = runtime.start("First");
   const two = runtime.start("Second");
   await Promise.all([one, two]);
