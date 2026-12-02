@@ -16,6 +16,50 @@ import { registerSubagents } from "../../extensions/subagents/index.ts";
 import { openWorker } from "../../extensions/subagents/worker.ts";
 
 export default function subagentsFixture(pi: ExtensionAPI) {
+  if (process.argv.includes("failure-probe")) {
+    const parent = fauxProvider({
+      models: [{ id: "failure-probe" }],
+      provider: "failure-probe",
+    });
+    const start = fauxToolCall("subagents", {
+      action: "spawn",
+      message: "Long assignment for failed worker",
+    });
+    const steer = fauxToolCall("subagents", {
+      action: "steer",
+      id: 1,
+      message: "Long active feedback",
+    });
+    parent.setResponses([
+      fauxAssistantMessage(start),
+      fauxAssistantMessage(steer),
+      fauxAssistantMessage("Feedback submitted"),
+      fauxAssistantMessage("Failure received"),
+    ]);
+    pi.registerProvider(parent.provider);
+    const state = { closed: false, feedback: "" };
+    registerSubagents(pi, () =>
+      Promise.resolve({
+        close: () => {
+          state.closed = true;
+        },
+        isStreaming: () => true,
+        prompt: async () => {
+          await setTimeout(1400);
+          return {
+            error: "Provider failed",
+            replies: ["Partial worker reply"],
+          };
+        },
+        steer: (message) => {
+          state.feedback = message;
+          return Promise.resolve();
+        },
+        transcript: "/fake/subagent-sessions/failure.jsonl",
+      }),
+    );
+    return;
+  }
   const parent = fauxProvider({
     models: [{ id: "parent-probe" }],
     provider: "parent-probe",

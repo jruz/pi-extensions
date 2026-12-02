@@ -35,11 +35,13 @@ it("starts asynchronously, steers the active session, and continues it after rev
   };
   const started = await runtime.start("Implement the test");
   expect(started).toEqual({
+    action: "Started",
     data: running,
     success: true,
   });
   expect(notice).not.toHaveBeenCalled();
-  await runtime.steer(1, "Run the targeted test first");
+  const active = await runtime.steer(1, "Run the targeted test first");
+  expect(active).toMatchObject({ action: "Steered" });
   expect(worker.steer).toHaveBeenCalledWith("Run the targeted test first");
 
   pending.resolve({ replies: [] });
@@ -55,6 +57,7 @@ it("starts asynchronously, steers the active session, and continues it after rev
 
   const steered = await runtime.steer(1, "Add the missing regression case");
   expect(steered).toEqual({
+    action: "Reply sent",
     data: running,
     success: true,
   });
@@ -63,6 +66,19 @@ it("starts asynchronously, steers the active session, and continues it after rev
     "Add the missing regression case",
   );
   expect(open).toHaveBeenCalledTimes(1);
+});
+
+it("classifies feedback by the runtime decision even if the worker settles while steering", async () => {
+  const { pending, runtime, worker } = setup();
+  const steering = Promise.withResolvers<undefined>();
+  vi.mocked(worker.steer).mockReturnValue(steering.promise);
+  await runtime.start("Run the task");
+  const feedback = runtime.steer(1, "Apply feedback");
+  pending.resolve({ replies: ["Finished"] });
+  await expect.poll(runtime.status).toMatchObject([{ state: "review" }]);
+  steering.resolve(undefined);
+  const result = await feedback;
+  expect(result).toMatchObject({ action: "Steered", success: true });
 });
 
 it("records explicit input requests and resumes the same worker with the parent's reply", async () => {
@@ -118,6 +134,24 @@ it("reports a failed turn and ignores completion after close", async () => {
   expect(closed.notice).not.toHaveBeenCalled();
   const status = closed.runtime.status();
   expect(status).toEqual([]);
+});
+
+it("retains replies produced before a failed turn", async () => {
+  const { notice, pending, runtime } = setup();
+  await runtime.start("Run the task");
+  pending.resolve({
+    error: "provider unavailable",
+    replies: ["Partial progress"],
+  });
+  await expect
+    .poll(runtime.status)
+    .toMatchObject([{ replies: ["Partial progress"], state: "failed" }]);
+  const report = notice.mock.calls[0]?.[0];
+  expect(report).toMatchObject({
+    error: "provider unavailable",
+    replies: ["Partial progress"],
+    state: "failed",
+  });
 });
 
 it("disposes a worker that finishes opening after shutdown", async () => {

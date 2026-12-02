@@ -16,17 +16,39 @@ WHEN the parent agent steers or closes a worker, THE delegation tool SHALL targe
 
 WHEN the parent agent assigns a task, THE delegation tool SHALL return the worker ID and transcript path without waiting for the model to finish.
 
+THE delegation tool SHALL include the transcript path in model-facing output only when starting the worker.
+
 WHEN the parent agent sends feedback during the subagent’s streaming turn, THE delegation tool SHALL queue it as steering.
 
 WHEN the parent agent sends feedback after the subagent’s turn settles, THE delegation tool SHALL start another turn in the same subagent session.
 
-WHEN the subagent’s turn settles or requests input, THE delegation tool SHALL wake the parent agent with useful outcome content and keep that content separate from rendered card details.
+WHEN the subagent’s turn settles or requests input, THE delegation tool SHALL wake the parent agent with the subagent’s replies.
 
-THE collapsed subagent card SHALL show only the worker ID and Working or Ready for review, with an expansion hint when details are omitted.
+THE delegation tool SHALL keep model-facing outcome content separate from rendered card details.
 
-WHEN the subagent explicitly requests input, THE collapsed card SHALL show Needs input and the exact question.
+WHEN a worker starts, THE action card SHALL show Started.
 
-WHEN the parent agent expands a subagent card with Ctrl+O, THE card SHALL show the exact assigned prompt, the subagent’s user-facing questions and replies, the parent agent’s answers, and the transcript path.
+WHEN feedback is sent during a streaming turn, THE action card SHALL show Steered.
+
+WHEN feedback starts a settled worker’s next turn, THE action card SHALL show Reply sent.
+
+THE collapsed action card SHALL show an expansion hint.
+
+WHEN the subagent’s turn settles successfully, THE collapsed notice card SHALL show Ready for review and an expansion hint.
+
+WHEN the user expands a Ready for review notice card, THE card SHALL show the replies.
+
+WHEN the subagent explicitly requests input, THE collapsed notice card SHALL show Needs input and an expansion hint.
+
+WHEN the user expands a Needs input notice card, THE card SHALL show the exact question.
+
+WHEN the subagent’s turn fails, THE notice card SHALL show Failed and the error.
+
+WHEN a card omits details, THE card SHALL show an expansion hint.
+
+WHEN the user expands a subagent card with Ctrl+O, THE card SHALL show its available assignment, feedback, questions, and replies.
+
+THE subagent card SHALL NOT display the transcript path.
 
 THE subagent card SHALL NOT render worker tool calls, tool output, or reasoning in either view.
 

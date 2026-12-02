@@ -69,8 +69,9 @@ const outcome = z.discriminatedUnion("state", outcomeVariants);
 
 const working = z.object({
   assignment: z.string(),
+  cardStatus: z.enum(["Started", "Steered", "Reply sent"]),
   id,
-  transcript: z.string(),
+  message: z.string(),
 });
 const expandHint: CardRow = { text: "… expand to view details", tone: "muted" };
 
@@ -80,16 +81,18 @@ const workingCard = (
 ): ToolCard | undefined => {
   const parsed = working.safeParse(details);
   if (!parsed.success) return undefined;
-  const { assignment, id, transcript } = parsed.data;
+  const { assignment, cardStatus, id, message } = parsed.data;
   return {
     rows: expanded
       ? [
           { text: `Assigned prompt: ${assignment}` },
-          { text: `Transcript: ${transcript}`, tone: "muted" },
+          ...(cardStatus === "Started"
+            ? []
+            : [{ text: `Message: ${message}` }]),
         ]
       : [expandHint],
     state: "running",
-    status: "Working",
+    status: cardStatus,
     title: `Subagent #${id}`,
   };
 };
@@ -113,13 +116,13 @@ const describe = (status: SubagentStatus): string => {
     case "opening":
       return `Opening ${name}.`;
     case "running":
-      return `${name} is working. Transcript: ${status.transcript}`;
+      return `${name} is working.`;
     case "input":
-      return `${name} needs input: ${status.question} Transcript: ${status.transcript}`;
+      return `${name} needs input: ${status.question}${status.replies.map((reply) => `\n${reply}`).join("")}`;
     case "review":
-      return `${name} is ready for review. Review the workspace diff and transcript before accepting the work or sending feedback. Transcript: ${status.transcript}`;
+      return `${name} is ready for review. Review the workspace diff and transcript before accepting the work or sending feedback.${status.replies.map((reply) => `\n${reply}`).join("")}`;
     case "failed":
-      return `${name}'s turn failed: ${status.error}\nTranscript path: ${status.transcript}`;
+      return `${name}'s turn failed: ${status.error}${status.replies.map((reply) => `\n${reply}`).join("")}`;
   }
 };
 
@@ -160,12 +163,8 @@ export const registerSubagents = (
           rows.push({ text: `Subagent asked: ${data.question}` });
         if (data.state === "failed")
           rows.push({ text: data.error, tone: "error" });
-        rows.push({
-          text: `Transcript: ${data.transcript}`,
-          tone: "muted",
-        });
-      } else if (data.state === "input") {
-        rows = [{ text: data.question }, expandHint];
+      } else if (data.state === "failed") {
+        rows = [{ text: data.error, tone: "error" }, expandHint];
       } else {
         rows = [expandHint];
       }
@@ -235,14 +234,20 @@ export const registerSubagents = (
                 ? await runtime.start(data.message)
                 : await runtime.steer(data.id, data.message);
             if (!reply.success) return result(errors[reply.error], true);
-            const prefix =
-              data.action === "steer" ? "Feedback submitted. " : "";
             const text = describe(reply.data);
             const details =
-              data.action === "spawn" && reply.data.state === "running"
-                ? reply.data
+              reply.data.state === "running"
+                ? {
+                    ...reply.data,
+                    cardStatus: reply.action,
+                    message: data.message,
+                  }
                 : undefined;
-            return result(prefix + text, false, details);
+            const startup =
+              data.action === "spawn" && reply.data.state === "running"
+                ? ` Transcript: ${reply.data.transcript}`
+                : "";
+            return result(text + startup, false, details);
           }
         }
       },

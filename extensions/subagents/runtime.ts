@@ -50,7 +50,11 @@ type Slot =
     }>;
 
 type Reply =
-  | Readonly<{ data: SubagentStatus; success: true }>
+  | Readonly<{
+      action: "Started" | "Steered" | "Reply sent";
+      data: SubagentStatus;
+      success: true;
+    }>
   | Readonly<{
       error: "closed-during-start" | "no-worker" | "not-streaming";
       success: false;
@@ -76,6 +80,7 @@ export const createSubagentRuntime = (
     id: WorkerId,
     worker: Worker,
     message: string,
+    action: "Started" | "Reply sent",
     nextConversations?: readonly Conversation[],
   ): Reply => {
     const previous = slots.get(id);
@@ -103,7 +108,19 @@ export const createSubagentRuntime = (
     worker
       .prompt(message)
       .then(
-        ({ question, replies }) => {
+        ({ error, question, replies }) => {
+          if (error !== undefined) {
+            settle({
+              assignment,
+              conversations,
+              error,
+              id,
+              replies,
+              state: "failed",
+              transcript: worker.transcript,
+            });
+            return;
+          }
           settle(
             question === undefined
               ? {
@@ -140,7 +157,7 @@ export const createSubagentRuntime = (
       .catch((error: unknown) => {
         process.emitWarning(`Subagent notification failed: ${String(error)}`);
       });
-    return { data: running, success: true };
+    return { action, data: running, success: true };
   };
 
   const close = (id: WorkerId): boolean => {
@@ -174,7 +191,7 @@ export const createSubagentRuntime = (
         worker.close();
         return { error: "closed-during-start", success: false };
       }
-      return run(id, worker, assignment);
+      return run(id, worker, assignment, "Started");
     },
     status,
     steer: async (id: WorkerId, feedback: string): Promise<Reply> => {
@@ -187,14 +204,14 @@ export const createSubagentRuntime = (
           ...slot.status.conversations,
           { question: slot.status.question, reply: feedback },
         ];
-        return run(id, slot.worker, feedback, conversations);
+        return run(id, slot.worker, feedback, "Reply sent", conversations);
       }
       if (slot.status.state !== "running")
-        return run(id, slot.worker, feedback);
+        return run(id, slot.worker, feedback, "Reply sent");
       if (!slot.worker.isStreaming())
         return { error: "not-streaming", success: false };
       await slot.worker.steer(feedback);
-      return { data: slot.status, success: true };
+      return { action: "Steered", data: slot.status, success: true };
     },
   };
 };

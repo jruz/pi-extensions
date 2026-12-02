@@ -21,6 +21,7 @@ export type Worker = Readonly<{
 }>;
 
 export type WorkerTurn = Readonly<{
+  error?: string;
   question?: string;
   replies: readonly string[];
 }>;
@@ -111,11 +112,13 @@ const createWorker = async (
         );
         const error =
           last?.role === "assistant" ? last.errorMessage : undefined;
-        throw new Error(
-          error === undefined
-            ? "The subagent's turn did not finish normally"
-            : error,
-        );
+        return {
+          error:
+            error === undefined
+              ? "The subagent's turn did not finish normally"
+              : error,
+          replies,
+        };
       } finally {
         unsubscribe();
         question = undefined;
