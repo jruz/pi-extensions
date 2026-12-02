@@ -360,7 +360,7 @@ it("reports batch outcomes once, after concurrent jobs settle across reload", as
 
     const project = join(cwd, "project");
     await mkdir(project);
-    const result = await pi.run({
+    const launch = await pi.call({
       action: "start_batch",
       commands: [
         {
@@ -372,6 +372,11 @@ it("reports batch outcomes once, after concurrent jobs settle across reload", as
         { command: "exit 0", cwd: "missing" },
       ],
     });
+    expect(launch.isError).toBe(false);
+    const launchMessage = launch.content[0];
+    if (launchMessage?.type !== "text")
+      throw new Error("test: missing batch launch text");
+    expect(launchMessage.text).toContain("no polling needed");
     const batch = z
       .object({
         batchId: z.uuid(),
@@ -382,8 +387,9 @@ it("reports batch outcomes once, after concurrent jobs settle across reload", as
           z.object({ state: z.literal("launch_failed") }),
         ]),
       })
-      .parse(result);
+      .parse(launch.details);
     const [success, failed, stopped] = batch.entries;
+    const batchStatus = () => pi.run({ action: "status", id: batch.batchId });
     await expect
       .poll(() => readStatus(pi, failed.id))
       .toMatchObject({ exitCode: 7 });
@@ -401,7 +407,21 @@ it("reports batch outcomes once, after concurrent jobs settle across reload", as
       await fillHistory(remaining - 1);
     };
     await fillHistory(34);
-    await pi.run({ action: "list" });
+    const pending = await batchStatus();
+    expect(pending).toMatchObject({
+      batchId: batch.batchId,
+      entries: [
+        { id: success.id, state: "running" },
+        {
+          exitCode: 7,
+          id: failed.id,
+          output: "failure-marker",
+          state: "exited",
+        },
+        { id: stopped.id, state: "stopped" },
+        { state: "launch_failed" },
+      ],
+    });
     const beforeFinish = completion();
     expect(beforeFinish).toEqual([]);
     pi.faux.setResponses([fauxAssistantMessage("Batch outcome observed")]);
@@ -419,6 +439,21 @@ it("reports batch outcomes once, after concurrent jobs settle across reload", as
     await pi.session.reload();
     const evicted = await pi.call({ action: "status", id: failed.id });
     expect(evicted.isError).toBe(true);
+    const finished = await batchStatus();
+    expect(finished).toMatchObject({
+      batchId: batch.batchId,
+      entries: [
+        { exitCode: 0, id: success.id, state: "exited" },
+        {
+          exitCode: 7,
+          id: failed.id,
+          output: "failure-marker",
+          state: "exited",
+        },
+        { id: stopped.id, state: "stopped" },
+        { state: "launch_failed" },
+      ],
+    });
     const afterReload = completion();
     expect(afterReload).toEqual(notices);
     expect(pi.onError).not.toHaveBeenCalled();

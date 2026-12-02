@@ -39,11 +39,15 @@ export const launchBatch = async (
   return { batchId: randomUUID(), entries };
 };
 
-const readStatus = async (jobs: Jobs, id: string) => {
+const readStatus = async (
+  jobs: Jobs,
+  id: string,
+  signal: AbortSignal | undefined,
+) => {
   try {
-    return await jobs.status(id);
+    return await jobs.status(id, signal);
   } catch (error) {
-    const current = await jobs.list();
+    const current = await jobs.list(signal);
     if (current.some((job) => job.id === id)) throw error;
     return undefined;
   }
@@ -53,17 +57,18 @@ export const collectBatch = async (
   jobs: Jobs,
   batch: BatchLaunch,
   present: ReadonlySet<string>,
+  signal?: AbortSignal,
 ) => {
   const outcomes = batch.entries.map(async (entry) => {
     const command = entry.command.slice(0, 200).replace(/\s+/gu, " ");
     if (entry.state === "launch_failed") return { ...entry, command };
     const status = present.has(entry.id)
-      ? await readStatus(jobs, entry.id)
+      ? await readStatus(jobs, entry.id, signal)
       : undefined;
     if (status === undefined)
       return { command, id: entry.id, state: "stopped" as const };
     if (status.state === "running")
-      throw new Error(`batch job still running: ${entry.id}`);
+      return { command, id: entry.id, state: status.state };
     const { output, ...outcome } = status;
     return status.state === "exited" && status.exitCode === 0
       ? { ...outcome, command }
@@ -72,3 +77,8 @@ export const collectBatch = async (
   const entries = await Promise.all(outcomes);
   return { batchId: batch.batchId, entries };
 };
+
+export type BatchStatus = Awaited<ReturnType<typeof collectBatch>>;
+
+export const batchIsRunning = ({ entries }: BatchStatus) =>
+  entries.some((entry) => entry.state === "running");

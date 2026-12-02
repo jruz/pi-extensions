@@ -44,6 +44,14 @@ WHEN the Bash hook blocks any batch command THE extension SHALL reject the entir
 
 WHEN batch launch attempts finish THE tool SHALL return the batch ID, each exact command, and either a job ID or a launch failure for each entry in input order.
 
+WHEN a batch is submitted THE tool result SHALL explain that the completion report arrives automatically without polling.
+
+WHEN `status` receives a batch ID THE tool SHALL return the current outcomes in input order.
+
+THE extension SHALL keep the 32 most recent completed batch reports available to `status` within the Pi process.
+
+WHEN an agent checks a batch THE extension SHALL leave its automatic completion delivery unchanged.
+
 WHILE any batch job is running THE extension SHALL withhold its batch completion message.
 
 WHEN all batch entries have exited, been interrupted, been removed by `stop`, or failed to launch THE extension SHALL send one batch completion message instead of individual notifications.

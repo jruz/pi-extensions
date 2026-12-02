@@ -93,6 +93,7 @@ it("shows one batch card with expandable failure diagnostics", async () => {
     expect(collapsed).toContain("● Background · Batch submitted");
     const headings = collapsed.match(/● Background · Batch finished/gu);
     expect(headings).toHaveLength(1);
+    expect(collapsed).toContain("● Background · Batch status: finished");
     expect(collapsed).toMatch(/1\. Exited \(0\).*\n.*2\. Exited \(7\)/u);
     expect(collapsed).not.toContain("failure-tail");
     await key("C-o");

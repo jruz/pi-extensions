@@ -86,6 +86,21 @@ export default function completionFixture(pi: ExtensionAPI) {
     faux.setResponses([
       fauxAssistantMessage(batch),
       fauxAssistantMessage("Waiting for batch"),
+      (ctx) => {
+        const result = ctx.messages.find(
+          (message) =>
+            message.role === "toolResult" && message.toolCallId === batch.id,
+        );
+        const content =
+          result?.role === "toolResult" ? result.content[0] : undefined;
+        const id =
+          content?.type === "text"
+            ? /Submitted background batch (\S+)/u.exec(content.text)?.[1]
+            : undefined;
+        if (id === undefined) throw new Error("Missing background batch ID");
+        const status = fauxToolCall("background", { action: "status", id });
+        return fauxAssistantMessage(status);
+      },
       fauxAssistantMessage("Batch report rendered"),
     ]);
   });

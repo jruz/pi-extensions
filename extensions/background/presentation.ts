@@ -36,6 +36,7 @@ const batchSchema = z.object({
 });
 const listSchema = z.array(jobSchema).readonly();
 const callSchema = z.object({
+  action: z.string().optional(),
   command: z.string().optional(),
   id: z.uuid().optional(),
 });
@@ -139,27 +140,34 @@ const withoutJobId = (text: string, args: unknown) => {
     : text.replaceAll(`: ${id}`, "").replaceAll(id, "[job]");
 };
 
+const batchCard = (
+  batch: z.infer<typeof batchSchema>,
+  expanded: boolean,
+  source: "launch" | "status" | "notice",
+): ToolCard => {
+  const running = batch.entries.some((entry) => entry.state === "running");
+  const failed = batch.entries.some(
+    (entry) => entry.state !== "exited" || entry.exitCode !== 0,
+  );
+  const summary = batchText(batch, { diagnostics: expanded, ids: false });
+  const hint: CardRow[] =
+    !expanded &&
+    batch.entries.some(
+      (entry) => entry.output !== undefined && entry.output !== "",
+    )
+      ? [{ text: "… expand to view failure output", tone: "muted" }]
+      : [];
+  const rows = [body(summary), ...hint];
+  if (source === "launch") return card("running", "Batch submitted", rows);
+  if (running) return card("running", "Batch running", rows);
+  const label =
+    source === "notice" ? "Batch finished" : "Batch status: finished";
+  return card(failed ? "failure" : "success", label, rows);
+};
+
 export const backgroundCompletion = (details: unknown, expanded: boolean) => {
   const batch = batchSchema.safeParse(details);
-  if (batch.success) {
-    const isError = batch.data.entries.some(
-      (entry) => entry.state !== "exited" || entry.exitCode !== 0,
-    );
-    const text = batchText(batch.data, { diagnostics: expanded, ids: false });
-    const hint: CardRow[] =
-      !expanded &&
-      batch.data.entries.some(
-        (entry) => entry.output !== undefined && entry.output !== "",
-      )
-        ? [{ text: "… expand to view failure output", tone: "muted" }]
-        : [];
-    return [
-      card(isError ? "failure" : "success", "Batch finished", [
-        body(text),
-        ...hint,
-      ]),
-    ];
-  }
+  if (batch.success) return [batchCard(batch.data, expanded, "notice")];
   const parsed = jobSchema.safeParse(details);
   if (!parsed.success) return undefined;
   const job = parsed.data;
@@ -176,12 +184,11 @@ export const backgroundResult = (
     return [card("failure", "Failed", [body(reason)])];
   }
   const batch = batchSchema.safeParse(details);
+  const call = callSchema.safeParse(view.args);
   if (batch.success) {
-    const summary = batchText(batch.data, {
-      diagnostics: view.expanded,
-      ids: false,
-    });
-    return [card("running", "Batch submitted", [body(summary)])];
+    const source =
+      call.success && call.data.action === "status" ? "status" : "launch";
+    return [batchCard(batch.data, view.expanded, source)];
   }
   const list = listSchema.safeParse(details);
   if (list.success) {
@@ -200,7 +207,6 @@ export const backgroundResult = (
     return [card("success", "Result", [body(summary)])];
   }
   const job = parsed.data;
-  const call = callSchema.safeParse(view.args);
   const command =
     job.state === "started" && call.success ? call.data.command : undefined;
   return [jobCard(job, view.expanded, command)];

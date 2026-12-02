@@ -5,7 +5,13 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { z } from "zod";
-import { collectBatch, launchBatch, type BatchLaunch } from "./batches.ts";
+import {
+  batchIsRunning,
+  collectBatch,
+  launchBatch,
+  type BatchLaunch,
+  type BatchStatus,
+} from "./batches.ts";
 import { createJobs } from "./jobs.ts";
 import type { JobState } from "./jobs.types.ts";
 import {
@@ -43,7 +49,9 @@ const command = Type.String({ description: "Bash command to run" });
 const cwdParameter = Type.String({
   description: "Working directory (defaults to the workspace)",
 });
-const idParameter = Type.String({ description: "Job ID (status and stop)" });
+const idParameter = Type.String({
+  description: "Job or batch ID for status; job ID only for stop",
+});
 const notifyParameter = Type.Boolean({
   description: "Wake the active agent when the job finishes (start only)",
 });
@@ -61,11 +69,12 @@ const commandsParameter = Type.Array(batchCommand, {
 
 type Runtime = Readonly<{
   batches: Map<string, BatchLaunch>;
+  completedBatches: Map<string, BatchStatus>;
   jobs: ReturnType<typeof createJobs>;
   notifications: Set<string>;
 }>;
-type RuntimeHandoff = Omit<Runtime, "batches"> &
-  Partial<Pick<Runtime, "batches">>;
+type BatchHistory = Pick<Runtime, "batches" | "completedBatches">;
+type RuntimeHandoff = Omit<Runtime, keyof BatchHistory> & Partial<BatchHistory>;
 declare global {
   var piBackgroundJobHandoffs: Map<string, RuntimeHandoff> | undefined;
 }
@@ -95,8 +104,34 @@ const describeState = (job: JobState): string => {
   }
 };
 
+const batchHistoryLimit = 32;
+
+const rememberBatch = (
+  history: Map<string, BatchStatus>,
+  report: BatchStatus,
+) => {
+  history.set(report.batchId, report);
+  if (history.size <= batchHistoryLimit) return;
+  const oldest = history.keys().next();
+  if (!oldest.done) history.delete(oldest.value);
+};
+
+const readBatch = async (
+  { batches, completedBatches, jobs }: Runtime,
+  id: string,
+  signal: AbortSignal | undefined,
+) => {
+  const batch = batches.get(id);
+  if (batch === undefined) return completedBatches.get(id);
+  const summaries = await jobs.list(signal);
+  const present = new Set(summaries.map((job) => job.id));
+  const status = await collectBatch(jobs, batch, present, signal);
+  const report = completedBatches.get(id);
+  return report === undefined ? status : report;
+};
+
 const watchJobs = (
-  { batches, jobs, notifications }: Runtime,
+  { batches, completedBatches, jobs, notifications }: Runtime,
   ctx: ExtensionContext,
   notify: SendCardNotice,
 ) => {
@@ -138,7 +173,13 @@ const watchJobs = (
       )
         return;
       const report = await collectBatch(jobs, batch, present);
-      if (watch.closed || !batches.delete(batch.batchId)) return;
+      if (
+        watch.closed ||
+        batchIsRunning(report) ||
+        !batches.delete(batch.batchId)
+      )
+        return;
+      rememberBatch(completedBatches, report);
       const text = batchText(report, { diagnostics: true, ids: true });
       notify(`Background batch ${batch.batchId} finished\n\n${text}`, report);
       const ids = batch.entries.flatMap((entry) =>
@@ -193,20 +234,19 @@ export default function background(pi: ExtensionAPI) {
     const key = handoffId(reason, file, ctx.cwd);
     const retained = reason === "startup" ? undefined : handoffs.get(key);
     if (retained !== undefined) handoffs.delete(key);
-    const runtime: Runtime =
-      retained === undefined
-        ? {
-            batches: new Map<string, BatchLaunch>(),
-            jobs: createJobs(ctx.cwd),
-            notifications: new Set<string>(),
-          }
-        : {
-            ...retained,
-            batches:
-              retained.batches === undefined
-                ? new Map<string, BatchLaunch>()
-                : retained.batches,
-          };
+    const runtime: Runtime = {
+      batches:
+        retained?.batches === undefined
+          ? new Map<string, BatchLaunch>()
+          : retained.batches,
+      completedBatches:
+        retained?.completedBatches === undefined
+          ? new Map<string, BatchStatus>()
+          : retained.completedBatches,
+      jobs: retained === undefined ? createJobs(ctx.cwd) : retained.jobs,
+      notifications:
+        retained === undefined ? new Set<string>() : retained.notifications,
+    };
     session.runtime = runtime;
     const watcher = watchJobs(runtime, ctx, notify);
     session.watcher = watcher;
@@ -237,7 +277,7 @@ export default function background(pi: ExtensionAPI) {
     pi,
     {
       description:
-        "Manage non-interactive background jobs for builds, dev servers, and watchers. Start with a Bash command and optional cwd. Set notify_on_exit for a single finite job, or use start_batch with commands to run independent finite jobs concurrently and wake the agent once with their combined report. Use the returned ID to inspect or stop the job. Jobs stay available across conversation changes and reloads, and stop when Pi quits. Up to eight jobs can run at once. Finished jobs free their slot automatically; recent results remain available by ID.",
+        "Manage non-interactive background jobs for builds, dev servers, and watchers. Start with a Bash command and optional cwd. Set notify_on_exit for a single finite job, or use start_batch with commands to run independent finite jobs concurrently and wake the agent once with their combined report. Use status with a job or batch ID. Use stop with an individual job ID. Jobs stay available across conversation changes and reloads, and stop when Pi quits. Up to eight jobs can run at once. Finished jobs free their slot automatically; recent results remain available by ID.",
       async execute(_id, params, signal, _update, ctx) {
         const input = request.parse(params);
         const runtime = session.runtime;
@@ -272,7 +312,7 @@ export default function background(pi: ExtensionAPI) {
             batches.set(batch.batchId, batch);
             session.watcher?.update();
             return result(
-              `Submitted background batch ${batch.batchId}\n\n${batchText(batch, { diagnostics: true, ids: true })}`,
+              `Submitted background batch ${batch.batchId}\nThe completion report arrives automatically; no polling needed.\n\n${batchText(batch, { diagnostics: true, ids: true })}`,
               batch,
             );
           }
@@ -286,6 +326,14 @@ export default function background(pi: ExtensionAPI) {
             return result(text, list);
           }
           case "status": {
+            const batch = await readBatch(runtime, input.id, signal);
+            if (batch !== undefined) {
+              const state = batchIsRunning(batch) ? "running" : "finished";
+              return result(
+                `Background batch ${batch.batchId} ${state}\n\n${batchText(batch, { diagnostics: true, ids: true })}`,
+                batch,
+              );
+            }
             const status = await jobs.status(input.id, signal);
             const output =
               status.output === "" ? "No output yet." : status.output;
