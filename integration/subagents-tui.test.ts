@@ -84,7 +84,7 @@ it("renders subagent notices and keeps the transcript across correction and clos
         expect(pane).toContain("Subagent #1 · Needs input");
         expect(pane).not.toContain("Which API should this use?");
         expect(pane).toMatch(
-          /Subagents · Done\n +Subagent #1 is ready for review\.\n +… expand to view details/u,
+          /Subagents · Done\n *\n +Subagent #1 is ready for review\.\n +… expand to view details/u,
         );
         expect(pane).toContain("Subagent #2 is ready for review.");
         expect(pane).not.toContain("Corrected draft");

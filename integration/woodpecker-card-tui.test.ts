@@ -31,7 +31,7 @@ it("renders Woodpecker preview and status cards in Pi without CI requests", asyn
         .toContain("CI cards rendered");
       const transcript = await capture(false);
       expect(transcript).toMatch(
-        / ● Woodpecker CI · Running *\n {3}owner\/repo · branch main · #42 · a1b2c3d/u,
+        / ● Woodpecker CI · Running *\n *\n {3}owner\/repo · branch main · #42 · a1b2c3d/u,
       );
       expect(transcript).toContain("○ Woodpecker CI · No active watches");
     },

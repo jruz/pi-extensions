@@ -45,15 +45,19 @@ it("gives completion notices the same colored padding as background tool results
     });
     expect(headings).toHaveLength(2);
     const padding = headings.map((index) => {
-      const detail = rows[index + 1];
+      const headingGap = blankWidth(rows[index + 1]);
+      expect(headingGap).toBe(cols);
+      const detail = rows[index + 2];
       if (detail === undefined)
         throw new Error("missing background card details");
       const firstDetail = stripVTControlCharacters(detail);
       const hasCommand = firstDetail.includes("sleep 1;");
-      const end = index + (hasCommand ? 4 : 3);
+      const end = index + (hasCommand ? 6 : 5);
       const card = rows.slice(index, end).join("\n");
       const visible = stripVTControlCharacters(card);
-      expect(visible).toMatch(/\n {3}Padding sample *\n {3}Took \d+\.\ds *$/u);
+      expect(visible).toMatch(
+        /\n {3}Padding sample *\n *\n {3}Took \d+\.\ds *$/u,
+      );
       return {
         bottom: blankWidth(rows[end]),
         hasCommand,

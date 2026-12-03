@@ -110,6 +110,9 @@ const renderCard = (card: ToolCard, theme: ToolCardTheme) => {
   const title = heading(card, theme);
   const header = new Text(title, 0, 0);
   group.addChild(header);
+  if (card.rows.length > 0 || card.tail !== undefined) {
+    group.addChild(new Spacer(1));
+  }
   card.rows.forEach((row) => {
     const rendered = renderRow(row, theme);
     group.addChild(rendered);
@@ -119,6 +122,7 @@ const renderCard = (card: ToolCard, theme: ToolCardTheme) => {
     group.addChild(tail);
   }
   if (card.elapsedSeconds !== undefined) {
+    group.addChild(new Spacer(1));
     const text = `Took ${formatDuration(card.elapsedSeconds)}`;
     const elapsed = renderRow({ text, tone: "muted" }, theme);
     group.addChild(elapsed);

@@ -77,7 +77,9 @@ describe("background cards", () => {
     });
     expect(lines).toEqual([
       "● Background · Exited (0)",
+      "",
       "  Done",
+      "",
       `  Took ${duration}`,
     ]);
   });
@@ -87,6 +89,7 @@ describe("background cards", () => {
     const lines = render({ id, state: "started" }, { ...view, args });
     expect(lines).toEqual([
       "● Background · Started",
+      "",
       "  echo ready",
       "  sleep 4",
     ]);
@@ -103,6 +106,7 @@ describe("background cards", () => {
     const expanded = render(details, { ...view, expanded: true });
     expect(collapsed).toEqual([
       "● Background · Exited (7)",
+      "",
       "  two",
       "  three",
       "  four",
@@ -110,6 +114,7 @@ describe("background cards", () => {
     ]);
     expect(expanded).toEqual([
       "● Background · Exited (7)",
+      "",
       "  one",
       "  two",
       "  three",
@@ -130,15 +135,17 @@ describe("background cards", () => {
     const collapsed = preview.render(32).map((line) => line.trimEnd());
     const expanded = full.render(32).map((line) => line.trimEnd());
     expect(collapsed[0]).toBe("● Background · Running");
-    const recent = collapsed.slice(1, 4);
+    expect(collapsed[1]).toBe("");
+    const recent = collapsed.slice(2, 5);
     const expectedRecent = expanded.slice(-3);
-    const hint = collapsed.slice(4).join(" ");
+    const hint = collapsed.slice(5).join(" ");
     expect(recent).toEqual(expectedRecent);
     expect(hint).toContain("expand to view earlier");
-    expect(expanded[1]).toMatch(/^ {2}x/u);
+    expect(expanded[1]).toBe("");
     expect(expanded[2]).toMatch(/^ {2}x/u);
+    expect(expanded[3]).toMatch(/^ {2}x/u);
     const wrappedOutput = expanded
-      .slice(1)
+      .slice(2)
       .map((line) => line.trimStart())
       .join("");
     expect(wrappedOutput).toBe(output);
@@ -152,13 +159,13 @@ describe("background cards", () => {
       `Unknown job: ${id}`,
     );
     expect(stopped).toEqual(["○ Background · Stopped"]);
-    expect(error).toEqual(["● Background · Failed", "  Unknown job"]);
+    expect(error).toEqual(["● Background · Failed", "", "  Unknown job"]);
   });
 
   it("lists commands and states without job IDs", () => {
     const jobs = render([{ command: "pnpm dev", id, state: "running" }]);
     const empty = render([]);
-    expect(jobs).toEqual(["○ Background · Jobs", "  pnpm dev — Running"]);
+    expect(jobs).toEqual(["○ Background · Jobs", "", "  pnpm dev — Running"]);
     expect(empty).toEqual(["○ Background · No jobs"]);
   });
 
@@ -177,6 +184,7 @@ describe("background cards", () => {
     const lines = card.render(120).map((line) => line.trimEnd());
     expect(lines).toEqual([
       "<accent>●</accent> <toolTitle><bold>Background</bold></toolTitle><muted> · </muted><accent>Started</accent>",
+      "",
       "  <toolOutput>echo ready</toolOutput>",
     ]);
   });

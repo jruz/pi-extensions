@@ -138,6 +138,7 @@ describe("Woodpecker watch card", () => {
     const lines = body.render(80).map((line) => line.trimEnd());
     expect(lines).toEqual([
       "[accent]● Woodpecker CI · Running",
+      "",
       "  jruz/template-rs · main · push · #67 · 2aaa553",
       "  Watch active · initial status",
     ]);
@@ -196,6 +197,7 @@ describe("Woodpecker watch card", () => {
       expect(call).toEqual([]);
       expect(summaryLines).toEqual([
         `${duplicate === "active" ? "[accent]" : "[muted]"}${title}`,
+        "",
         `  ${repo} · commit 2aaa553`,
       ]);
       expect(expandedText).toContain(`${repo} · commit ${commit}`);
@@ -230,8 +232,8 @@ describe("Woodpecker watch card", () => {
       );
       const watchLines = watch.render(120).map((line) => line.trimEnd());
       const listLines = list.render(120).map((line) => line.trimEnd());
-      const watchHeader = watchLines.slice(0, 2);
-      const listHeader = listLines.slice(2, 4);
+      const watchHeader = watchLines.slice(0, 3);
+      const listHeader = listLines.slice(2, 5);
       expect(watchHeader).toEqual(alert);
       expect(listHeader).toEqual(alert);
     },
@@ -271,6 +273,7 @@ describe("Woodpecker watch card", () => {
     const lines = result.render(120).map((line) => line.trimEnd());
     expect(lines).toEqual([
       `[muted]○ Woodpecker CI · ${title}`,
+      "",
       `  ${repo} · commit 2aaa553`,
     ]);
   });
@@ -346,7 +349,7 @@ describe("reviewed Woodpecker cards", () => {
 
   it("shows error-only lines with a blank before each failed step", () => {
     const lines = updateLines(failure, theme);
-    expect(lines[2]).toBe("");
+    expect(lines[3]).toBe("");
     const text = lines.join("\n");
     expect(text).toContain("build-main / BUILD · exit 1 · 13s");
     expect(text).toContain("L21: error: denied");
@@ -407,6 +410,7 @@ describe("reviewed Woodpecker cards", () => {
     const lines = updateLines(update, theme);
     expect(lines).toEqual([
       "[error]● Woodpecker CI · Failed",
+      "",
       "  owner/repo · branch main · #10 · abc1234",
       "  No failed steps reported; inspect the pipeline logs.",
     ]);
