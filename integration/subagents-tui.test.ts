@@ -83,7 +83,12 @@ it("renders subagent notices and keeps the transcript across correction and clos
         expect(notices).toHaveLength(1);
         expect(pane).toContain("Subagent #1 · Needs input");
         expect(pane).not.toContain("Which API should this use?");
+        expect(pane).toMatch(
+          /Subagents · Done\n +Subagent #1 is ready for review\.\n +… expand to view details/u,
+        );
+        expect(pane).toContain("Subagent #2 is ready for review.");
         expect(pane).not.toContain("Corrected draft");
+        expect(pane).not.toContain("Other draft");
         expect(pane).toContain("Subagent #1 · Reply sent");
         expect(pane).not.toContain("Transcript:");
         expect(pane).not.toContain("AGENT_SCRIPTED_TOOL_OUTPUT");
@@ -97,11 +102,15 @@ it("renders subagent notices and keeps the transcript across correction and clos
         );
         expect(expanded).toContain("Parent replied: Make the correction");
         expect(expanded).toContain("Subagent replied: Corrected draft");
+        expect(expanded).toMatch(/^\s+Corrected draft\s*$/mu);
         expect(expanded).not.toContain("AGENT_SCRIPTED_TOOL_OUTPUT");
         expect(expanded).not.toContain("Transcript:");
         const parent = await readFile(sessionFile, "utf8");
         expect(parent).toContain(
           "is ready for review. Review the workspace diff and transcript before accepting the work or sending feedback.\\nCorrected draft",
+        );
+        expect(parent).toContain(
+          '"text":"Subagent #1 is ready for review. Review the workspace diff and transcript before accepting the work or sending feedback.\\nCorrected draft',
         );
         expect(parent).toContain("needs input: Which API should this use?");
         const paths = parent.match(

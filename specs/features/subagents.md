@@ -12,6 +12,10 @@ THE delegation tool SHALL assign each worker an ID unique within the parent sess
 
 WHEN the parent agent queries status, THE delegation tool SHALL list all workers owned by the parent session.
 
+WHILE the status card is collapsed, THE card SHALL show each worker's state without its replies or questions.
+
+WHEN the user expands the status card, THE card SHALL show available replies and questions.
+
 WHEN the parent agent steers or closes a worker, THE delegation tool SHALL target only the specified worker ID.
 
 WHEN the parent agent assigns a task, THE delegation tool SHALL return the worker ID and transcript path without waiting for the model to finish.

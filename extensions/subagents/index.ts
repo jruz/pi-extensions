@@ -73,6 +73,14 @@ const working = z.object({
   id,
   message: z.string(),
 });
+const statusWorker = z
+  .object({
+    details: replies,
+    summary: z.string(),
+  })
+  .readonly();
+const statusWorkers = z.array(statusWorker).readonly();
+const statusRoster = z.object({ workers: statusWorkers }).readonly();
 const expandHint: CardRow = { text: "… expand to view details", tone: "muted" };
 
 const workingCard = (
@@ -110,7 +118,7 @@ const result = (text: string, isError = false, details?: unknown) => ({
   isError,
 });
 
-const describe = (status: SubagentStatus): string => {
+const summarize = (status: SubagentStatus): string => {
   const name = `Subagent #${status.id}`;
   switch (status.state) {
     case "opening":
@@ -118,11 +126,52 @@ const describe = (status: SubagentStatus): string => {
     case "running":
       return `${name} is working.`;
     case "input":
-      return `${name} needs input: ${status.question}${status.replies.map((reply) => `\n${reply}`).join("")}`;
+      return `${name} needs input`;
     case "review":
-      return `${name} is ready for review. Review the workspace diff and transcript before accepting the work or sending feedback.${status.replies.map((reply) => `\n${reply}`).join("")}`;
+      return `${name} is ready for review.`;
     case "failed":
-      return `${name}'s turn failed: ${status.error}${status.replies.map((reply) => `\n${reply}`).join("")}`;
+      return `${name}'s turn failed: ${status.error}`;
+  }
+};
+
+const describe = (status: SubagentStatus): string => {
+  const summary = summarize(status);
+  switch (status.state) {
+    case "opening":
+    case "running":
+      return summary;
+    case "input":
+      return [`${summary}: ${status.question}`, ...status.replies].join("\n");
+    case "review":
+      return [
+        `${summary} Review the workspace diff and transcript before accepting the work or sending feedback.`,
+        ...status.replies,
+      ].join("\n");
+    case "failed":
+      return [summary, ...status.replies].join("\n");
+  }
+};
+
+const statusRows = (
+  { details, summary }: z.infer<typeof statusWorker>,
+  expanded: boolean,
+): readonly CardRow[] => {
+  const row = { text: summary };
+  if (expanded) return [row, ...details.map((text) => ({ text }))];
+  if (details.length === 0) return [row];
+  return [row, expandHint];
+};
+
+const statusDetails = (status: SubagentStatus): readonly string[] => {
+  switch (status.state) {
+    case "opening":
+    case "running":
+      return [];
+    case "input":
+      return [status.question, ...status.replies];
+    case "review":
+    case "failed":
+      return status.replies;
   }
 };
 
@@ -218,8 +267,12 @@ export const registerSubagents = (
           case "status": {
             const status = runtime.status();
             if (status.length === 0) return result("No subagents.");
+            const workers = status.map((worker) => ({
+              details: statusDetails(worker),
+              summary: summarize(worker),
+            }));
             const text = status.map(describe).join("\n");
-            return result(text);
+            return result(text, false, { workers });
           }
           case "close":
             if (!runtime.close(data.id))
@@ -271,9 +324,14 @@ export const registerSubagents = (
       result: (output, view, context) => {
         const card = workingCard(output.details, view.expanded);
         if (card !== undefined) return [card];
-        const rows = output.content.flatMap((part) =>
-          part.type === "text" ? [{ text: part.text }] : [],
-        );
+        const roster = statusRoster.safeParse(output.details);
+        const rows = roster.success
+          ? roster.data.workers.flatMap((worker) =>
+              statusRows(worker, view.expanded),
+            )
+          : output.content.flatMap((part) =>
+              part.type === "text" ? [{ text: part.text }] : [],
+            );
         return [
           {
             rows,
