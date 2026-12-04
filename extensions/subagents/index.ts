@@ -8,17 +8,28 @@ import {
   type CardState,
   type ToolCard,
 } from "../shared/tool-card.ts";
+import { subagentRoleSchema } from "./config.ts";
 import {
   createSubagentRuntime,
+  type RuntimeError,
   type SubagentRuntime,
   type SubagentStatus,
 } from "./runtime.ts";
-import { openWorker } from "./worker.ts";
+import {
+  openWorker,
+  type OpenError,
+  type OpenResult,
+  type Worker,
+} from "./worker.ts";
 
 const message = z.string().trim().min(1).max(16000);
 const id = z.number().int().positive();
 const request = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("spawn"), message }),
+  z.object({
+    action: z.literal("spawn"),
+    message,
+    role: subagentRoleSchema.optional(),
+  }),
   z.object({ action: z.literal("steer"), id, message }),
   z.object({ action: z.literal("status") }),
   z.object({ action: z.literal("close"), id }),
@@ -35,6 +46,13 @@ const workerId = Type.Integer({
   minimum: 1,
 });
 const toolId = Type.Optional(workerId);
+const workerRole = Type.Literal("worker");
+const reviewerRole = Type.Literal("reviewer");
+const roleParameter = Type.Union([workerRole, reviewerRole], {
+  description:
+    "Spawn role. Reviewer assignments need acceptance criteria and an inline diff or explicitly scoped saved diff path.",
+});
+const toolRole = Type.Optional(roleParameter);
 
 const conversation = z
   .object({ question: z.string(), reply: z.string() })
@@ -46,6 +64,7 @@ const sharedOutcome = {
   conversations: z.array(conversation).readonly(),
   id,
   replies,
+  role: subagentRoleSchema,
   transcript: z.string(),
 };
 const reviewState = z.literal("review");
@@ -72,6 +91,7 @@ const working = z.object({
   cardStatus: z.enum(["Started", "Steered", "Reply sent"]),
   id,
   message: z.string(),
+  role: subagentRoleSchema,
 });
 const statusWorker = z
   .object({
@@ -89,7 +109,7 @@ const workingCard = (
 ): ToolCard | undefined => {
   const parsed = working.safeParse(details);
   if (!parsed.success) return undefined;
-  const { assignment, cardStatus, id, message } = parsed.data;
+  const { assignment, cardStatus, id, message, role } = parsed.data;
   return {
     rows: expanded
       ? [
@@ -101,7 +121,7 @@ const workingCard = (
       : [expandHint],
     state: "running",
     status: cardStatus,
-    title: `Subagent #${id}`,
+    title: `Subagent #${id} (${role})`,
   };
 };
 
@@ -112,6 +132,29 @@ const errors = {
     "The agent is between streaming turns. Feedback was not queued. Check status before retrying.",
 };
 
+const startupError = (error: OpenError): string => {
+  switch (error.code) {
+    case "model-unavailable":
+      return `Subagent model unavailable: ${error.provider}/${error.model} (subagents.json)`;
+    case "config-read":
+    case "config-json":
+    case "config-invalid":
+    case "config-role-missing":
+      return `Could not load subagent configuration at ${error.path}: ${error.detail}`;
+  }
+};
+
+const runtimeError = (error: RuntimeError): string => {
+  switch (error.code) {
+    case "closed-during-start":
+    case "no-worker":
+    case "not-streaming":
+      return errors[error.code];
+    default:
+      return startupError(error);
+  }
+};
+
 const result = (text: string, isError = false, details?: unknown) => ({
   content: [{ text, type: "text" as const }],
   details,
@@ -119,7 +162,7 @@ const result = (text: string, isError = false, details?: unknown) => ({
 });
 
 const summarize = (status: SubagentStatus): string => {
-  const name = `Subagent #${status.id}`;
+  const name = `Subagent #${status.id} (${status.role})`;
   switch (status.state) {
     case "opening":
       return `Opening ${name}.`;
@@ -144,7 +187,9 @@ const describe = (status: SubagentStatus): string => {
       return [`${summary}: ${status.question}`, ...status.replies].join("\n");
     case "review":
       return [
-        `${summary} Review the workspace diff and transcript before accepting the work or sending feedback.`,
+        status.role === "worker"
+          ? `${summary} Review the workspace diff and transcript before accepting the work or sending feedback.`
+          : `${summary} Consider the findings before deciding on the work.`,
         ...status.replies,
       ].join("\n");
     case "failed":
@@ -177,7 +222,10 @@ const statusDetails = (status: SubagentStatus): readonly string[] => {
 
 export const registerSubagents = (
   pi: ExtensionAPI,
-  open: typeof openWorker,
+  open: (
+    cwd: string,
+    role: z.infer<typeof subagentRoleSchema>,
+  ) => Promise<OpenResult | Worker>,
 ) => {
   const notice = registerCardNotice(
     pi,
@@ -222,7 +270,7 @@ export const registerSubagents = (
           rows,
           state,
           status,
-          title: `Subagent #${data.id}`,
+          title: `Subagent #${data.id} (${data.role})`,
         },
       ];
     },
@@ -232,7 +280,10 @@ export const registerSubagents = (
   pi.on("session_start", (_event, { cwd, mode, ui }) => {
     if (mode === "tui") ui.setStatus(statusKey, "0");
     owner.runtime = createSubagentRuntime(
-      () => open(cwd),
+      async (role) => {
+        const opened = await open(cwd, role);
+        return "success" in opened ? opened : { data: opened, success: true };
+      },
       (report) => {
         const text = describe(report);
         notice(text, report);
@@ -251,7 +302,7 @@ export const registerSubagents = (
     pi,
     {
       description:
-        "Spawn independent subagents for scoped coding assignments in the shared workspace. Status lists subagents. Steer and close require the agent ID. Spawn returns before work finishes. Include allowed files, constraints, and acceptance checks. When a subagent settles, inspect its transcript and the workspace diff; settlement is not acceptance. Steer sends feedback to the same session or continues it after settlement. Close stops the subagent and leaves its saved transcript. Do not edit the same files concurrently.",
+        "Spawn independent subagents for scoped coding assignments in the shared workspace. Specify role worker or reviewer; reviewer is opt-in and its assignment must include acceptance criteria and either an inline diff or an explicitly scoped saved diff path. Status lists subagents. Steer and close require the agent ID. Spawn returns before work finishes. Include allowed files, constraints, and acceptance checks. When a subagent settles, inspect its transcript and the workspace diff; settlement is not acceptance. Steer sends feedback to the same session or continues it after settlement. Close stops the subagent and leaves its saved transcript. Do not edit the same files concurrently.",
       async execute(_id, params) {
         const input = request.safeParse(params);
         if (!input.success)
@@ -284,9 +335,15 @@ export const registerSubagents = (
           case "steer": {
             const reply =
               data.action === "spawn"
-                ? await runtime.start(data.message)
+                ? await runtime.start(
+                    data.message,
+                    data.role === "reviewer" ? "reviewer" : "worker",
+                  )
                 : await runtime.steer(data.id, data.message);
-            if (!reply.success) return result(errors[reply.error], true);
+            if (!reply.success) {
+              const error = runtimeError(reply.error);
+              return result(error, true);
+            }
             const text = describe(reply.data);
             const details =
               reply.data.state === "running"
@@ -316,6 +373,7 @@ export const registerSubagents = (
           ]),
           id: toolId,
           message: toolMessage,
+          role: toolRole,
         },
         { additionalProperties: false },
       ),

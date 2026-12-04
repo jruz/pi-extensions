@@ -10,7 +10,12 @@ import {
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import { lastTurnFailed } from "../shared/settled-turn.ts";
-import { readSubagentConfig, type SubagentConfig } from "./config.ts";
+import {
+  readSubagentConfig,
+  type ConfigError,
+  type SubagentConfig,
+  type SubagentRole,
+} from "./config.ts";
 
 export type Worker = Readonly<{
   transcript: string;
@@ -19,6 +24,13 @@ export type Worker = Readonly<{
   steer: (message: string) => Promise<void>;
   close: () => void;
 }>;
+
+export type OpenError =
+  | ConfigError
+  | Readonly<{ code: "model-unavailable"; provider: string; model: string }>;
+export type OpenResult =
+  | Readonly<{ success: true; data: Worker }>
+  | Readonly<{ success: false; error: OpenError }>;
 
 export type WorkerTurn = Readonly<{
   error?: string;
@@ -41,10 +53,21 @@ const createWorker = async (
   modelRuntime: ModelRuntime,
   model: Model<string>,
   thinkingLevel: SubagentConfig["thinkingLevel"],
+  role: SubagentRole,
 ): Promise<Worker> => {
   const resourceLoader = new DefaultResourceLoader({
     agentDir,
-    appendSystemPromptOverride: (base) => [...base, instructions],
+    appendSystemPromptOverride: (base) => [
+      ...base,
+      role === "worker"
+        ? instructions
+        : [
+            "You are a reviewer reporting to the parent agent.",
+            "Review the supplied diff against the supplied acceptance criteria. Do not edit or accept work.",
+            "Report no blocking findings, changes requested, or unable to verify. Support findings with file and line evidence.",
+            "If blocked on a decision, use request_input to ask the parent agent.",
+          ].join("\n"),
+    ],
     cwd,
     noExtensions: true,
   });
@@ -80,7 +103,10 @@ const createWorker = async (
     resourceLoader,
     sessionManager: manager,
     thinkingLevel,
-    tools: ["read", "bash", "edit", "write", "request_input"],
+    tools:
+      role === "reviewer"
+        ? ["read", "request_input"]
+        : ["read", "bash", "edit", "write", "request_input"],
   });
   return {
     close: () => {
@@ -133,19 +159,27 @@ const createWorker = async (
 
 export const openWorker = async (
   cwd: string,
+  role: SubagentRole,
   createRuntime: () => Promise<ModelRuntime> = () => ModelRuntime.create(),
-): Promise<Worker> => {
+): Promise<OpenResult> => {
   const agentDir = getAgentDir();
-  const {
-    model: modelId,
-    provider,
-    thinkingLevel,
-  } = await readSubagentConfig(agentDir);
+  const config = await readSubagentConfig(agentDir, role);
+  if (!config.success) return config;
+  const { model: modelId, provider, thinkingLevel } = config.data;
   const modelRuntime = await createRuntime();
   const model = modelRuntime.getModel(provider, modelId);
   if (model === undefined)
-    throw new Error(
-      `Subagent model unavailable: ${provider}/${modelId} (subagents.json)`,
-    );
-  return createWorker(cwd, agentDir, modelRuntime, model, thinkingLevel);
+    return {
+      error: { code: "model-unavailable", model: modelId, provider },
+      success: false,
+    };
+  const worker = await createWorker(
+    cwd,
+    agentDir,
+    modelRuntime,
+    model,
+    thinkingLevel,
+    role,
+  );
+  return { data: worker, success: true };
 };

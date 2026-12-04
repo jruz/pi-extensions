@@ -68,13 +68,18 @@ export default function subagentsFixture(pi: ExtensionAPI) {
     models: [{ id: "worker-probe", reasoning: true }],
     provider: "worker-probe",
   });
+  const reviewer = fauxProvider({
+    models: [{ id: "reviewer-probe", reasoning: true }],
+    provider: "reviewer-probe",
+  });
   const start = fauxToolCall("subagents", {
     action: "spawn",
     message: "Draft the work",
   });
   const other = fauxToolCall("subagents", {
     action: "spawn",
-    message: "Draft another task",
+    message: "Review diff: +change; acceptance criteria: correct change",
+    role: "reviewer",
   });
   const steer = fauxToolCall("subagents", {
     action: "steer",
@@ -104,12 +109,18 @@ export default function subagentsFixture(pi: ExtensionAPI) {
       await setTimeout(800);
       return fauxAssistantMessage([question]);
     },
-    async () => {
-      await setTimeout(2000);
-      return fauxAssistantMessage("Other draft");
-    },
     fauxAssistantMessage([scriptedOutput]),
     fauxAssistantMessage("Corrected draft"),
+  ]);
+  reviewer.setResponses([
+    async () => {
+      await setTimeout(2000);
+      const call = fauxToolCall("bash", {
+        command: "printf REVIEWER_BASH_RAN",
+      });
+      return fauxAssistantMessage(call);
+    },
+    fauxAssistantMessage("Other draft"),
   ]);
   pi.registerProvider(parent.provider);
   pi.on("session_start", async () => {
@@ -117,20 +128,28 @@ export default function subagentsFixture(pi: ExtensionAPI) {
     await mkdir(agentDir, { recursive: true });
     const path = join(agentDir, "subagents.json");
     const config = JSON.stringify({
-      model: "worker-probe",
-      provider: "worker-probe",
-      thinkingLevel: "low",
+      reviewer: {
+        model: "reviewer-probe",
+        provider: "reviewer-probe",
+        thinkingLevel: "high",
+      },
+      worker: {
+        model: "worker-probe",
+        provider: "worker-probe",
+        thinkingLevel: "low",
+      },
     });
     await writeFile(path, config);
   });
-  registerSubagents(pi, (cwd) =>
-    openWorker(cwd, async () => {
+  registerSubagents(pi, (cwd, role) =>
+    openWorker(cwd, role, async () => {
       const runtime = await ModelRuntime.create({
         credentials: new InMemoryCredentialStore(),
         modelsPath: null,
         refreshOnCreate: false,
       });
       runtime.registerNativeProvider(worker.provider);
+      runtime.registerNativeProvider(reviewer.provider);
       return runtime;
     }),
   );

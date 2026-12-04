@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createSubagentRuntime } from "./runtime.ts";
-import type { Worker, WorkerTurn } from "./worker.ts";
+import type { OpenResult, Worker, WorkerTurn } from "./worker.ts";
 
 const transcript = "/sessions/subagent.jsonl";
 
@@ -13,7 +13,9 @@ const setup = () => {
     steer: vi.fn<Worker["steer"]>().mockResolvedValue(undefined),
     transcript,
   };
-  const open = vi.fn<() => Promise<Worker>>().mockResolvedValue(worker);
+  const open = vi
+    .fn<() => Promise<OpenResult>>()
+    .mockResolvedValue({ data: worker, success: true });
   const notice = vi.fn<Parameters<typeof createSubagentRuntime>[1]>();
   return {
     notice,
@@ -30,10 +32,11 @@ it("starts asynchronously, steers the active session, and continues it after rev
     assignment: "Implement the test",
     conversations: [],
     id: 1,
+    role: "worker",
     state: "running",
     transcript,
   };
-  const started = await runtime.start("Implement the test");
+  const started = await runtime.start("Implement the test", "worker");
   expect(started).toEqual({
     action: "Started",
     data: running,
@@ -68,11 +71,42 @@ it("starts asynchronously, steers the active session, and continues it after rev
   expect(open).toHaveBeenCalledTimes(1);
 });
 
+it("preserves the explicit reviewer role across the session", async () => {
+  const { open, pending, runtime } = setup();
+  const started = await runtime.start(
+    "Diff and acceptance criteria",
+    "reviewer",
+  );
+  expect(open).toHaveBeenCalledWith("reviewer");
+  expect(started).toMatchObject({ data: { role: "reviewer" } });
+  pending.resolve({ replies: ["No blocking findings"] });
+  await expect
+    .poll(runtime.status)
+    .toMatchObject([{ role: "reviewer", state: "review" }]);
+  await runtime.steer(1, "Review again");
+  const status = runtime.status();
+  expect(status).toMatchObject([{ role: "reviewer" }]);
+});
+
+it("returns typed startup failures and removes the opening slot", async () => {
+  const failure = {
+    error: { code: "model-unavailable", model: "missing", provider: "test" },
+    success: false,
+  } as const;
+  const open = vi.fn<() => Promise<OpenResult>>().mockResolvedValue(failure);
+  const notice = vi.fn<Parameters<typeof createSubagentRuntime>[1]>();
+  const runtime = createSubagentRuntime(open, notice);
+  const result = await runtime.start("Review", "reviewer");
+  expect(result).toEqual(failure);
+  const status = runtime.status();
+  expect(status).toEqual([]);
+});
+
 it("classifies feedback by the runtime decision even if the worker settles while steering", async () => {
   const { pending, runtime, worker } = setup();
   const steering = Promise.withResolvers<undefined>();
   vi.mocked(worker.steer).mockReturnValue(steering.promise);
-  await runtime.start("Run the task");
+  await runtime.start("Run the task", "worker");
   const feedback = runtime.steer(1, "Apply feedback");
   pending.resolve({ replies: ["Finished"] });
   await expect.poll(runtime.status).toMatchObject([{ state: "review" }]);
@@ -86,7 +120,7 @@ it("records explicit input requests and resumes the same worker with the parent'
   vi.mocked(worker.prompt)
     .mockImplementationOnce(() => pending.promise)
     .mockResolvedValue({ replies: ["Corrected draft"] });
-  await runtime.start("Implement one feature");
+  await runtime.start("Implement one feature", "worker");
   pending.resolve({ question: "Which API should this use?", replies: [] });
   await expect
     .poll(runtime.status)
@@ -118,7 +152,7 @@ it("records explicit input requests and resumes the same worker with the parent'
 
 it("reports a failed turn and ignores completion after close", async () => {
   const failed = setup();
-  await failed.runtime.start("Run first task");
+  await failed.runtime.start("Run first task", "worker");
   failed.pending.reject(new Error("provider unavailable"));
   await expect
     .poll(failed.runtime.status)
@@ -126,7 +160,7 @@ it("reports a failed turn and ignores completion after close", async () => {
   expect(failed.notice).toHaveBeenCalledOnce();
 
   const closed = setup();
-  await closed.runtime.start("Run second task");
+  await closed.runtime.start("Run second task", "worker");
   closed.runtime.close(1);
   closed.pending.resolve({ replies: [] });
   await closed.pending.promise;
@@ -138,7 +172,7 @@ it("reports a failed turn and ignores completion after close", async () => {
 
 it("retains replies produced before a failed turn", async () => {
   const { notice, pending, runtime } = setup();
-  await runtime.start("Run the task");
+  await runtime.start("Run the task", "worker");
   pending.resolve({
     error: "provider unavailable",
     replies: ["Partial progress"],
@@ -156,14 +190,17 @@ it("retains replies produced before a failed turn", async () => {
 
 it("disposes a worker that finishes opening after shutdown", async () => {
   const { worker, notice } = setup();
-  const opening = Promise.withResolvers<Worker>();
+  const opening = Promise.withResolvers<OpenResult>();
   const runtime = createSubagentRuntime(() => opening.promise, notice);
-  const start = runtime.start("Implement a task");
+  const start = runtime.start("Implement a task", "worker");
   const status = runtime.status();
-  expect(status).toEqual([{ id: 1, state: "opening" }]);
+  expect(status).toEqual([{ id: 1, role: "worker", state: "opening" }]);
   runtime.closeAll();
-  opening.resolve(worker);
-  expect(await start).toEqual({ error: "closed-during-start", success: false });
+  opening.resolve({ data: worker, success: true });
+  expect(await start).toEqual({
+    error: { code: "closed-during-start" },
+    success: false,
+  });
   expect(worker.close).toHaveBeenCalledOnce();
   expect(worker.prompt).not.toHaveBeenCalled();
 });
@@ -172,13 +209,13 @@ it("targets workers independently and counts running turns", async () => {
   const first = setup();
   const second = setup();
   const open = vi
-    .fn<() => Promise<Worker>>()
-    .mockResolvedValueOnce(first.worker)
-    .mockResolvedValueOnce(second.worker);
+    .fn<() => Promise<OpenResult>>()
+    .mockResolvedValueOnce({ data: first.worker, success: true })
+    .mockResolvedValueOnce({ data: second.worker, success: true });
   const onActiveChange = vi.fn<(count: number) => void>();
   const runtime = createSubagentRuntime(open, first.notice, onActiveChange);
-  const one = runtime.start("First");
-  const two = runtime.start("Second");
+  const one = runtime.start("First", "worker");
+  const two = runtime.start("Second", "worker");
   await Promise.all([one, two]);
   expect(onActiveChange).toHaveBeenLastCalledWith(2);
 

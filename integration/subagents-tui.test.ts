@@ -43,7 +43,7 @@ it("renders subagent notices and keeps the transcript across correction and clos
         await submit("Delegate a task");
         await expect
           .poll(() => capture(false), { timeout: 6000 })
-          .toContain("Subagent #1 · Started");
+          .toContain("Subagent #1 (worker) · Started");
         const workingCard = await capture(false);
         expect(workingCard).toContain("… expand to view details");
         expect(workingCard).not.toContain("Draft the work");
@@ -52,7 +52,7 @@ it("renders subagent notices and keeps the transcript across correction and clos
         expect(workingCard).not.toContain("AGENT_SCRIPTED_TOOL_OUTPUT");
         await expect
           .poll(() => capture(false), { timeout: 6000 })
-          .toContain("Subagent #1 · Needs input");
+          .toContain("Subagent #1 (worker) · Needs input");
         const questionCard = await capture(false);
         expect(questionCard).not.toContain("Which API should this use?");
         expect(questionCard).toContain("… expand to view details");
@@ -79,17 +79,20 @@ it("renders subagent notices and keeps the transcript across correction and clos
           row.includes("Agents:"),
         );
         expect(settledAgents).toMatch(/Agents:\s*$/u);
-        const notices = pane.match(/Subagent #1 · Ready for review/gu);
+        const notices = pane.match(
+          /Subagent #1 \(worker\) · Ready for review/gu,
+        );
         expect(notices).toHaveLength(1);
-        expect(pane).toContain("Subagent #1 · Needs input");
+        expect(pane).toContain("Subagent #1 (worker) · Needs input");
         expect(pane).not.toContain("Which API should this use?");
         expect(pane).toMatch(
-          /Subagents · Done\n *\n +Subagent #1 is ready for review\.\n +… expand to view details/u,
+          /Subagents · Done\n *\n +Subagent #1 \(worker\) is ready for review\.\n +… expand to view details/u,
         );
-        expect(pane).toContain("Subagent #2 is ready for review.");
+        expect(pane).toContain("Subagent #2 (reviewer) is ready for review.");
+        expect(pane).toContain("Subagent #2 (reviewer) · Ready for review");
         expect(pane).not.toContain("Corrected draft");
         expect(pane).not.toContain("Other draft");
-        expect(pane).toContain("Subagent #1 · Reply sent");
+        expect(pane).toContain("Subagent #1 (worker) · Reply sent");
         expect(pane).not.toContain("Transcript:");
         expect(pane).not.toContain("AGENT_SCRIPTED_TOOL_OUTPUT");
         await key("C-o");
@@ -110,7 +113,7 @@ it("renders subagent notices and keeps the transcript across correction and clos
           "is ready for review. Review the workspace diff and transcript before accepting the work or sending feedback.\\nCorrected draft",
         );
         expect(parent).toContain(
-          '"text":"Subagent #1 is ready for review. Review the workspace diff and transcript before accepting the work or sending feedback.\\nCorrected draft',
+          '"text":"Subagent #1 (worker) is ready for review. Review the workspace diff and transcript before accepting the work or sending feedback.\\nCorrected draft',
         );
         expect(parent).toContain("needs input: Which API should this use?");
         const paths = parent.match(
@@ -133,6 +136,23 @@ it("renders subagent notices and keeps the transcript across correction and clos
         expect(transcript).toContain("Make the correction");
         expect(transcript).toContain("Corrected draft");
         expect(transcript).toContain("AGENT_SCRIPTED_TOOL_OUTPUT");
+        const transcriptPaths = [
+          ...parent.matchAll(
+            /Transcript: (\/[^\s"\\]+\/subagent-sessions\/[^\s"\\]+\.jsonl)/gu,
+          ),
+        ].map((match) => match[1]);
+        const reads = transcriptPaths.map(async (file) => {
+          if (file === undefined) throw new Error("Missing transcript path");
+          return readFile(file, "utf8");
+        });
+        const transcripts = await Promise.all(reads);
+        const reviewerTranscript = transcripts.find((text) =>
+          text.includes('"modelId":"reviewer-probe"'),
+        );
+        expect(reviewerTranscript).toBeDefined();
+        expect(reviewerTranscript).toContain('"thinkingLevel":"high"');
+        expect(reviewerTranscript).toMatch(/tool.*not found|unknown tool/iu);
+        expect(reviewerTranscript).not.toContain('"text":"REVIEWER_BASH_RAN"');
         expect(pane).not.toContain("request_input");
         expect(expanded).not.toContain("request_input");
       },
@@ -170,9 +190,9 @@ it("renders active feedback and failed replies without leaking the transcript", 
         await submit("Delegate failure case");
         await expect
           .poll(() => capture(false), { timeout: 6000 })
-          .toContain("Subagent #1 · Steered");
+          .toContain("Subagent #1 (worker) · Steered");
         const collapsed = await capture(false);
-        expect(collapsed).toContain("Subagent #1 · Started");
+        expect(collapsed).toContain("Subagent #1 (worker) · Started");
         expect(collapsed).not.toContain("Long assignment for failed worker");
         expect(collapsed).not.toContain("Long active feedback");
         expect(collapsed).not.toContain("failure.jsonl");
@@ -188,7 +208,7 @@ it("renders active feedback and failed replies without leaking the transcript", 
         await key("C-o");
         await expect
           .poll(() => capture(false), { timeout: 6000 })
-          .toContain("Subagent #1 · Failed");
+          .toContain("Subagent #1 (worker) · Failed");
         const failed = await capture(false);
         expect(failed).toContain("Provider failed");
         expect(failed).toContain("… expand to view details");

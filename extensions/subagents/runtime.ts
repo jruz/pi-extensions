@@ -1,9 +1,10 @@
-import type { Worker } from "./worker.ts";
+import type { OpenError, OpenResult, Worker } from "./worker.ts";
+import type { SubagentRole } from "./config.ts";
 
 export type WorkerId = number;
 
 type Conversation = Readonly<{ question: string; reply: string }>;
-type Settled = Readonly<{ replies: readonly string[] }>;
+type Settled = Readonly<{ replies: readonly string[]; role: SubagentRole }>;
 type Outcome = Settled &
   (
     | Readonly<{
@@ -36,9 +37,10 @@ type Running = Readonly<{
   conversations: readonly Conversation[];
   id: WorkerId;
   state: "running";
+  role: SubagentRole;
   transcript: string;
 }>;
-type Opening = Readonly<{ id: WorkerId; state: "opening" }>;
+type Opening = Readonly<{ id: WorkerId; role: SubagentRole; state: "opening" }>;
 export type SubagentStatus = Opening | Running | Outcome;
 
 type Slot =
@@ -49,6 +51,10 @@ type Slot =
       worker: Worker;
     }>;
 
+export type RuntimeError =
+  | Readonly<{ code: "closed-during-start" | "no-worker" | "not-streaming" }>
+  | OpenError;
+
 type Reply =
   | Readonly<{
       action: "Started" | "Steered" | "Reply sent";
@@ -56,12 +62,12 @@ type Reply =
       success: true;
     }>
   | Readonly<{
-      error: "closed-during-start" | "no-worker" | "not-streaming";
+      error: RuntimeError;
       success: false;
     }>;
 
 export const createSubagentRuntime = (
-  open: () => Promise<Worker>,
+  open: (role: SubagentRole) => Promise<OpenResult>,
   notify: (outcome: Outcome) => void,
   onActiveChange?: (count: number) => void,
 ) => {
@@ -89,10 +95,13 @@ export const createSubagentRuntime = (
       (previous?.state === "active" ? previous.status.conversations : []);
     const assignment =
       previous?.state === "active" ? previous.status.assignment : message;
+    if (previous === undefined) throw new Error("Subagent slot missing");
+    const role = previous.status.role;
     const running: Running = {
       assignment,
       conversations,
       id,
+      role,
       state: "running",
       transcript: worker.transcript,
     };
@@ -116,6 +125,7 @@ export const createSubagentRuntime = (
               error,
               id,
               replies,
+              role,
               state: "failed",
               transcript: worker.transcript,
             });
@@ -128,6 +138,7 @@ export const createSubagentRuntime = (
                   conversations,
                   id,
                   replies,
+                  role,
                   state: "review",
                   transcript: worker.transcript,
                 }
@@ -137,6 +148,7 @@ export const createSubagentRuntime = (
                   id,
                   question,
                   replies,
+                  role,
                   state: "input",
                   transcript: worker.transcript,
                 },
@@ -149,6 +161,7 @@ export const createSubagentRuntime = (
             error: String(error),
             id,
             replies: [],
+            role,
             state: "failed",
             transcript: worker.transcript,
           });
@@ -176,29 +189,34 @@ export const createSubagentRuntime = (
         close(id);
       });
     },
-    start: async (assignment: string): Promise<Reply> => {
+    start: async (assignment: string, role: SubagentRole): Promise<Reply> => {
       const id = ++sequence.id;
       const opening: Slot = {
         state: "opening",
-        status: { id, state: "opening" },
+        status: { id, role, state: "opening" },
       };
       slots.set(id, opening);
-      const worker = await open().catch((error: unknown) => {
+      const opened = await open(role).catch((error: unknown) => {
         slots.delete(id);
         throw error;
       });
-      if (!slots.has(id)) {
-        worker.close();
-        return { error: "closed-during-start", success: false };
+      if (!opened.success) {
+        slots.delete(id);
+        return opened;
       }
-      return run(id, worker, assignment, "Started");
+      if (!slots.has(id)) {
+        opened.data.close();
+        return { error: { code: "closed-during-start" }, success: false };
+      }
+      return run(id, opened.data, assignment, "Started");
     },
     status,
     steer: async (id: WorkerId, feedback: string): Promise<Reply> => {
       const slot = slots.get(id);
-      if (slot === undefined) return { error: "no-worker", success: false };
+      if (slot === undefined)
+        return { error: { code: "no-worker" }, success: false };
       if (slot.state === "opening")
-        return { error: "not-streaming", success: false };
+        return { error: { code: "not-streaming" }, success: false };
       if (slot.status.state === "input") {
         const conversations = [
           ...slot.status.conversations,
@@ -209,7 +227,7 @@ export const createSubagentRuntime = (
       if (slot.status.state !== "running")
         return run(id, slot.worker, feedback, "Reply sent");
       if (!slot.worker.isStreaming())
-        return { error: "not-streaming", success: false };
+        return { error: { code: "not-streaming" }, success: false };
       await slot.worker.steer(feedback);
       return { action: "Steered", data: slot.status, success: true };
     },

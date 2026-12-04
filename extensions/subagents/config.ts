@@ -2,6 +2,9 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 
+export const subagentRoleSchema = z.enum(["worker", "reviewer"]);
+export type SubagentRole = z.infer<typeof subagentRoleSchema>;
+
 const configSchema = z
   .strictObject({
     model: z.string().trim().min(1),
@@ -18,21 +21,112 @@ const configSchema = z
   })
   .readonly();
 
+const rolesSchema = z
+  .strictObject({
+    reviewer: z.unknown().optional(),
+    worker: z.unknown().optional(),
+  })
+  .readonly();
+
 export type SubagentConfig = z.infer<typeof configSchema>;
+export type ConfigError = Readonly<{
+  code:
+    | "config-read"
+    | "config-json"
+    | "config-invalid"
+    | "config-role-missing";
+  path: string;
+  detail: string;
+}>;
+export type ConfigResult =
+  | Readonly<{ success: true; data: SubagentConfig }>
+  | Readonly<{ success: false; error: ConfigError }>;
+
+const configKeySchema = z.string();
+const configValueSchema = z.unknown();
+const configObjectSchema = z.record(configKeySchema, configValueSchema);
+
+const parseJson = (
+  text: string,
+  path: string,
+):
+  | Readonly<{ success: true; data: unknown }>
+  | Readonly<{ success: false; error: ConfigError }> => {
+  try {
+    const data: unknown = JSON.parse(text);
+    return { data, success: true };
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return {
+      error: { code: "config-json", detail: "Invalid JSON", path },
+      success: false,
+    };
+  }
+};
 
 export const readSubagentConfig = async (
   agentDir: string,
-): Promise<SubagentConfig> => {
+  role: SubagentRole,
+): Promise<ConfigResult> => {
   const path = join(agentDir, "subagents.json");
-  try {
-    const text = await readFile(path, "utf8");
-    const value: unknown = JSON.parse(text);
-    return configSchema.parse(value);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new Error(
-      `Could not load subagent configuration at ${path}: ${detail}`,
-      { cause: error },
-    );
+  const text = await readFile(path, "utf8").catch((error: unknown) => error);
+  if (typeof text !== "string") {
+    return {
+      error: { code: "config-read", detail: String(text), path },
+      success: false,
+    };
   }
+  const parsed = parseJson(text, path);
+  if (!parsed.success) return parsed;
+  const { data: value } = parsed;
+  const object = configObjectSchema.safeParse(value);
+  const nested =
+    object.success &&
+    (Object.hasOwn(object.data, "worker") ||
+      Object.hasOwn(object.data, "reviewer"));
+  if (nested) {
+    const roles = rolesSchema.safeParse(value);
+    if (!roles.success)
+      return {
+        error: { code: "config-invalid", detail: roles.error.message, path },
+        success: false,
+      };
+    const selected = roles.data[role];
+    if (selected === undefined)
+      return {
+        error: {
+          code: "config-role-missing",
+          detail: `${role} configuration missing`,
+          path,
+        },
+        success: false,
+      };
+    const config = configSchema.safeParse(selected);
+    if (!config.success)
+      return {
+        error: {
+          code: "config-invalid",
+          detail: `${role}: ${config.error.message}`,
+          path,
+        },
+        success: false,
+      };
+    return { data: config.data, success: true };
+  }
+  const config = configSchema.safeParse(value);
+  if (!config.success)
+    return {
+      error: { code: "config-invalid", detail: config.error.message, path },
+      success: false,
+    };
+  if (role === "reviewer")
+    return {
+      error: {
+        code: "config-role-missing",
+        detail: "reviewer configuration missing",
+        path,
+      },
+      success: false,
+    };
+  return { data: config.data, success: true };
 };

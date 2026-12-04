@@ -66,17 +66,66 @@ THE delegation tool SHALL report turn settlement as ready for review, not as tas
 
 WHEN the parent agent closes the worker or the parent session shuts down, THE delegation tool SHALL dispose of the worker without deleting saved messages.
 
+## Roles
+
+THE delegation tool SHALL support worker and reviewer roles.
+
+WHEN the parent spawns a reviewer, THE assignment SHALL include acceptance criteria.
+
+WHEN the parent spawns a reviewer, THE assignment SHALL include an inline diff or an explicitly scoped saved diff path.
+
+THE reviewer SHALL have only read and request_input tools.
+
+THE reviewer SHALL NOT load extensions.
+
+THE reviewer SHALL report no blocking findings, changes requested, or unable to verify.
+
+THE reviewer SHALL support findings with file and line evidence.
+
+THE reviewer SHALL NOT accept work on the parent agent's behalf.
+
+THE reviewer SHALL start only when explicitly requested.
+
+THE subagent cards SHALL identify the role.
+
+THE subagent roster SHALL identify the role.
+
 ## Configuration
 
 THE `subagents` tool SHALL expose `spawn`, `status`, `steer`, and `close`.
 
-WHEN a subagent is spawned, THE tool SHALL use the provider, model, and thinking level in `subagents.json` in Pi’s agent directory.
+WHEN a subagent is spawned, THE tool SHALL use its role's provider, model, and thinking level in `subagents.json` in Pi’s agent directory.
+
+THE configuration SHALL support independent nested worker and reviewer settings without inheritance.
+
+WHEN a role is spawned, THE tool SHALL validate that role's settings independently of the other role's settings.
+
+```json
+{
+  "worker": {
+    "provider": "provider-a",
+    "model": "model-a",
+    "thinkingLevel": "low"
+  },
+  "reviewer": {
+    "provider": "provider-b",
+    "model": "model-b",
+    "thinkingLevel": "high"
+  }
+}
+```
+
+THE existing flat configuration SHALL remain valid for workers only.
+
+WHEN a legacy spawn omits the role, THE tool SHALL start a worker.
 
 IF the configuration is missing, invalid, or names an unavailable model, THEN THE tool SHALL report the error without starting a subagent.
 
 ## Domain model
 
-The worker ID identifies the session within the parent session. The parent agent owns the worker and writes its assignment. A plan phase can provide scope and acceptance criteria.
+The subagent ID identifies the session within the parent session. The parent agent owns the session and writes its assignment. Each session has a worker or reviewer role that stays unchanged across turns.
+
+A plan phase can provide scope and acceptance criteria.
 
 The worker moves from absent to opening to running. A turn settles as ready for review, needs input, or failed.
 
