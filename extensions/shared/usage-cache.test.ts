@@ -1,5 +1,6 @@
 import {
   mkdir,
+  readFile,
   readdir,
   rm,
   stat,
@@ -22,6 +23,7 @@ import {
   rateLimitFailure,
   readUsage,
   usageCachePaths,
+  type UsageFetchFailure,
   type UsageFetchResult,
   type UsageSource,
 } from "./usage-cache.ts";
@@ -56,7 +58,7 @@ const TTL_MS = 30_000;
 const START = Date.UTC(2026, 0, 5, 12, 0);
 const schema = z.object({ count: z.number() }).readonly();
 const fixtureIdentity = ["fixture", "https://usage.test", "account-1"];
-const { lock: lockPath } = usageCachePaths(fixtureIdentity);
+const { cache: cachePath, lock: lockPath } = usageCachePaths(fixtureIdentity);
 const cacheDirectory = join(lockPath, "..");
 
 const success = (count: number): UsageFetchResult<Usage> => ({
@@ -69,15 +71,11 @@ const rateLimited = (retryAt: number): UsageFetchResult<Usage> => ({
   success: false,
 });
 
-const read = (identity: readonly string[], fetch: Fetch) => {
-  const controller = new AbortController();
-  return readUsage({
-    schema,
-    signal: controller.signal,
-    source: { fetch, identity },
-    ttlMs: TTL_MS,
-  });
-};
+const read = (
+  identity: readonly string[],
+  fetch: Fetch,
+  signal = new AbortController().signal,
+) => readUsage({ schema, signal, source: { fetch, identity }, ttlMs: TTL_MS });
 
 const fetchCounting = (): ReturnType<typeof vi.fn<Fetch>> => {
   let calls = 0;
@@ -204,6 +202,19 @@ describe("shared usage cache", () => {
       refreshAt: retryAt,
       value: { count: 1 },
     });
+    const legacySchema = z
+      .object({
+        retryAt: z.number(),
+        snapshot: z.object({ fetchedAt: z.number(), value: schema }).readonly(),
+      })
+      .readonly();
+    const content = await readFile(cachePath, "utf8");
+    const body = new Response(content);
+    const stored: unknown = await body.json();
+    const legacy = legacySchema.parse(stored);
+    expect(legacy.retryAt).toBe(retryAt);
+    const legacyContent = JSON.stringify(legacy);
+    await writeFile(cachePath, legacyContent);
     vi.setSystemTime(retryAt - 1);
     const waiting = await read(fixtureIdentity, fetch);
     expect(waiting).toEqual(backoff);
@@ -214,6 +225,73 @@ describe("shared usage cache", () => {
       rateLimited: false,
       refreshAt: retryAt + TTL_MS,
       value: { count: 2 },
+    });
+  });
+
+  it("rejects an already-aborted reader without starting a fetch", async () => {
+    const reason = new Error("test: subscriber left");
+    const signal = AbortSignal.abort(reason);
+    const fetch = fetchCounting();
+    const aborted = read(fixtureIdentity, fetch, signal);
+    await expect(aborted).rejects.toBe(reason);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("lets an aborted holder finish a 429 and shares it with the waiter", async () => {
+    const initial = fetchCounting();
+    await read(fixtureIdentity, initial);
+    vi.setSystemTime(START + TTL_MS);
+    const started = Promise.withResolvers<AbortSignal>();
+    const pending = Promise.withResolvers<UsageFetchResult<Usage>>();
+    const fetch = vi.fn<Fetch>((signal) => {
+      started.resolve(signal);
+      return pending.promise;
+    });
+    const subscriber = new AbortController();
+    const onFailure = vi.fn<(failure: UsageFetchFailure) => void>();
+    const holder = readUsage({
+      onFailure,
+      schema,
+      signal: subscriber.signal,
+      source: { fetch, identity: fixtureIdentity },
+      ttlMs: TTL_MS,
+    });
+    const reason = new Error("test: subscriber left");
+    const outcome = holder.catch((error: unknown) => error);
+    const outbound = await started.promise;
+    subscriber.abort(reason);
+    expect(outbound.aborted).toBe(false);
+
+    const markers = await readdir(lockPath);
+    const expired = new Date(Date.now() - 60_000);
+    const aged = markers.map((marker) => {
+      const path = join(lockPath, marker);
+      return utimes(path, expired, expired);
+    });
+    await Promise.all(aged);
+    const waiter = fetchCounting();
+    const waiting = await read(fixtureIdentity, waiter);
+    expect(waiting).toEqual({
+      rateLimited: false,
+      refreshAt: Date.now() + 1000,
+      value: undefined,
+    });
+    const retryAt = Date.now() + 120_000;
+    const limited = rateLimited(retryAt);
+    pending.resolve(limited);
+    const cancelled = await outcome;
+    expect(cancelled).toBe(reason);
+    vi.setSystemTime(waiting.refreshAt);
+    const settled = await read(fixtureIdentity, waiter);
+    expect(settled).toEqual({
+      rateLimited: true,
+      refreshAt: retryAt,
+      value: { count: 1 },
+    });
+    expect(waiter).not.toHaveBeenCalled();
+    expect(onFailure).toHaveBeenCalledExactlyOnceWith({
+      code: "rate-limited",
+      retryAt,
     });
   });
 
@@ -234,7 +312,7 @@ describe("shared usage cache", () => {
 });
 
 describe("usage cache lock", () => {
-  it("waits for a live lock held by another process", async () => {
+  it("waits for a recent legacy lock", async () => {
     await createLock(0);
     const fetch = fetchCounting();
     const waiting = await read(fixtureIdentity, fetch);
@@ -272,6 +350,20 @@ describe("usage cache lock", () => {
       expect(fetch).not.toHaveBeenCalled();
     },
   );
+
+  it("recovers a PID lock immediately when its owner is gone", async () => {
+    await createLock(0, "pid-12345-fixture");
+    const gone = Object.assign(new Error("test: process exited"), {
+      code: "ESRCH",
+    });
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => {
+      throw gone;
+    });
+    const fetch = fetchCounting();
+    const result = await read(fixtureIdentity, fetch);
+    expect(result.value).toEqual({ count: 1 });
+    expect(kill).toHaveBeenCalledExactlyOnceWith(12345, 0);
+  });
 
   it("takes an expired lock without leaving a stale directory", async () => {
     await createLock(60_000);
@@ -336,6 +428,29 @@ describe("rate-limit responses", () => {
     expect(fromDate).toEqual({
       code: "rate-limited",
       retryAt: START + 300_000,
+    });
+  });
+
+  it.each(["Mon Jan  5 12:05:00 2026", "Monday, 05-Jan-26 12:05:00 GMT"])(
+    "reads obsolete HTTP dates in UTC: %s",
+    (header) => {
+      const response = tooManyRequests(header);
+      const failure = rateLimitFailure(response);
+      expect(failure).toEqual({
+        code: "rate-limited",
+        retryAt: START + 300_000,
+      });
+    },
+  );
+
+  it("interprets RFC850 short years relative to the current date", () => {
+    const now = Date.UTC(2059, 0, 5, 12, 0);
+    vi.setSystemTime(now);
+    const response = tooManyRequests("Monday, 05-Jan-60 12:05:00 GMT");
+    const failure = rateLimitFailure(response);
+    expect(failure).toEqual({
+      code: "rate-limited",
+      retryAt: Date.UTC(2060, 0, 5, 12, 5),
     });
   });
 

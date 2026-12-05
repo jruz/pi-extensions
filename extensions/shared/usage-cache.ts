@@ -18,10 +18,11 @@ import { z } from "zod";
 const LOCK_TTL_MS = 30 * 1000;
 const LOCK_RETRY_MS = 1000;
 
-export type UsageFetchFailure = Readonly<{
-  code: "rate-limited";
-  retryAt: number;
-}>;
+export type UsageFetchFailure =
+  | Readonly<{ code: "rate-limited"; retryAt: number }>
+  | Readonly<{ code: "unauthorized" }>
+  | Readonly<{ code: "http"; status: number }>
+  | Readonly<{ code: "transport" | "timeout" | "invalid-response" }>;
 
 export type UsageFetchResult<T> =
   | Readonly<{ success: true; data: T }>
@@ -36,6 +37,7 @@ export type CachedUsage<T> = Readonly<{
   rateLimited: boolean;
   refreshAt: number;
   value: T | undefined;
+  error?: "unauthorized" | "backoff";
 }>;
 
 type UsageCacheOptions<T> = Readonly<{
@@ -43,12 +45,27 @@ type UsageCacheOptions<T> = Readonly<{
   signal: AbortSignal;
   source: UsageSource<T>;
   ttlMs: number;
+  onFailure?: (failure: UsageFetchFailure) => void;
 }>;
 
 type Snapshot<T> = Readonly<{ fetchedAt: number; value: T }>;
 
+const decisionSchema = z.discriminatedUnion("code", [
+  z.object({ code: z.literal("unauthorized") }).readonly(),
+  z.object({ code: z.literal("rate-limited"), retryAt: z.number() }).readonly(),
+  z
+    .object({
+      code: z.literal("backoff"),
+      failures: z.int().positive(),
+      retryAt: z.number(),
+    })
+    .readonly(),
+]);
+
+type FailureDecision = z.infer<typeof decisionSchema>;
+
 type Entry<T> = Readonly<{
-  retryAt: number | undefined;
+  decision: FailureDecision | undefined;
   snapshot: Snapshot<T> | undefined;
 }>;
 
@@ -58,6 +75,7 @@ type EntryRead<T> =
 
 const storedEntrySchema = z
   .object({
+    decision: decisionSchema.optional(),
     retryAt: z.number().optional(),
     snapshot: z
       .object({ fetchedAt: z.number(), value: z.unknown() })
@@ -79,13 +97,32 @@ export const usageCachePaths = (
   return { cache, lock: `${cache}.lock` };
 };
 
+const parseHttpDate = (header: string): number | undefined => {
+  const date = Date.parse(header);
+  return Number.isNaN(date) ? undefined : date;
+};
+
 const parseRetryAfter = (header: string, now: number): number | undefined => {
   if (/^\d+$/u.test(header)) {
     const retryAt = now + Number(header) * 1000;
     return retryAt <= 8.64e15 ? retryAt : undefined;
   }
-  const date = Date.parse(header);
-  return Number.isNaN(date) ? undefined : date;
+  const asctime =
+    /^[A-Z][a-z]{2} [A-Z][a-z]{2} [ \d]\d \d{2}:\d{2}:\d{2} \d{4}$/u;
+  if (asctime.test(header)) return parseHttpDate(`${header} GMT`);
+  if (!header.endsWith(" GMT")) return undefined;
+  const rfc850 = /-([0-9]{2})(?= \d{2}:\d{2}:\d{2} GMT$)/u;
+  const shortYear = rfc850.exec(header)?.[1];
+  if (shortYear === undefined) return parseHttpDate(header);
+  const future = new Date(now);
+  const futureYear = future.getUTCFullYear() + 50;
+  const cutoff = future.setUTCFullYear(futureYear);
+  const year = Math.floor(futureYear / 100) * 100 + Number(shortYear);
+  const expanded = header.replace(rfc850, `-${year}`);
+  const date = parseHttpDate(expanded);
+  if (date === undefined || date <= cutoff) return date;
+  const previousCentury = header.replace(rfc850, `-${year - 100}`);
+  return parseHttpDate(previousCentury);
 };
 
 export const rateLimitFailure = (
@@ -97,7 +134,8 @@ export const rateLimitFailure = (
   const trimmed = header.trim();
   const now = Date.now();
   const retryAt = parseRetryAfter(trimmed, now);
-  return retryAt === undefined ? undefined : { code: "rate-limited", retryAt };
+  if (retryAt === undefined || retryAt <= now) return undefined;
+  return { code: "rate-limited", retryAt };
 };
 
 const parseEntry = <T>(data: unknown, schema: z.ZodType<T>): Entry<T> => {
@@ -109,7 +147,11 @@ const parseEntry = <T>(data: unknown, schema: z.ZodType<T>): Entry<T> => {
           fetchedAt: stored.snapshot.fetchedAt,
           value: schema.parse(stored.snapshot.value),
         };
-  return { retryAt: stored.retryAt, snapshot };
+  const legacyDecision =
+    stored.retryAt === undefined
+      ? undefined
+      : { code: "rate-limited" as const, retryAt: stored.retryAt };
+  return { decision: stored.decision ?? legacyDecision, snapshot };
 };
 
 const readEntry = async <T>(
@@ -132,7 +174,11 @@ const readEntry = async <T>(
 
 const writeEntry = async <T>(path: string, entry: Entry<T>): Promise<void> => {
   const temporaryPath = `${path}.${process.pid}.tmp`;
-  const content = JSON.stringify(entry);
+  const retryAt =
+    entry.decision?.code === "rate-limited"
+      ? entry.decision.retryAt
+      : undefined;
+  const content = JSON.stringify({ ...entry, retryAt });
   await writeFile(temporaryPath, content, "utf8");
   await rename(temporaryPath, path);
 };
@@ -173,6 +219,30 @@ const installLock = async (pending: string, path: string): Promise<boolean> => {
   }
 };
 
+const lockPidSchema = z.coerce.number().int().positive().max(2_147_483_647);
+
+const isProcessAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if (isErrorCode(error, "ESRCH")) return false;
+    if (isErrorCode(error, "EPERM")) return true;
+    throw error;
+  }
+};
+
+const isReclaimable = async (
+  path: string,
+  marker: string,
+): Promise<boolean> => {
+  const pid = lockPidSchema.safeParse(/^pid-(\d+)-/u.exec(marker)?.[1]);
+  if (pid.success) return !isProcessAlive(pid.data);
+  const owned = resolve(path, marker);
+  const stats = await readLockStats(owned);
+  return stats === undefined || Date.now() - stats.mtimeMs > LOCK_TTL_MS;
+};
+
 const clearExpiredLock = async (path: string): Promise<boolean> => {
   const markers = await readdir(path).catch((error: unknown) => {
     if (isErrorCode(error, "ENOENT")) return [];
@@ -180,16 +250,13 @@ const clearExpiredLock = async (path: string): Promise<boolean> => {
   });
   const marker = markers[0];
   if (marker === undefined) return true;
-  const owned = resolve(path, marker);
-  const stats = await readLockStats(owned);
-  if (stats === undefined) return true;
-  if (Date.now() - stats.mtimeMs <= LOCK_TTL_MS) return false;
+  if (!(await isReclaimable(path, marker))) return false;
   await releaseLock(path, marker);
   return true;
 };
 
 const acquireLock = async (path: string): Promise<string | undefined> => {
-  const marker = randomUUID();
+  const marker = `pid-${process.pid}-${randomUUID()}`;
   const pending = `${path}.${marker}.pending`;
   await mkdir(pending, { recursive: true });
   try {
@@ -212,31 +279,70 @@ const settledUsage = <T>(
 ): CachedUsage<T> | undefined => {
   const now = Date.now();
   const value = entry?.snapshot?.value;
-  if (entry?.retryAt !== undefined && entry.retryAt > now)
-    return { rateLimited: true, refreshAt: entry.retryAt, value };
+  const decision = entry?.decision;
+  if (decision?.code === "unauthorized")
+    return {
+      error: "unauthorized",
+      rateLimited: false,
+      refreshAt: Infinity,
+      value: undefined,
+    };
+  if (decision !== undefined) {
+    if (decision.retryAt <= now) return undefined;
+    if (decision.code === "rate-limited")
+      return { rateLimited: true, refreshAt: decision.retryAt, value };
+    return {
+      error: "backoff",
+      rateLimited: false,
+      refreshAt: decision.retryAt,
+      value: undefined,
+    };
+  }
   const fetchedAt = entry?.snapshot?.fetchedAt;
   if (fetchedAt !== undefined && now - fetchedAt < ttlMs)
     return { rateLimited: false, refreshAt: fetchedAt + ttlMs, value };
   return undefined;
 };
 
+const failureDecision = (
+  failure: UsageFetchFailure,
+  previous: FailureDecision | undefined,
+): FailureDecision => {
+  if (failure.code === "unauthorized" || failure.code === "rate-limited")
+    return failure;
+  const failures =
+    previous?.code === "backoff" ? Math.min(5, previous.failures + 1) : 1;
+  const delay = Math.min(
+    300_000,
+    30_000 * 2 ** (failures - 1) * (1 + Math.random() / 10),
+  );
+  return { code: "backoff", failures, retryAt: Date.now() + delay };
+};
+
 const fetchIntoCache = async <T>(
   path: string,
   previous: Entry<T> | undefined,
-  { signal, source, ttlMs }: UsageCacheOptions<T>,
+  { onFailure, signal, source, ttlMs }: UsageCacheOptions<T>,
 ): Promise<CachedUsage<T>> => {
   signal.throwIfAborted();
-  const result = await source.fetch(signal);
-  signal.throwIfAborted();
+  const request = new AbortController();
+  const result = await source.fetch(request.signal);
   if (!result.success) {
-    const { retryAt } = result.error;
-    await writeEntry(path, { retryAt, snapshot: previous?.snapshot });
-    const value = previous?.snapshot?.value;
-    return { rateLimited: true, refreshAt: retryAt, value };
+    const decision = failureDecision(result.error, previous?.decision);
+    const entry = { decision, snapshot: previous?.snapshot };
+    const usage = settledUsage(entry, ttlMs);
+    await writeEntry(path, entry);
+    onFailure?.(result.error);
+    if (usage !== undefined) return usage;
+    return {
+      rateLimited: true,
+      refreshAt: Date.now(),
+      value: entry.snapshot?.value,
+    };
   }
   const fetchedAt = Date.now();
   const snapshot = { fetchedAt, value: result.data };
-  await writeEntry(path, { retryAt: undefined, snapshot });
+  await writeEntry(path, { decision: undefined, snapshot });
   return {
     rateLimited: false,
     refreshAt: fetchedAt + ttlMs,
@@ -244,32 +350,56 @@ const fetchIntoCache = async <T>(
   };
 };
 
+const readLockedUsage = async <T>(
+  path: string,
+  options: UsageCacheOptions<T>,
+): Promise<CachedUsage<T>> => {
+  const { schema, signal, ttlMs } = options;
+  signal.throwIfAborted();
+  const latest = await readEntry(path, schema);
+  signal.throwIfAborted();
+  if (!latest.success) {
+    await rm(path, { force: true });
+    throw latest.error;
+  }
+  const settled = settledUsage(latest.data, ttlMs);
+  if (settled !== undefined) return settled;
+  return fetchIntoCache(path, latest.data, options);
+};
+
+const readWithLock = async <T>(
+  paths: ReturnType<typeof usageCachePaths>,
+  marker: string,
+  options: UsageCacheOptions<T>,
+): Promise<CachedUsage<T>> => {
+  try {
+    return await readLockedUsage(paths.cache, options);
+  } finally {
+    await releaseLock(paths.lock, marker);
+  }
+};
+
 export const readUsage = async <T>(
   options: UsageCacheOptions<T>,
 ): Promise<CachedUsage<T>> => {
-  const { schema, source, ttlMs } = options;
+  const { schema, signal, source, ttlMs } = options;
+  signal.throwIfAborted();
   const paths = usageCachePaths(source.identity);
   const initial = await readEntry(paths.cache, schema);
+  signal.throwIfAborted();
   const cached = initial.success ? initial.data : undefined;
   const settled = settledUsage(cached, ttlMs);
   if (settled !== undefined) return settled;
   const marker = await acquireLock(paths.lock);
-  if (marker === undefined)
+  if (marker === undefined) {
+    signal.throwIfAborted();
     return {
       rateLimited: false,
       refreshAt: Date.now() + LOCK_RETRY_MS,
-      value: cached?.snapshot?.value,
+      value: undefined,
     };
-  try {
-    const latest = await readEntry(paths.cache, schema);
-    if (!latest.success) {
-      await rm(paths.cache, { force: true });
-      throw latest.error;
-    }
-    const settledLatest = settledUsage(latest.data, ttlMs);
-    if (settledLatest !== undefined) return settledLatest;
-    return await fetchIntoCache(paths.cache, latest.data, options);
-  } finally {
-    await releaseLock(paths.lock, marker);
   }
+  const usage = await readWithLock(paths, marker, options);
+  signal.throwIfAborted();
+  return usage;
 };

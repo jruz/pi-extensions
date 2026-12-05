@@ -1,10 +1,11 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { z } from "zod";
 import {
-  rateLimitFailure,
   type UsageFetchResult,
   type UsageSource,
 } from "../shared/usage-cache.ts";
+import { requestUsage } from "../shared/usage-service-request.ts";
+import { resolveUsageOAuth, usageAuthHeaders } from "../status-line/auth.ts";
 
 export const CLAUDE_PROVIDER = "anthropic";
 const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
@@ -43,44 +44,43 @@ const unavailableLimits = (): UsageFetchResult<ClaudeLimits> => ({
   success: true,
 });
 
-const fetchOAuthUsage = async (
-  token: string,
-  signal: AbortSignal,
-): Promise<UsageFetchResult<ClaudeLimits>> => {
-  const response = await fetch(USAGE_URL, {
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "anthropic-beta": "oauth-2025-04-20",
-    },
+const limitsResponseSchema = usageSchema.transform(
+  ({ five_hour, seven_day }) => ({
+    fiveHour: toWindow(five_hour),
+    weekly: toWindow(seven_day),
+  }),
+);
+
+const fetchOAuthUsage = (headers: Headers, signal: AbortSignal) =>
+  requestUsage({
+    headers,
     redirect: "error",
-    signal: AbortSignal.any([signal, AbortSignal.timeout(USAGE_TIMEOUT_MS)]),
+    schema: limitsResponseSchema,
+    signal,
+    timeoutMs: USAGE_TIMEOUT_MS,
+    url: USAGE_URL,
   });
-  const rateLimited = rateLimitFailure(response);
-  if (rateLimited !== undefined) return { error: rateLimited, success: false };
-  if (!response.ok)
-    throw new Error(`Claude usage request failed: ${response.status}`);
-  const body: unknown = await response.json();
-  const parsed = usageSchema.safeParse(body);
-  if (!parsed.success) throw new Error("Claude usage response is invalid");
-  return {
-    data: {
-      fiveHour: toWindow(parsed.data.five_hour),
-      weekly: toWindow(parsed.data.seven_day),
-    },
-    success: true,
-  };
-};
 
 export const claudeUsageSource = async (
   registry: ExtensionContext["modelRegistry"],
-): Promise<UsageSource<ClaudeLimits>> => {
-  const auth = await registry.getProviderAuth(CLAUDE_PROVIDER);
-  const token = auth?.auth.apiKey;
-  if (token === undefined) throw new Error("Claude usage auth unavailable");
-  const identity = [CLAUDE_PROVIDER, USAGE_URL, token];
-  if (!token.startsWith("sk-ant-oat")) {
+): Promise<UsageSource<ClaudeLimits> | undefined> => {
+  const auth = await resolveUsageOAuth(registry, CLAUDE_PROVIDER);
+  if (auth.kind === "unavailable") return undefined;
+  if (auth.kind === "none") {
     const result = unavailableLimits();
-    return { fetch: () => Promise.resolve(result), identity };
+    return {
+      fetch: () => Promise.resolve(result),
+      identity: [CLAUDE_PROVIDER, USAGE_URL, "no-subscription"],
+    };
   }
-  return { fetch: (signal) => fetchOAuthUsage(token, signal), identity };
+  const headers = usageAuthHeaders(auth.auth, {
+    "anthropic-beta": "oauth-2025-04-20",
+  });
+  const token = auth.auth.apiKey;
+  const credentialIdentity =
+    token !== undefined && headers.get("Authorization") === `Bearer ${token}`
+      ? token
+      : JSON.stringify([...headers]);
+  const identity = [CLAUDE_PROVIDER, USAGE_URL, credentialIdentity];
+  return { fetch: (signal) => fetchOAuthUsage(headers, signal), identity };
 };

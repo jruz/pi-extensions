@@ -3,8 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   fauxProvider,
-  InMemoryCredentialStore,
   type AssistantMessage,
+  type Credential,
+  type OAuthCredential,
 } from "@earendil-works/pi-ai";
 import { stripVTControlCharacters } from "node:util";
 import {
@@ -83,11 +84,61 @@ const cleanups: (() => Promise<void>)[] = [];
 const fetchMock = vi.fn<typeof fetch>();
 const usageResponse = () => Response.json({ rate_limit: null });
 
-const setup = async (provider = "faux") => {
+const oauthCredential = (
+  token: string,
+  expires = Date.now() + 3_600_000,
+): OAuthCredential => ({
+  access: token,
+  expires,
+  refresh: "synthetic-refresh",
+  type: "oauth",
+});
+
+type SetupOptions = Readonly<{
+  credentials?: Readonly<Record<string, Credential | undefined>>;
+  headers?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+}>;
+
+const setup = async (provider = "faux", options: SetupOptions = {}) => {
   const root = tmpdir();
   const prefix = join(root, "pi-footer-session-");
   const directory = await mkdtemp(prefix);
   vi.stubEnv("PI_CODING_AGENT_DIR", directory);
+  fetchMock.mockReset();
+  fetchMock.mockImplementation(() => {
+    const response = usageResponse();
+    return Promise.resolve(response);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const credentials: Record<string, Credential | undefined> = {
+    anthropic: { key: "synthetic-api-key", type: "api_key" },
+    "openai-codex": oauthCredential("synthetic-test-token"),
+    ...options.credentials,
+  };
+  const authPath = join(directory, "auth.json");
+  const writeCredential = async (
+    providerId: string,
+    credential: Credential,
+  ) => {
+    credentials[providerId] = credential;
+    const content = JSON.stringify(credentials);
+    await writeFile(authPath, content);
+  };
+  const authContent = JSON.stringify(credentials);
+  await writeFile(authPath, authContent);
+  const modelsPath = join(directory, "models.json");
+  if (options.headers !== undefined) {
+    const entries = Object.entries(options.headers);
+    const providerEntries = entries.map(
+      ([id, headers]): [
+        string,
+        Readonly<{ headers: Readonly<Record<string, string>> }>,
+      ] => [id, { headers }],
+    );
+    const providers = Object.fromEntries(providerEntries);
+    const modelContent = JSON.stringify({ providers });
+    await writeFile(modelsPath, modelContent);
+  }
   const settingsManager = SettingsManager.inMemory({
     compaction: { enabled: false },
     retry: { enabled: false },
@@ -107,15 +158,28 @@ const setup = async (provider = "faux") => {
   });
   await resources.reload();
   const modelRuntime = await ModelRuntime.create({
-    credentials: new InMemoryCredentialStore(),
-    modelsPath: null,
+    authPath,
+    modelsPath,
     modelsStorePath: join(directory, "models-cache.json"),
     refreshOnCreate: false,
   });
   const faux = fauxProvider({
-    models: [{ id: "footer-test", reasoning: true }],
+    models: [{ id: "footer-test", reasoning: true }, { id: "footer-next" }],
   });
   modelRuntime.registerNativeProvider(faux.provider);
+  const deepseek = fauxProvider({
+    models: [{ id: "footer-test" }],
+    provider: "deepseek",
+  });
+  modelRuntime.registerNativeProvider(deepseek.provider);
+  const deepseekModel = deepseek.getModel();
+  const claudeModel = {
+    ...faux.getModel(),
+    id: "claude-opus-5-5",
+    name: "opus-5.5",
+    provider: "anthropic",
+  };
+  await modelRuntime.refresh({ allowNetwork: false });
   const sessionManager = SessionManager.inMemory(directory);
   const { session } = await createAgentSession({
     agentDir: directory,
@@ -130,19 +194,19 @@ const setup = async (provider = "faux") => {
   const runner = session.extensionRunner;
   const registry = runner.getModelRegistry();
   const auth = vi.spyOn(registry, "getProviderAuth");
-  const deepseek = fauxProvider({
-    models: [{ id: "footer-test" }],
-    provider: "deepseek",
+  auth.mockImplementation((providerId) => {
+    if (providerId !== "deepseek")
+      throw new Error("test: request-time OAuth resolution");
+    return Promise.resolve({ auth: { apiKey: "synthetic-test-token" } });
   });
-  modelRuntime.registerNativeProvider(deepseek.provider);
-  const deepseekModel = deepseek.getModel();
-  const claude = fauxProvider({
-    models: [{ id: "claude-opus-5-5" }],
-    provider: "anthropic",
-  });
-  modelRuntime.registerNativeProvider(claude.provider);
-  const claudeModel = { ...claude.getModel(), name: "opus-5.5" };
-  auth.mockResolvedValue({ auth: { apiKey: "synthetic-test-token" } });
+  const codexOAuth = registry.getProvider("openai-codex")?.auth.oauth;
+  const claudeOAuth = registry.getProvider("anthropic")?.auth.oauth;
+  if (codexOAuth === undefined || claudeOAuth === undefined)
+    throw new Error("test: missing built-in OAuth provider");
+  const codexAuth = vi.spyOn(codexOAuth, "toAuth");
+  const claudeAuth = vi.spyOn(claudeOAuth, "toAuth");
+  const codexRefresh = vi.spyOn(codexOAuth, "refresh");
+  const claudeRefresh = vi.spyOn(claudeOAuth, "refresh");
   initTheme("dark", false);
   const ui = runner.getUIContext();
   const terminal = new ProcessTerminal();
@@ -178,19 +242,20 @@ const setup = async (provider = "faux") => {
     session.dispose();
     await rm(directory, { force: true, recursive: true });
   });
-  fetchMock.mockReset();
-  fetchMock.mockImplementation(() => {
-    const response = usageResponse();
-    return Promise.resolve(response);
-  });
-  vi.stubGlobal("fetch", fetchMock);
+  const fauxNextModel = faux.getModel("footer-next");
+  if (fauxNextModel === undefined) throw new Error("test: missing faux model");
   vi.useFakeTimers();
   return {
     auth,
+    claudeAuth,
     claudeModel,
+    claudeRefresh,
+    codexAuth,
+    codexRefresh,
     deepseekModel,
     errors,
     events,
+    fauxNextModel,
     footers,
     requestRender,
     runner,
@@ -202,6 +267,7 @@ const setup = async (provider = "faux") => {
     stop,
     theme: ui.theme,
     unsubscribe,
+    writeCredential,
   };
 };
 
@@ -288,28 +354,18 @@ describe("status line lifecycle", () => {
     expect(runtime.errors).not.toHaveBeenCalled();
   });
 
-  it("aborts a pending fetch without rescheduling or rendering after shutdown", async () => {
+  it("drops delivery from an admitted fetch without rescheduling after shutdown", async () => {
     const runtime = await setup();
-    let requestSignal: AbortSignal | null | undefined;
-    fetchMock.mockImplementation((_url, options) => {
-      requestSignal = options?.signal;
-      return new Promise((_resolve, reject) => {
-        requestSignal?.addEventListener(
-          "abort",
-          () => {
-            reject(new Error("test: cancelled"));
-          },
-          { once: true },
-        );
-      });
-    });
+    const pending = Promise.withResolvers<Response>();
+    fetchMock.mockReturnValueOnce(pending.promise);
     await runtime.start("tui");
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledOnce();
     });
     await runtime.stop();
-    expect(requestSignal?.aborted).toBe(true);
     const renders = runtime.requestRender.mock.calls.length;
+    const response = usageResponse();
+    pending.resolve(response);
     await vi.waitFor(() => {
       const timers = vi.getTimerCount();
       expect(timers).toBe(0);
@@ -323,15 +379,13 @@ describe("status line lifecycle", () => {
   it("does not let old authentication completion fetch or render into a replacement session", async () => {
     const runtime = await setup();
     const pending =
-      Promise.withResolvers<Awaited<ReturnType<typeof runtime.auth>>>();
-    runtime.auth.mockReturnValueOnce(pending.promise);
+      Promise.withResolvers<Awaited<ReturnType<typeof runtime.codexAuth>>>();
+    runtime.codexAuth.mockReturnValueOnce(pending.promise);
     await runtime.start("tui");
-    await vi.waitFor(() => {
-      expect(runtime.auth).toHaveBeenCalledOnce();
-    });
+    expect(runtime.codexAuth).toHaveBeenCalledOnce();
     await runtime.start("rpc");
     const renders = runtime.requestRender.mock.calls.length;
-    pending.resolve({ auth: { apiKey: "synthetic-old-token" } });
+    pending.resolve({ apiKey: "synthetic-old-token" });
     await vi.advanceTimersByTimeAsync(600000);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(runtime.requestRender).toHaveBeenCalledTimes(renders);
@@ -341,11 +395,9 @@ describe("status line lifecycle", () => {
   });
 
   it("uses only companion authentication while leaving the active model unchanged", async () => {
-    const runtime = await setup();
-    runtime.auth.mockResolvedValue({
-      auth: {
-        apiKey: "synthetic-api-key",
-        headers: { "ChatGPT-Account-Id": "synthetic-account" },
+    const runtime = await setup("faux", {
+      headers: {
+        "openai-codex": { "ChatGPT-Account-Id": "synthetic-account" },
       },
     });
     await runtime.start("tui");
@@ -357,10 +409,49 @@ describe("status line lifecycle", () => {
     const headers = new Headers(request[1]?.headers);
     const authorization = headers.get("Authorization");
     const account = headers.get("ChatGPT-Account-Id");
-    expect(authorization).toBe("Bearer synthetic-api-key");
+    expect(authorization).toBe("Bearer synthetic-test-token");
     expect(account).toBe("synthetic-account");
-    expect(runtime.auth).toHaveBeenCalledExactlyOnceWith("openai-codex");
+    expect(runtime.codexAuth).toHaveBeenCalledOnce();
+    expect(runtime.claudeAuth).not.toHaveBeenCalled();
+    expect(runtime.auth).not.toHaveBeenCalled();
     expect(runtime.session.model?.provider).toBe("faux");
+  });
+
+  it("updates the model without resetting the active Codex companion quota or poll", async () => {
+    const runtime = await setup();
+    const resetsAt = Math.floor(Date.now() / 1000) + 3600;
+    const quota = Response.json({
+      rate_limit: {
+        primary_window: {
+          limit_window_seconds: 18_000,
+          reset_at: resetsAt,
+          used_percent: 30,
+        },
+      },
+    });
+    fetchMock.mockResolvedValueOnce(quota);
+    await runtime.start("tui");
+    await vi.waitFor(() => {
+      const rendered = renderFooter(runtime.footers);
+      expect(rendered).toContain("70%");
+    });
+    await vi.advanceTimersByTimeAsync(20_000);
+    await runtime.session.setModel(runtime.fauxNextModel);
+    const next = {
+      ...runtime.fauxNextModel,
+      id: "codex-next",
+      provider: "openai-codex",
+    };
+    await runtime.session.setModel(next);
+    const rendered = renderFooter(runtime.footers);
+    const plain = stripVTControlCharacters(rendered);
+    expect(plain).toContain("Model: codex-next");
+    expect(plain).toContain("70%");
+    expect(runtime.codexAuth).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(runtime.codexAuth).toHaveBeenCalledTimes(2);
+    expect(runtime.errors).not.toHaveBeenCalled();
   });
 
   it("shows the latest Codex prompt-cache share and aligns the footer rows", async () => {
@@ -421,16 +512,15 @@ describe("status line lifecycle", () => {
       expect(timers).toBe(1);
     });
     runtime.statuses.set("codex-account-swap", "account-2");
-    runtime.auth.mockResolvedValue({
-      auth: { apiKey: "synthetic-account-2-token" },
-    });
+    const credential = oauthCredential("synthetic-account-2-token");
+    await runtime.writeCredential("openai-codex", credential);
     runtime.events.emit("codex-account-swap:changed", { account: "account-2" });
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(2);
       const timers = vi.getTimerCount();
       expect(timers).toBe(1);
     });
-    expect(runtime.auth).toHaveBeenLastCalledWith("openai-codex");
+    expect(runtime.codexAuth).toHaveBeenCalledTimes(2);
     const footer = renderFooter(runtime.footers);
     const lines = footer.split("\n");
     expect(lines).toHaveLength(4);
@@ -447,7 +537,7 @@ describe("status line lifecycle", () => {
     const headers = new Headers(request[1]?.headers);
     const authorization = headers.get("Authorization");
     expect(authorization).toBe("Bearer synthetic-account-2-token");
-    expect(runtime.unsubscribe).toHaveBeenCalledOnce();
+    expect(runtime.unsubscribe).not.toHaveBeenCalled();
     expect(runtime.errors).not.toHaveBeenCalled();
   });
 
@@ -467,14 +557,12 @@ describe("status line lifecycle", () => {
   it("discards an old account's pending authentication after switching", async () => {
     const runtime = await setup();
     const pending =
-      Promise.withResolvers<Awaited<ReturnType<typeof runtime.auth>>>();
-    runtime.auth.mockReturnValueOnce(pending.promise);
+      Promise.withResolvers<Awaited<ReturnType<typeof runtime.codexAuth>>>();
+    runtime.codexAuth.mockReturnValueOnce(pending.promise);
     await runtime.start("tui");
-    await vi.waitFor(() => {
-      expect(runtime.auth).toHaveBeenCalledOnce();
-    });
+    expect(runtime.codexAuth).toHaveBeenCalledOnce();
     runtime.events.emit("codex-account-swap:changed", { account: "account-2" });
-    pending.resolve({ auth: { apiKey: "synthetic-old-account" } });
+    pending.resolve({ apiKey: "synthetic-old-account" });
     await vi.waitFor(
       () => {
         expect(fetchMock).toHaveBeenCalledOnce();
@@ -485,46 +573,63 @@ describe("status line lifecycle", () => {
     );
     await vi.advanceTimersByTimeAsync(0);
     expect(fetchMock).toHaveBeenCalledOnce();
-    expect(runtime.auth).toHaveBeenLastCalledWith("openai-codex");
+    const headers = new Headers(fetchMock.mock.calls[0]?.[1]?.headers);
+    const authorization = headers.get("Authorization");
+    expect(authorization).toBe("Bearer synthetic-test-token");
     expect(runtime.errors).not.toHaveBeenCalled();
   });
 
-  it("uses header-only authentication without inventing an API key", async () => {
-    const runtime = await setup();
-    runtime.auth.mockResolvedValue({
-      auth: { headers: { Authorization: "Bearer synthetic-header" } },
-    });
-    await runtime.start("tui");
-    await vi.waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledOnce();
-    });
-    const request = fetchMock.mock.calls[0];
-    if (request === undefined) throw new Error("test: no request");
-    const headers = new Headers(request[1]?.headers);
-    const authorization = headers.get("Authorization");
-    expect(authorization).toBe("Bearer synthetic-header");
-  });
-
   it("shows unavailable authentication without looking up another provider", async () => {
-    const runtime = await setup();
-    runtime.auth.mockResolvedValue(undefined);
+    const runtime = await setup("faux", {
+      credentials: { "openai-codex": undefined },
+    });
     await runtime.start("tui");
     await vi.waitFor(() => {
       const footer = renderFooter(runtime.footers);
       expect(footer).toContain("err");
     });
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(runtime.auth).toHaveBeenCalledOnce();
-    expect(runtime.auth).toHaveBeenCalledWith("openai-codex");
+    expect(runtime.codexAuth).not.toHaveBeenCalled();
+    expect(runtime.claudeAuth).not.toHaveBeenCalled();
+    expect(runtime.auth).not.toHaveBeenCalled();
     expect(runtime.errors).not.toHaveBeenCalled();
   });
 
+  it.each(["openai-codex", "anthropic"])(
+    "waits for a valid persisted %s OAuth token without trying to refresh it",
+    async (provider) => {
+      const expiredAt = Date.now() - 1_000;
+      const expired = oauthCredential("synthetic-expired", expiredAt);
+      const runtime = await setup(provider, {
+        credentials: { [provider]: expired },
+      });
+      await runtime.start("tui");
+      await vi.advanceTimersByTimeAsync(60_000);
+      const unavailable = renderFooter(runtime.footers);
+      expect(unavailable).toContain("err");
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(runtime.codexAuth).not.toHaveBeenCalled();
+      expect(runtime.claudeAuth).not.toHaveBeenCalled();
+      const expiresSoon = Date.now() + 120_000;
+      const fresh = oauthCredential("synthetic-renewed", expiresSoon);
+      await runtime.writeCredential(provider, fresh);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledOnce();
+      });
+      const headers = new Headers(fetchMock.mock.calls[0]?.[1]?.headers);
+      const authorization = headers.get("Authorization");
+      expect(authorization).toBe("Bearer synthetic-renewed");
+      expect(runtime.auth).not.toHaveBeenCalled();
+      expect(runtime.codexRefresh).not.toHaveBeenCalled();
+      expect(runtime.claudeRefresh).not.toHaveBeenCalled();
+    },
+  );
+
   it("honors resolved header overrides over the companion API key", async () => {
-    const runtime = await setup();
-    runtime.auth.mockResolvedValue({
-      auth: {
-        apiKey: "synthetic-key",
-        headers: { Authorization: "Bearer synthetic-override" },
+    const runtime = await setup("faux", {
+      headers: {
+        "openai-codex": { Authorization: "Bearer synthetic-override" },
       },
     });
     await runtime.start("tui");
@@ -538,7 +643,7 @@ describe("status line lifecycle", () => {
     expect(authorization).toBe("Bearer synthetic-override");
   });
 
-  it("shows refresh failure instead of stale cached usage and recovers on retry", async () => {
+  it("hides stale cached usage after 401 and recovers with a new credential", async () => {
     const runtime = await setup();
     const identity = codexIdentity("synthetic-test-token");
     await seedUsageCache(identity, {
@@ -558,9 +663,14 @@ describe("status line lifecycle", () => {
       expect(footer).toContain("err");
       expect(footer).not.toContain("75%");
     });
-    await vi.advanceTimersByTimeAsync(29999);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => {
+      expect(runtime.codexAuth).toHaveBeenCalledTimes(2);
+    });
     expect(fetchMock).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(1);
+    const credential = oauthCredential("synthetic-replacement");
+    await runtime.writeCredential("openai-codex", credential);
+    await vi.advanceTimersByTimeAsync(30_000);
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(2);
       const footer = renderFooter(runtime.footers);
@@ -639,9 +749,11 @@ describe("status line lifecycle", () => {
   });
 
   it("keeps cached Claude usage rendered while rate limited", async () => {
-    const runtime = await setup("anthropic");
     const token = "sk-ant-oat-synthetic";
-    runtime.auth.mockResolvedValue({ auth: { apiKey: token } });
+    const credential = oauthCredential(token);
+    const runtime = await setup("anthropic", {
+      credentials: { anthropic: credential },
+    });
     await seedUsageCache(
       ["anthropic", "https://api.anthropic.com/api/oauth/usage", token],
       {
@@ -668,9 +780,16 @@ describe("status line lifecycle", () => {
       expect(footer).toMatch(/7d:.*60%/u);
       expect(footer).not.toContain("err");
     });
-    await vi.advanceTimersByTimeAsync(119999);
-    expect(fetchMock).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(1);
+    await Array.fromAsync([2, 3, 4], async (resolutions) => {
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(() => {
+        expect(runtime.claudeAuth).toHaveBeenCalledTimes(resolutions);
+        const timerCount = vi.getTimerCount();
+        expect(timerCount).toBe(1);
+      });
+      expect(fetchMock).toHaveBeenCalledOnce();
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(2);
     });
@@ -859,12 +978,12 @@ describe("status line lifecycle", () => {
   });
 
   it("switches from Codex to Claude without carrying over Codex usage or account data", async () => {
-    const runtime = await setup("openai-codex");
-    runtime.statuses.set("codex-account-swap", "jruz");
-    runtime.auth.mockResolvedValueOnce({ auth: { apiKey: "synthetic-codex" } });
-    runtime.auth.mockResolvedValue({
-      auth: { apiKey: "sk-ant-oat-synthetic" },
+    const credential = oauthCredential("sk-ant-oat-synthetic");
+    const runtime = await setup("openai-codex", {
+      credentials: { anthropic: credential },
+      headers: { anthropic: { "X-Fixture-Header": "synthetic-header" } },
     });
+    runtime.statuses.set("codex-account-swap", "account-1");
     const pending = Promise.withResolvers<Response>();
     const resetAt = new Date(Date.now() + 3600000).toISOString();
     const claudeUsage = Response.json({
@@ -880,8 +999,7 @@ describe("status line lifecycle", () => {
     });
     const codexFooter = renderFooter(runtime.footers);
     const plainCodexFooter = stripVTControlCharacters(codexFooter);
-    expect(plainCodexFooter).toContain("Account: Codex/jruz");
-    const codexSignal = fetchMock.mock.calls[0]?.[1]?.signal;
+    expect(plainCodexFooter).toContain("Account: Codex/account-1");
     await runtime.session.setModel(runtime.claudeModel);
     await vi.waitFor(() => {
       const rendered = renderFooter(runtime.footers);
@@ -896,22 +1014,60 @@ describe("status line lifecycle", () => {
       expect(footer).toMatch(/5h:.*80% \(1h\)/u);
       expect(footer).toMatch(/7d:.*65% \(1h\)/u);
     });
-    expect(codexSignal?.aborted).toBe(true);
     const codexUsage = usageResponse();
     pending.resolve(codexUsage);
-    expect(runtime.auth.mock.calls).toEqual([["openai-codex"], ["anthropic"]]);
+    await vi.advanceTimersByTimeAsync(0);
+    const renderedAfterCompletion = renderFooter(runtime.footers);
+    const afterLateCodex = stripVTControlCharacters(renderedAfterCompletion);
+    expect(afterLateCodex).toMatch(/5h:.*80%/u);
+    expect(afterLateCodex).toMatch(/7d:.*65%/u);
+    expect(runtime.codexAuth).toHaveBeenCalledOnce();
+    expect(runtime.claudeAuth).toHaveBeenCalledOnce();
+    expect(runtime.auth).not.toHaveBeenCalled();
     const lastCall = fetchMock.mock.lastCall;
     if (lastCall === undefined) throw new Error("test: no Claude request");
     const [url, request] = lastCall;
     expect(url).toBe("https://api.anthropic.com/api/oauth/usage");
-    expect(request?.headers).toEqual({
-      Authorization: "Bearer sk-ant-oat-synthetic",
-      "anthropic-beta": "oauth-2025-04-20",
-    });
+    const headers = new Headers(request?.headers);
+    const authorization = headers.get("Authorization");
+    const beta = headers.get("anthropic-beta");
+    const configured = headers.get("X-Fixture-Header");
+    expect(authorization).toBe("Bearer sk-ant-oat-synthetic");
+    expect(beta).toBe("oauth-2025-04-20");
+    expect(configured).toBe("synthetic-header");
+    const next = {
+      ...runtime.claudeModel,
+      id: "claude-sonnet-5",
+      name: "sonnet-5",
+    };
+    await runtime.session.setModel(next);
+    const afterSwitch = renderFooter(runtime.footers);
+    const plain = stripVTControlCharacters(afterSwitch);
+    expect(plain).toContain("Model: sonnet-5");
+    expect(plain).toMatch(/5h:.*80%/u);
+    expect(runtime.claudeAuth).toHaveBeenCalledOnce();
     const footers = runtime.footers.length;
     runtime.events.emit("codex-account-swap:changed", { account: "mama" });
     expect(runtime.footers).toHaveLength(footers);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not forward the Claude OAuth request after a same-origin redirect", async () => {
+    const credential = oauthCredential("sk-ant-oat-synthetic");
+    const runtime = await setup("anthropic", {
+      credentials: { anthropic: credential },
+    });
+    const redirect = new Response(null, {
+      headers: { location: "https://api.anthropic.com/redirected-fixture" },
+      status: 302,
+    });
+    fetchMock.mockResolvedValueOnce(redirect);
+    await runtime.start("tui");
+    await vi.waitFor(() => {
+      const rendered = renderFooter(runtime.footers);
+      expect(rendered).toContain("err");
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it("does not send Anthropic API keys to the Claude OAuth usage endpoint", async () => {
@@ -924,7 +1080,8 @@ describe("status line lifecycle", () => {
       expect(footer).toMatch(/5h: ─{10}$/mu);
       expect(footer).toMatch(/7d: ─{10}$/mu);
     });
-    expect(runtime.auth).toHaveBeenCalledWith("anthropic");
+    expect(runtime.claudeAuth).not.toHaveBeenCalled();
+    expect(runtime.auth).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -938,17 +1095,15 @@ describe("status line lifecycle", () => {
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledOnce();
     });
-    const codexSignal = fetchMock.mock.calls[0]?.[1]?.signal;
     await runtime.session.setModel(runtime.deepseekModel);
     await vi.waitFor(() => {
       expectBalance(runtime.footers, "$8.00");
     });
-    expect(codexSignal?.aborted).toBe(true);
     const result = usageResponse();
     pending.resolve(result);
   });
 
-  it("rechecks auth and endpoint before reusing an unexpired balance", async () => {
+  it("ignores turn end and discovers balance identity changes on its own schedule", async () => {
     const runtime = await setup("deepseek");
     const first = balanceResponse("8.00");
     const second = balanceResponse("3.00");
@@ -980,15 +1135,12 @@ describe("status line lifecycle", () => {
           pendingMessages: [],
         }),
       );
-    await turn();
-    await vi.waitFor(() => {
-      expect(runtime.auth).toHaveBeenCalledTimes(2);
-      const timers = vi.getTimerCount();
-      expect(timers).toBe(1);
-    });
-    expect(fetchMock).toHaveBeenCalledOnce();
     runtime.auth.mockResolvedValue({ auth: { apiKey: "other-fixture-key" } });
     await turn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runtime.auth).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(30_000);
     await vi.waitFor(() => {
       expectBalance(runtime.footers, "$3.00");
     });
@@ -996,7 +1148,7 @@ describe("status line lifecycle", () => {
       Authorization: "Bearer other-fixture-key",
     });
     await writeBaseUrl("https://deepseek.test/");
-    await turn();
+    await vi.advanceTimersByTimeAsync(30_000);
     await vi.waitFor(() => {
       expectBalance(runtime.footers, "$5.00");
     });
@@ -1004,7 +1156,7 @@ describe("status line lifecycle", () => {
       "https://deepseek.test/user/balance",
     );
     runtime.auth.mockResolvedValue(undefined);
-    await turn();
+    await vi.advanceTimersByTimeAsync(30_000);
     await vi.waitFor(() => {
       expectBalance(runtime.footers, "err");
     });

@@ -11,32 +11,20 @@ import {
   parseColor,
   truncateToWidth,
 } from "@earendil-works/pi-tui";
-import { z } from "zod";
-import { CLAUDE_PROVIDER, claudeUsageSource } from "./claude/usage.ts";
-import { missingKeyMessage, resolveAccount } from "./deepseek/account.ts";
-import {
-  balanceSchema,
-  balanceSource,
-  type Balance,
-} from "./deepseek/balance.ts";
+import { CLAUDE_PROVIDER } from "./claude/usage.ts";
+import type { Balance } from "./deepseek/balance.ts";
 import { DEEPSEEK_PROVIDER } from "./deepseek/config.ts";
 import { isPeakHour, spendForUsage } from "./deepseek/pricing.ts";
 import { PI_LOG_DIRECTORY } from "./shared/log-path.ts";
+import type { UsageState } from "./shared/usage-service.ts";
 import {
-  rateLimitFailure,
-  readUsage,
-  type UsageFetchResult,
-  type UsageSource,
-} from "./shared/usage-cache.ts";
-const CODEX_PROVIDER = "openai-codex";
-const usageProvider = (provider: string | undefined): string => {
-  if (provider === CLAUDE_PROVIDER || provider === DEEPSEEK_PROVIDER)
-    return provider;
-  return CODEX_PROVIDER;
-};
-const USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
-const USAGE_TTL_MS = 30 * 1000;
-const USAGE_TIMEOUT_MS = 10 * 1000;
+  CODEX_PROVIDER,
+  footerUsageProvider,
+  subscribeFooterUsage,
+  type FooterUsageSnapshot,
+  type RateWindow,
+  type UsageLimits,
+} from "./status-line/usage.ts";
 const CURRENCY_PREFIXES: Readonly<Record<string, string>> = {
   CNY: "¥",
   EUR: "€",
@@ -56,42 +44,6 @@ const matchAccentLightness = (
   const { l } = colorToOklch(theme.colors.accent);
   return oklchColor(l, c, h);
 };
-
-const rateWindowSchema = z
-  .object({
-    remainingPercent: z.number().optional(),
-    resetsAt: z.number().optional(),
-    windowMinutes: z.number().optional(),
-  })
-  .readonly();
-
-const usageLimitsSchema = z
-  .object({ fiveHour: rateWindowSchema, weekly: rateWindowSchema })
-  .readonly();
-
-type RateWindow = z.infer<typeof rateWindowSchema>;
-type UsageLimits = z.infer<typeof usageLimitsSchema>;
-
-const unavailableWindow: RateWindow = Object.freeze({
-  remainingPercent: undefined,
-  resetsAt: undefined,
-  windowMinutes: undefined,
-});
-
-const codexWindowsByDuration = (
-  windows: readonly (RateWindow | null | undefined)[],
-): UsageLimits => ({
-  fiveHour:
-    windows.find((window) => window?.windowMinutes === 300) ??
-    unavailableWindow,
-  weekly:
-    windows.find((window) => window?.windowMinutes === 10_080) ??
-    unavailableWindow,
-});
-
-const codexUsageLimitsSchema = usageLimitsSchema.transform(
-  ({ fiveHour, weekly }) => codexWindowsByDuration([fiveHour, weekly]),
-);
 
 type PlanProgress = Readonly<{
   completed: number;
@@ -115,10 +67,9 @@ type PromptCacheUsage = Readonly<{
 }>;
 
 type FooterState = Readonly<{
-  balance: ModuleState<Balance>;
   plan: PlanState;
   promptCache: PromptCacheUsage | undefined;
-  usage: ModuleState<UsageLimits>;
+  usage: FooterUsageSnapshot | undefined;
 }>;
 
 const readPromptCache = (
@@ -240,9 +191,6 @@ const reportStatusError = (
 ): Promise<void> =>
   logStatusError(module, operation, error).catch(warnLoggingFailure);
 
-const reportUsageRefreshError = (error: unknown): Promise<void> =>
-  reportStatusError("usage", "refresh", error);
-
 const reportPlanReadError = (error: unknown): Promise<void> =>
   reportStatusError("plan", "read", error);
 
@@ -259,40 +207,6 @@ const readPlanProgress = async (cwd: string): Promise<PlanState> => {
     const message = error instanceof Error ? error.message : "unknown error";
     return { message, status: "error" };
   }
-};
-
-const codexWindowSchema = z
-  .object({
-    limit_window_seconds: z.number(),
-    reset_at: z.number(),
-    used_percent: z.number(),
-  })
-  .readonly()
-  .transform((window): RateWindow => ({
-    remainingPercent: 100 - window.used_percent,
-    resetsAt: window.reset_at,
-    windowMinutes: window.limit_window_seconds / 60,
-  }))
-  .nullish();
-
-const codexUsageResponseSchema = z
-  .object({
-    rate_limit: z
-      .object({
-        primary_window: codexWindowSchema,
-        secondary_window: codexWindowSchema,
-      })
-      .readonly()
-      .nullish(),
-  })
-  .readonly();
-
-export const parseUsageLimits = (value: unknown): UsageLimits => {
-  const { rate_limit: rateLimit } = codexUsageResponseSchema.parse(value);
-  return codexWindowsByDuration([
-    rateLimit?.primary_window,
-    rateLimit?.secondary_window,
-  ]);
 };
 
 export const formatDuration = (resetsAt: number, now = Date.now()): string => {
@@ -475,7 +389,7 @@ const renderUsage = (
     NonNullable<Parameters<NonNullable<ExtensionContext["ui"]["setFooter"]>>[0]>
   >[1],
   label: string,
-  state: ModuleState<UsageLimits>,
+  state: UsageState<UsageLimits>,
   window: RateWindow | undefined,
 ): string => {
   const percent = window?.remainingPercent;
@@ -508,7 +422,7 @@ const renderSpent = (theme: FooterTheme, spend: number): string => {
 
 const renderBalance = (
   theme: FooterTheme,
-  state: ModuleState<Balance>,
+  state: UsageState<Balance>,
 ): string => {
   const label = theme.fg("muted", "Balance:");
   if (state.status === "error") return `${label} ${theme.fg("error", "err")}`;
@@ -526,22 +440,27 @@ const renderBalance = (
 const renderUsageRows = (
   ctx: ExtensionContext,
   theme: FooterTheme,
-  state: FooterState,
+  snapshot: FooterUsageSnapshot | undefined,
 ): Readonly<{ first: string; second: string }> => {
   if (ctx.model?.provider === DEEPSEEK_PROVIDER) {
+    const balance =
+      snapshot?.kind === "balance"
+        ? snapshot.usage
+        : { status: "loading" as const };
     const spend = sessionSpend(ctx);
     return {
       first: renderSpent(theme, spend),
-      second: renderBalance(theme, state.balance),
+      second: renderBalance(theme, balance),
     };
   }
-  const fiveHour =
-    state.usage.status === "success" ? state.usage.value.fiveHour : undefined;
-  const weekly =
-    state.usage.status === "success" ? state.usage.value.weekly : undefined;
+  const quota =
+    snapshot?.kind === "quota"
+      ? snapshot.usage
+      : { status: "loading" as const };
+  const limits = quota.status === "success" ? quota.value : undefined;
   return {
-    first: renderUsage(theme, "5h", state.usage, fiveHour),
-    second: renderUsage(theme, "7d", state.usage, weekly),
+    first: renderUsage(theme, "5h", quota, limits?.fiveHour),
+    second: renderUsage(theme, "7d", quota, limits?.weekly),
   };
 };
 
@@ -681,7 +600,7 @@ const renderFooter = (
   const left = renderColumn(context, LEFT_COLUMN_WIDTH);
   const center = renderColumn(modelText, CENTER_COLUMN_WIDTH);
   const centerSecond = renderColumn(thinkingText, CENTER_COLUMN_WIDTH);
-  const usageRows = renderUsageRows(ctx, theme, state);
+  const usageRows = renderUsageRows(ctx, theme, state.usage);
   const first = `${left}${center}${usageRows.first}`;
   const second = `${renderColumn(promptCache, LEFT_COLUMN_WIDTH)}${centerSecond}${usageRows.second}`;
   const renderForeground = (color: RuntimeColor, text: string): string =>
@@ -734,45 +653,9 @@ const renderFooter = (
   ];
 };
 
-const readJson = (response: Response): Promise<unknown> => response.json();
-
-const fetchCodexUsage = async (
-  headers: Headers,
-  signal: AbortSignal,
-): Promise<UsageFetchResult<UsageLimits>> => {
-  const response = await fetch(USAGE_URL, {
-    headers,
-    signal: AbortSignal.any([signal, AbortSignal.timeout(USAGE_TIMEOUT_MS)]),
-  });
-  const rateLimited = rateLimitFailure(response);
-  if (rateLimited !== undefined) return { error: rateLimited, success: false };
-  if (!response.ok) throw new Error(`usage request failed: ${response.status}`);
-  const body = await readJson(response);
-  return { data: parseUsageLimits(body), success: true };
-};
-
-const codexUsageSource = async (
-  ctx: ExtensionContext,
-): Promise<UsageSource<UsageLimits>> => {
-  const auth = await ctx.modelRegistry.getProviderAuth(CODEX_PROVIDER);
-  if (auth === undefined)
-    throw new Error(`usage companion unavailable: /login ${CODEX_PROVIDER}`);
-  const headers = new Headers();
-  if (auth.auth.apiKey !== undefined) {
-    headers.set("Authorization", `Bearer ${auth.auth.apiKey}`);
-  }
-  if (auth.auth.headers !== undefined) {
-    Object.entries(auth.auth.headers).forEach(([key, value]) => {
-      if (value !== null) headers.set(key, value);
-    });
-  }
-  const identity = [CODEX_PROVIDER, USAGE_URL, JSON.stringify([...headers])];
-  return { fetch: (signal) => fetchCodexUsage(headers, signal), identity };
-};
-
 export default function (pi: ExtensionAPI): void {
   let requestRender: () => void = () => undefined;
-  let refreshLimits: () => Promise<void> = () => Promise.resolve();
+  let modelChanged: (ctx: ExtensionContext) => void = () => undefined;
   let refreshPlan: () => Promise<void> = () => Promise.resolve();
   let stopSession: () => void = () => undefined;
   let accountChanged: () => void = () => undefined;
@@ -784,15 +667,8 @@ export default function (pi: ExtensionAPI): void {
   pi.events.on("codex-account-swap:changed", () => {
     accountChanged();
   });
-  pi.on("model_select", (event, ctx) => {
-    if (
-      usageProvider(event.previousModel?.provider) !==
-      usageProvider(event.model.provider)
-    ) {
-      startSession(ctx);
-      return;
-    }
-    requestRender();
+  pi.on("model_select", (_event, ctx) => {
+    modelChanged(ctx);
   });
   pi.on("thinking_level_select", () => {
     requestRender();
@@ -829,7 +705,7 @@ export default function (pi: ExtensionAPI): void {
     stopSession();
     accountChanged = () => undefined;
     requestRender = () => undefined;
-    refreshLimits = () => Promise.resolve();
+    modelChanged = () => undefined;
     refreshPlan = () => Promise.resolve();
     updatePromptCache = () => undefined;
   });
@@ -837,9 +713,6 @@ export default function (pi: ExtensionAPI): void {
     if (ctx.mode !== "tui" || event.message.role !== "assistant") return;
     const usage = readPromptCache(event.message);
     if (usage !== undefined) updatePromptCache(usage);
-  });
-  pi.on("turn_end", () => {
-    refreshLimits().catch(reportUsageRefreshError);
   });
   pi.on("session_tree", (_event, ctx) => {
     if (ctx.mode !== "tui") return;
@@ -862,14 +735,12 @@ export default function (pi: ExtensionAPI): void {
     stopSession();
     accountChanged = () => undefined;
     requestRender = () => undefined;
-    refreshLimits = () => Promise.resolve();
+    modelChanged = () => undefined;
     refreshPlan = () => Promise.resolve();
     updatePromptCache = () => undefined;
     if (ctx.mode !== "tui") return;
-    const provider = usageProvider(ctx.model?.provider);
-    accountChanged = () => {
-      if (provider === CODEX_PROVIDER) startSession(ctx);
-    };
+    let currentContext = ctx;
+    let usageProvider = footerUsageProvider(ctx);
     const controller = new AbortController();
     const isStopped = (): boolean => controller.signal.aborted;
     let renderSession: () => void = () => undefined;
@@ -878,24 +749,34 @@ export default function (pi: ExtensionAPI): void {
       renderSession();
     };
     let state: FooterState = {
-      balance: { status: "loading" },
       plan: { status: "loading" },
       promptCache: latestPromptCache(ctx),
-      usage: { status: "loading" },
+      usage: undefined,
     };
     updatePromptCache = (promptCache) => {
       if (isStopped()) return;
       state = { ...state, promptCache };
       render();
     };
-    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
-    let refreshInFlight = false;
     let planReadVersion = 0;
     let unsubscribeBranch: () => void = () => undefined;
+    let unsubscribeUsage: () => void = () => undefined;
+    const bindUsage = (): void => {
+      if (isStopped()) return;
+      unsubscribeUsage();
+      unsubscribeUsage = subscribeFooterUsage(
+        currentContext,
+        usageProvider,
+        (usage) => {
+          state = { ...state, usage };
+          render();
+        },
+      );
+    };
     const stop = (): void => {
       if (isStopped()) return;
       controller.abort();
-      if (refreshTimer !== undefined) clearTimeout(refreshTimer);
+      unsubscribeUsage();
       unsubscribeBranch();
     };
     stopSession = stop;
@@ -910,14 +791,6 @@ export default function (pi: ExtensionAPI): void {
       if (reportedErrors.has(key)) return;
       reportedErrors.add(key);
       logStatusError(module, operation, error).catch(warnLoggingFailure);
-    };
-
-    const scheduleRefresh = (delay = USAGE_TTL_MS): void => {
-      if (isStopped()) return;
-      if (refreshTimer !== undefined) clearTimeout(refreshTimer);
-      refreshTimer = setTimeout(() => {
-        refresh().catch(reportUsageRefreshError);
-      }, delay);
     };
 
     const refreshPlanForSession = async (): Promise<void> => {
@@ -935,98 +808,33 @@ export default function (pi: ExtensionAPI): void {
 
     refreshPlan = refreshPlanForSession;
 
-    const refreshCached = async <T>(
-      module: string,
-      schema: z.ZodType<T>,
-      resolveSource: () => Promise<UsageSource<T>>,
-      apply: (value: ModuleState<T>) => void,
-    ): Promise<void> => {
-      if (isStopped() || refreshInFlight) return;
-      refreshInFlight = true;
-      if (refreshTimer !== undefined) clearTimeout(refreshTimer);
-      let refreshDelay = USAGE_TTL_MS;
-      try {
-        const source = await resolveSource();
-        if (isStopped()) return;
-        const usage = await readUsage({
-          schema,
-          signal: controller.signal,
-          source,
-          ttlMs: USAGE_TTL_MS,
-        });
-        if (isStopped()) return;
-        refreshDelay = Math.max(0, usage.refreshAt - Date.now());
-        if (usage.value !== undefined)
-          apply({ status: "success", value: usage.value });
-        else if (usage.rateLimited)
-          apply({ message: `${module} rate limited`, status: "error" });
-      } catch (error) {
-        if (isStopped()) return;
-        await reportStatusError(module, "refresh", error);
-        if (isStopped()) return;
-        apply({ message: `${module} refresh failed`, status: "error" });
-      } finally {
-        refreshInFlight = false;
-        scheduleRefresh(refreshDelay);
-      }
-    };
-
-    const setUsage = (usage: ModuleState<UsageLimits>): void => {
-      state = { ...state, usage };
-      render();
-    };
-
-    const setBalance = (balance: ModuleState<Balance>): void => {
-      state = { ...state, balance };
-      render();
-    };
-
-    const deepseekBalanceSource = async (): Promise<UsageSource<Balance>> => {
-      const account = await resolveAccount(ctx.modelRegistry);
-      if (account === undefined) throw new Error(missingKeyMessage);
-      return balanceSource(account);
-    };
-
-    const refresh = (): Promise<void> => {
-      switch (provider) {
-        case CLAUDE_PROVIDER:
-          return refreshCached(
-            "claude-usage",
-            usageLimitsSchema,
-            () => claudeUsageSource(ctx.modelRegistry),
-            setUsage,
-          );
-        case DEEPSEEK_PROVIDER:
-          return refreshCached(
-            "balance",
-            balanceSchema,
-            deepseekBalanceSource,
-            setBalance,
-          );
-        default:
-          return refreshCached(
-            "usage",
-            codexUsageLimitsSchema,
-            () => codexUsageSource(ctx),
-            setUsage,
-          );
-      }
-    };
-
-    refreshLimits = refresh;
     ctx.ui.setFooter((tui, theme, footerData) => {
       renderSession = () => {
         tui.requestRender();
       };
       requestRender = render;
       unsubscribeBranch = footerData.onBranchChange(render);
+      modelChanged = (context) => {
+        currentContext = context;
+        const provider = footerUsageProvider(context);
+        if (provider === usageProvider) {
+          render();
+          return;
+        }
+        usageProvider = provider;
+        bindUsage();
+      };
+      accountChanged = () => {
+        if (usageProvider === CODEX_PROVIDER) bindUsage();
+      };
+      bindUsage();
       return {
         dispose: stop,
         invalidate: () => undefined,
         render: (width) => {
           const extensionStatuses = footerData.getExtensionStatuses();
           return renderFooter(
-            ctx,
+            currentContext,
             theme,
             state,
             width,
@@ -1038,7 +846,6 @@ export default function (pi: ExtensionAPI): void {
       };
     });
 
-    refresh().catch(reportUsageRefreshError);
     refreshPlanForSession().catch(reportPlanReadError);
   };
 

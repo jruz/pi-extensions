@@ -1,9 +1,12 @@
 import { z } from "zod";
 import {
-  rateLimitFailure,
   type UsageFetchResult,
   type UsageSource,
 } from "../shared/usage-cache.ts";
+import {
+  requestUsage,
+  usageFailureMessage,
+} from "../shared/usage-service-request.ts";
 import type { DeepSeekAccount } from "./account.ts";
 import { DEEPSEEK_PROVIDER } from "./config.ts";
 
@@ -33,21 +36,14 @@ type BalanceInfo = z.infer<typeof BalanceInfoSchema>;
 const requestBalance = async (
   { apiKey, baseUrl }: DeepSeekAccount,
   signal: AbortSignal | undefined,
-): Promise<UsageFetchResult<Balance>> => {
-  const timeout = AbortSignal.timeout(BALANCE_TIMEOUT_MS);
-  const requestSignal =
-    signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
-  const response = await fetch(`${baseUrl}/user/balance`, {
+): Promise<UsageFetchResult<Balance>> =>
+  requestUsage({
     headers: { Authorization: `Bearer ${apiKey}` },
-    signal: requestSignal,
+    schema: balanceSchema,
+    ...(signal === undefined ? {} : { signal }),
+    timeoutMs: BALANCE_TIMEOUT_MS,
+    url: `${baseUrl}/user/balance`,
   });
-  const rateLimited = rateLimitFailure(response);
-  if (rateLimited !== undefined) return { error: rateLimited, success: false };
-  if (!response.ok)
-    throw new Error(`balance request failed: ${response.status}`);
-  const body: unknown = await response.json();
-  return { data: balanceSchema.parse(body), success: true };
-};
 
 export const fetchBalance = async (
   account: DeepSeekAccount,
@@ -55,8 +51,7 @@ export const fetchBalance = async (
 ): Promise<Balance> => {
   const result = await requestBalance(account, signal);
   if (result.success) return result.data;
-  const retryAt = new Date(result.error.retryAt).toISOString();
-  throw new Error(`balance request rate limited until ${retryAt}`);
+  throw new Error(`balance ${usageFailureMessage(result.error)}`);
 };
 
 export const balanceSource = (

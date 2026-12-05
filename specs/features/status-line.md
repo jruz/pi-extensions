@@ -8,7 +8,11 @@ The footer displays session status. Failure presentation applies to every module
 
 THE footer SHALL render plan-window modules for Codex and Claude.
 
-WHEN the active provider is Anthropic, THE footer SHALL use Pi's Anthropic OAuth credential to fetch Claude usage.
+WHEN the active provider is Anthropic, THE usage service SHALL use Pi's Anthropic OAuth credential to fetch Claude usage.
+
+WHERE Anthropic authentication uses an API key, THE usage service SHALL supply empty Claude windows without requesting OAuth usage.
+
+WHERE the active provider is neither Anthropic nor DeepSeek, THE usage service SHALL select the Codex companion.
 
 THE Claude windows SHALL show remaining quota and reset time.
 
@@ -30,29 +34,93 @@ THE spend estimate SHALL use 01:00-04:00 and 06:00-10:00 UTC on weekdays as peak
 
 The estimate does not account for DeepSeek's Chinese public holiday exceptions.
 
-THE `Balance` module SHALL request `GET /user/balance`.
-
-WHEN model selection switches to DeepSeek, THE footer SHALL refresh the balance immediately.
+WHEN a DeepSeek subscription starts, THE usage service SHALL resolve the balance snapshot immediately.
 
 THE `Balance` module SHALL prefix the reported total with the symbol for the reported currency.
 
 IF the balance response reports `is_available` as false, THEN THE `Balance` module SHALL display `unavailable` in the error color.
 
-## Shared usage cache
+## Usage subscriptions
 
-THE `5h`, `7d`, and `Balance` modules SHALL read provider responses through one cache shared by every Pi process.
+THE footer SHALL consume renderable usage snapshots through a read-only subscription.
 
-THE shared cache SHALL keep a separate entry for each provider, credential, and endpoint.
+WHEN the footer mounts in TUI mode, THE footer SHALL subscribe for its current model context.
 
-THE shared cache SHALL reuse a response for 30 seconds.
+WHEN the model context changes to another usage source, THE footer SHALL replace its usage subscription.
 
-WHILE another process refreshes an entry, THE footer SHALL wait for that refresh instead of sending its own request.
+WHEN the model changes within one usage source, THE footer SHALL keep its usage subscription.
 
-WHEN a provider responds with HTTP 429 and a `Retry-After` header, THE shared cache SHALL suspend requests for that entry in every process until the indicated time.
+WHEN the selected Codex account changes, THE footer SHALL replace its Codex companion subscription.
 
-WHILE requests are suspended by a rate limit, THE footer SHALL keep rendering the last cached response.
+WHEN the footer is disposed, THE footer SHALL unsubscribe from usage.
 
-IF a rate-limited entry has no cached response, THEN THE module SHALL display `err`.
+WHEN the session shuts down, THE footer SHALL unsubscribe from usage.
+
+WHERE Pi is not in TUI mode, THE status line SHALL perform no usage work.
+
+WHEN a session turn ends, THE footer SHALL leave usage scheduling unchanged.
+
+WHEN a subscription ends, THE usage service SHALL stop scheduling work for that subscription.
+
+WHEN a subscription ends during a shared refresh, THE usage service SHALL finish recording the refresh decision without publishing to that subscriber.
+
+WHEN the service discovers a different usage identity, THE service SHALL clear the previous identity's snapshot before delivering another result.
+
+## Shared usage decisions
+
+THE local usage service SHALL coordinate through the shared store without a daemon.
+
+THE shared store SHALL isolate entries by provider, credential, and endpoint.
+
+THE usage service SHALL reuse successful responses for 30 seconds.
+
+WHILE another process refreshes an identity, THE usage service SHALL wait for the shared decision instead of sending a duplicate request.
+
+WHEN a refresh settles, THE usage service SHALL atomically persist its decision before releasing the identity lock.
+
+WHILE a process owns the identity lock, THE usage service SHALL prevent other processes from taking ownership while it is alive.
+
+IF a provider responds with HTTP 401, THEN THE usage service SHALL stop upstream polling for that identity.
+
+WHILE upstream polling is blocked, THE usage service SHALL continue checking for a credential change.
+
+WHEN checking Codex or Claude credentials, THE usage service SHALL use the OAuth credential already stored by Pi.
+
+THE usage service SHALL NOT refresh OAuth credentials.
+
+IF Pi has no usable stored OAuth credential for a subscription, THEN THE usage service SHALL wait for Pi to provide one.
+
+IF a provider responds with HTTP 429 carrying a usable `Retry-After`, THEN THE usage service SHALL suspend requests for that identity until the indicated time.
+
+THE usage service SHALL accept both delay seconds and valid HTTP dates in `Retry-After`.
+
+WHEN the service records a rate-limit cooldown, THE shared store SHALL preserve the cooldown timestamp for Pi sessions running the previous extension version.
+
+WHILE a rate-limit decision is active, THE footer SHALL display the last cached response for that identity when available.
+
+IF a rate-limited identity has no cached response, THEN THE footer SHALL display `err`.
+
+IF a provider request fails transiently, THEN THE usage service SHALL apply capped exponential backoff shared by all subscribers for that identity.
+
+WHEN an upstream request fails, THE usage service SHALL log the failure only from the process that attempted the request.
+
+WHEN a Codex or DeepSeek usage endpoint redirects within its origin, THE usage service SHALL follow a bounded number of redirects.
+
+THE usage service SHALL NOT forward credential headers to a different origin.
+
+## Usage lifecycle model
+
+A subscription binds a session to a provider source. Its snapshots are loading, data, or error values. It resolves the identity, reads the shared decision, then publishes a snapshot.
+
+A timer checks for updated credentials while subscribed. Unsubscribing clears the timer without cancelling an admitted request. An ended subscription cannot publish into a replacement binding.
+
+The usage identity derives from the provider, endpoint, and resolved credentials. A shared decision is missing, fresh, rate-limited, backed off, or blocked. When the decision expires, the identity lock admits one request.
+
+Success resets the failure streak. A rate limit retains the last successful value.
+
+Authorization rejection blocks that identity indefinitely. A credential change binds to a different identity.
+
+Transport failures, timeouts, 5xx, and 429 without usable timing enter backoff. Invalid payloads are errors, not usage data.
 
 ## Prompt cache
 

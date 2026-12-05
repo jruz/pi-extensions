@@ -12,11 +12,11 @@ import {
   modelColor,
   modelNameParts,
   parsePlanProgress,
-  parseUsageLimits,
   renderProgressBar,
   renderColoredBar,
   renderPlanLine,
 } from "./status-line.ts";
+import { parseUsageLimits } from "./status-line/usage.ts";
 
 describe("Pi log path", () => {
   test("uses XDG_STATE_HOME when configured", () => {
