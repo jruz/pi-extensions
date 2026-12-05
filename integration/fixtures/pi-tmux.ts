@@ -51,6 +51,17 @@ export const withPiTmux = async (
       await tmux("kill-server");
     }
   };
+  const closeAfterFailure = async (error: unknown) => {
+    try {
+      await close();
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        "Pi test and tmux teardown failed",
+        { cause: cleanupError },
+      );
+    }
+  };
   try {
     await writeFile(config, "set -g remain-on-exit on\n");
     await tmux(
@@ -87,9 +98,11 @@ export const withPiTmux = async (
           await key("Enter");
         },
       });
-    } finally {
-      await close();
+    } catch (error) {
+      await closeAfterFailure(error);
+      throw error;
     }
+    await close();
   } finally {
     await rm(directory, { force: true, recursive: true });
   }

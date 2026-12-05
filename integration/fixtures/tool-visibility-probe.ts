@@ -1,4 +1,4 @@
-import { setTimeout } from "node:timers/promises";
+import { EventEmitter, once } from "node:events";
 import {
   fauxAssistantMessage,
   fauxProvider,
@@ -31,16 +31,41 @@ export default function fixture(pi: ExtensionAPI): void {
     },
   ]);
   pi.registerProvider(faux.provider);
+  const streamControl = new EventEmitter();
+  const statusKey = "tool-visibility-probe";
+  pi.on("session_start", (_event, ctx) => {
+    ctx.ui.setStatus(statusKey, "Fixture ready");
+  });
+  pi.on("agent_start", (_event, ctx) => {
+    ctx.ui.setStatus(statusKey, undefined);
+  });
+  pi.on("agent_settled", (_event, ctx) => {
+    ctx.ui.setStatus(statusKey, "Fixture settled");
+  });
+  pi.on("tool_execution_update", (event, ctx) => {
+    if (event.toolName === "fixture") {
+      ctx.ui.setStatus(statusKey, "Fixture streaming");
+    }
+  });
+  pi.registerShortcut("f8", {
+    description: "Complete the fixture tool",
+    handler: () => {
+      streamControl.emit("complete");
+    },
+  });
   pi.registerTool({
     description: "Stream a test result",
     execute: async (_id, _args, signal, update, ctx) => {
-      ctx.ui.setStatus("stream-test", "Fixture streaming");
+      const completion = once(streamControl, "complete", { signal });
       update?.({
         content: [{ text: "Fixture partial", type: "text" }],
         details: undefined,
       });
-      await setTimeout(450, undefined, { signal });
-      ctx.ui.setStatus("stream-test", undefined);
+      try {
+        await completion;
+      } finally {
+        ctx.ui.setStatus(statusKey, undefined);
+      }
       return {
         content: [{ text: "Fixture payload", type: "text" }],
         details: undefined,
