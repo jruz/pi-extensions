@@ -569,6 +569,75 @@ describe("status line lifecycle", () => {
     expect(runtime.errors).not.toHaveBeenCalled();
   });
 
+  it("fills the 5h bar with quota details when Codex starts reporting both quotas", async () => {
+    const runtime = await setup("openai-codex");
+    const resetsAt = Math.floor(Date.now() / 1000) + 3600;
+    const response = Response.json({
+      rate_limit: {
+        primary_window: {
+          limit_window_seconds: 604_800,
+          reset_at: resetsAt,
+          used_percent: 28,
+        },
+        secondary_window: null,
+      },
+    });
+    fetchMock.mockResolvedValueOnce(response);
+    await runtime.start("tui");
+    await vi.waitFor(() => {
+      const rendered = renderFooter(runtime.footers);
+      const footer = stripVTControlCharacters(rendered);
+      expect(footer).toMatch(/5h: ─{10}$/mu);
+      expect(footer).toMatch(/7d:.*72% \(1h\)/u);
+    });
+
+    const bothWindows = Response.json({
+      rate_limit: {
+        primary_window: {
+          limit_window_seconds: 18_000,
+          reset_at: resetsAt,
+          used_percent: 100,
+        },
+        secondary_window: {
+          limit_window_seconds: 604_800,
+          reset_at: resetsAt,
+          used_percent: 40,
+        },
+      },
+    });
+    fetchMock.mockResolvedValueOnce(bothWindows);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => {
+      const rendered = renderFooter(runtime.footers);
+      const footer = stripVTControlCharacters(rendered);
+      expect(footer).toMatch(/5h:.*\b0% \(1h\)/u);
+      expect(footer).toMatch(/7d:.*60% \(1h\)/u);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("corrects a weekly-only Codex quota cached under 5h", async () => {
+    const runtime = await setup("openai-codex");
+    const identity = codexIdentity("synthetic-test-token");
+    await seedUsageCache(identity, {
+      snapshot: {
+        fetchedAt: Date.now(),
+        value: {
+          fiveHour: { remainingPercent: 72, windowMinutes: 10_080 },
+          weekly: {},
+        },
+      },
+    });
+    await runtime.start("tui");
+    await vi.waitFor(() => {
+      const rendered = renderFooter(runtime.footers);
+      const footer = stripVTControlCharacters(rendered);
+      expect(footer).toMatch(/5h: ─{10}$/mu);
+      expect(footer).toMatch(/7d:.*72%/u);
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("keeps cached Claude usage rendered while rate limited", async () => {
     const runtime = await setup("anthropic");
     const token = "sk-ant-oat-synthetic";
@@ -852,7 +921,8 @@ describe("status line lifecycle", () => {
       const rendered = renderFooter(runtime.footers);
       const footer = stripVTControlCharacters(rendered);
       expect(footer).toContain("Account: Claude");
-      expect(footer).toMatch(/5h:.*--/u);
+      expect(footer).toMatch(/5h: ─{10}$/mu);
+      expect(footer).toMatch(/7d: ─{10}$/mu);
     });
     expect(runtime.auth).toHaveBeenCalledWith("anthropic");
     expect(fetchMock).not.toHaveBeenCalled();

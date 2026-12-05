@@ -12,9 +12,11 @@ WHEN the active provider is Anthropic, THE footer SHALL use Pi's Anthropic OAuth
 
 THE Claude windows SHALL show remaining quota and reset time.
 
-IF Claude subscription usage does not apply or a window is missing, THEN THE footer SHALL show that window as unavailable.
-
 THE plan-window modules SHALL be labelled `5h` and `7d`.
+
+WHEN the footer displays Codex usage, THE footer SHALL match each window to its label by the reported duration.
+
+IF reported quota data does not include usage for a window, THEN THE footer SHALL display only that window's label and an empty progress bar.
 
 THE footer SHALL render `Spent` and `Balance` modules for the DeepSeek provider.
 

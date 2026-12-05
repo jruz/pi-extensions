@@ -72,6 +72,27 @@ const usageLimitsSchema = z
 type RateWindow = z.infer<typeof rateWindowSchema>;
 type UsageLimits = z.infer<typeof usageLimitsSchema>;
 
+const unavailableWindow: RateWindow = Object.freeze({
+  remainingPercent: undefined,
+  resetsAt: undefined,
+  windowMinutes: undefined,
+});
+
+const codexWindowsByDuration = (
+  windows: readonly (RateWindow | null | undefined)[],
+): UsageLimits => ({
+  fiveHour:
+    windows.find((window) => window?.windowMinutes === 300) ??
+    unavailableWindow,
+  weekly:
+    windows.find((window) => window?.windowMinutes === 10_080) ??
+    unavailableWindow,
+});
+
+const codexUsageLimitsSchema = usageLimitsSchema.transform(
+  ({ fiveHour, weekly }) => codexWindowsByDuration([fiveHour, weekly]),
+);
+
 type PlanProgress = Readonly<{
   completed: number;
   total: number;
@@ -240,45 +261,38 @@ const readPlanProgress = async (cwd: string): Promise<PlanState> => {
   }
 };
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null;
+const codexWindowSchema = z
+  .object({
+    limit_window_seconds: z.number(),
+    reset_at: z.number(),
+    used_percent: z.number(),
+  })
+  .readonly()
+  .transform((window): RateWindow => ({
+    remainingPercent: 100 - window.used_percent,
+    resetsAt: window.reset_at,
+    windowMinutes: window.limit_window_seconds / 60,
+  }))
+  .nullish();
 
-const readNumber = (record: Record<string, unknown>, key: string): number => {
-  const value = record[key];
-  if (typeof value !== "number")
-    throw new Error(`usage field is not a number: ${key}`);
-  return value;
-};
-
-const readWindow = (value: unknown): RateWindow => {
-  if (value === null || value === undefined)
-    return {
-      remainingPercent: undefined,
-      resetsAt: undefined,
-      windowMinutes: undefined,
-    };
-  if (!isRecord(value)) throw new Error("usage window is not an object");
-  const usedPercent = readNumber(value, "used_percent");
-  const windowSeconds = readNumber(value, "limit_window_seconds");
-  const resetsAt = readNumber(value, "reset_at");
-  const windowMinutes = windowSeconds / 60;
-  return {
-    remainingPercent: 100 - usedPercent,
-    resetsAt,
-    windowMinutes,
-  };
-};
+const codexUsageResponseSchema = z
+  .object({
+    rate_limit: z
+      .object({
+        primary_window: codexWindowSchema,
+        secondary_window: codexWindowSchema,
+      })
+      .readonly()
+      .nullish(),
+  })
+  .readonly();
 
 export const parseUsageLimits = (value: unknown): UsageLimits => {
-  if (!isRecord(value)) throw new Error("usage response is not an object");
-  const rateLimit = value["rate_limit"];
-  if (rateLimit === null || rateLimit === undefined)
-    return { fiveHour: readWindow(undefined), weekly: readWindow(undefined) };
-  if (!isRecord(rateLimit))
-    throw new Error("usage rate limit is not an object");
-  const primaryWindow = readWindow(rateLimit["primary_window"]);
-  const secondaryWindow = readWindow(rateLimit["secondary_window"]);
-  return { fiveHour: primaryWindow, weekly: secondaryWindow };
+  const { rate_limit: rateLimit } = codexUsageResponseSchema.parse(value);
+  return codexWindowsByDuration([
+    rateLimit?.primary_window,
+    rateLimit?.secondary_window,
+  ]);
 };
 
 export const formatDuration = (resetsAt: number, now = Date.now()): string => {
@@ -465,6 +479,10 @@ const renderUsage = (
   window: RateWindow | undefined,
 ): string => {
   const percent = window?.remainingPercent;
+  const color = usageBarColor(percent);
+  const bar = coloredBar(theme, percent, color);
+  const labelAndBar = `${theme.fg("muted", `${label}:`)} ${bar}`;
+  if (state.status === "success" && percent === undefined) return labelAndBar;
   const details = (() => {
     if (state.status === "error") return theme.fg("error", "err");
     if (state.status !== "success" || !window) return theme.fg("text", "...");
@@ -472,9 +490,7 @@ const renderUsage = (
       window.resetsAt === undefined ? "--" : formatDuration(window.resetsAt);
     return `${formatPercent(percent).padStart(3)} (${resetsIn})`;
   })();
-  const color = usageBarColor(percent);
-  const bar = coloredBar(theme, percent, color);
-  return `${theme.fg("muted", `${label}:`)} ${bar} ${details}`;
+  return `${labelAndBar} ${details}`;
 };
 
 type FooterTheme = Parameters<
@@ -990,7 +1006,7 @@ export default function (pi: ExtensionAPI): void {
         default:
           return refreshCached(
             "usage",
-            usageLimitsSchema,
+            codexUsageLimitsSchema,
             () => codexUsageSource(ctx),
             setUsage,
           );

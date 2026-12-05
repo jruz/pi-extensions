@@ -267,7 +267,7 @@ describe("status line formatting", () => {
         windowMinutes: undefined,
       },
     });
-    expect(parseInvalidPayload).toThrow("usage rate limit is not an object");
+    expect(parseInvalidPayload).toThrow(/rate_limit/u);
     expect(duration).toBe("1h");
   });
 
