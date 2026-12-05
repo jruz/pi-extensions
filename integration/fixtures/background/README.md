@@ -155,13 +155,13 @@ These are selected v1 policies for production review, not a claim that the proto
 
 All action objects reject unknown properties. Every listed field is required; no omitted limit or configuration silently selects a default.
 
-| Action | Fields |
+| Action  | Fields                                                                                                                                    |
 | ------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ----- | -------- |
-| `start` | `action: "start"`, `name: string` (1–80 characters), `command: string` (1–16384 UTF-8 bytes) |
-| `list` | `action: "list"` |
-| `logs` | `action: "logs"`, `id: string`, `cursor: number` (nonnegative safe byte offset), `maxBytes: number` (1–65536), `maxLines: number` (1–500) |
+| `start` | `action: "start"`, `name: string` (1–80 characters), `command: string` (1–16384 UTF-8 bytes)                                              |
+| `list`  | `action: "list"`                                                                                                                          |
+| `logs`  | `action: "logs"`, `id: string`, `cursor: number` (nonnegative safe byte offset), `maxBytes: number` (1–65536), `maxLines: number` (1–500) |
 | `input` | `action: "input"`, `id: string`, `input: { kind: "text", text: string }` (1–4096 UTF-8 bytes) or `{ kind: "key", key: "Enter"             | "C-c" | "C-d" }` |
-| `stop` | `action: "stop"`, `id: string` |
+| `stop`  | `action: "stop"`, `id: string`                                                                                                            |
 
 Text is literal and does not imply Enter; Ctrl-D is a PTY key, not a promise of arbitrary stream EOF. The fixture exits on an empty canonical line; other programs may handle it differently.
 
