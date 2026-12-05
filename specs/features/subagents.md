@@ -115,6 +115,10 @@ WHEN a role is spawned, THE tool SHALL validate that role's settings independent
 }
 ```
 
+WHEN a reviewer is spawned, THE tool SHALL append the current contents of `reviewer.md` in Pi’s agent directory to its system prompt.
+
+IF `reviewer.md` is missing, unreadable, or blank, THEN THE tool SHALL report the file path without starting the reviewer.
+
 THE existing flat configuration SHALL remain valid for workers only.
 
 WHEN a legacy spawn omits the role, THE tool SHALL start a worker.

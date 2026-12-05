@@ -11,6 +11,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { lastTurnFailed } from "../shared/settled-turn.ts";
 import {
+  readReviewerPrompt,
   readSubagentConfig,
   type ConfigError,
   type SubagentConfig,
@@ -54,20 +55,11 @@ const createWorker = async (
   model: Model<string>,
   thinkingLevel: SubagentConfig["thinkingLevel"],
   role: SubagentRole,
+  rolePrompt: string,
 ): Promise<Worker> => {
   const resourceLoader = new DefaultResourceLoader({
     agentDir,
-    appendSystemPromptOverride: (base) => [
-      ...base,
-      role === "worker"
-        ? instructions
-        : [
-            "You are a reviewer reporting to the parent agent.",
-            "Review the supplied diff against the supplied acceptance criteria. Do not edit or accept work.",
-            "Report no blocking findings, changes requested, or unable to verify. Support findings with file and line evidence.",
-            "If blocked on a decision, use request_input to ask the parent agent.",
-          ].join("\n"),
-    ],
+    appendSystemPromptOverride: (base) => [...base, rolePrompt],
     cwd,
     noExtensions: true,
   });
@@ -165,6 +157,11 @@ export const openWorker = async (
   const agentDir = getAgentDir();
   const config = await readSubagentConfig(agentDir, role);
   if (!config.success) return config;
+  const prompt =
+    role === "reviewer"
+      ? await readReviewerPrompt(agentDir)
+      : { data: instructions, success: true as const };
+  if (!prompt.success) return prompt;
   const { model: modelId, provider, thinkingLevel } = config.data;
   const modelRuntime = await createRuntime();
   const model = modelRuntime.getModel(provider, modelId);
@@ -180,6 +177,7 @@ export const openWorker = async (
     model,
     thinkingLevel,
     role,
+    prompt.data,
   );
   return { data: worker, success: true };
 };

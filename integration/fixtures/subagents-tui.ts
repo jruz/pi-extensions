@@ -140,6 +140,8 @@ export default function subagentsFixture(pi: ExtensionAPI) {
       },
     });
     await writeFile(path, config);
+    const reviewerPath = join(agentDir, "reviewer.md");
+    await writeFile(reviewerPath, "Review only the supplied diff.");
   });
   registerSubagents(pi, (cwd, role) =>
     openWorker(cwd, role, async () => {

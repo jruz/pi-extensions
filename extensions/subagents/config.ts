@@ -42,6 +42,37 @@ export type ConfigResult =
   | Readonly<{ success: true; data: SubagentConfig }>
   | Readonly<{ success: false; error: ConfigError }>;
 
+const reviewerPromptSchema = z
+  .string()
+  .refine((text) => text.trim().length > 0);
+
+type ReviewerPromptResult =
+  | Readonly<{ success: true; data: string }>
+  | Readonly<{ success: false; error: ConfigError }>;
+
+export const readReviewerPrompt = async (
+  agentDir: string,
+): Promise<ReviewerPromptResult> => {
+  const path = join(agentDir, "reviewer.md");
+  const text = await readFile(path, "utf8").catch((error: unknown) => error);
+  if (typeof text !== "string")
+    return {
+      error: { code: "config-read", detail: String(text), path },
+      success: false,
+    };
+  const prompt = reviewerPromptSchema.safeParse(text);
+  if (!prompt.success)
+    return {
+      error: {
+        code: "config-invalid",
+        detail: "Reviewer instructions are blank",
+        path,
+      },
+      success: false,
+    };
+  return { data: prompt.data, success: true };
+};
+
 const configKeySchema = z.string();
 const configValueSchema = z.unknown();
 const configObjectSchema = z.record(configKeySchema, configValueSchema);
