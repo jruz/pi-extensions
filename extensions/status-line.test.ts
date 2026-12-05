@@ -57,8 +57,8 @@ describe("status line formatting", () => {
     const astra = modelColor("gpt-5.6-astra");
     const other = modelColor("gpt-5.6-other");
     const extended = modelColor("gpt-5.6-terra-extra");
-    expect(terra).toBe("warning");
-    expect(sol).toBe("error");
+    expect(terra).toBe("accent");
+    expect(sol).toBe("warning");
     expect(astra).toBe("error");
     expect(other).toBe("purple");
     expect(extended).toBe("purple");
@@ -149,13 +149,13 @@ describe("status line formatting", () => {
     const futureGpt = modelNameParts("gpt-6-astra");
     const claude = modelNameParts("claude");
     expect(terra).toEqual({
-      color: "warning",
+      color: "accent",
       prefix: "gpt-5.6-",
       suffix: "terra",
       trailing: "",
     });
     expect(sol).toEqual({
-      color: "error",
+      color: "warning",
       prefix: "gpt-5.6-",
       suffix: "sol",
       trailing: "",

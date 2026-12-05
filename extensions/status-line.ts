@@ -238,9 +238,9 @@ const CLAUDE_OPUS = "opus";
 export const modelColor = (model: string, provider?: string): ModelColor => {
   if (provider === CLAUDE_PROVIDER && model.includes(CLAUDE_OPUS))
     return "warning";
-  if (model.endsWith("-terra")) return "warning";
+  if (model.endsWith("-terra")) return "accent";
   if (model.endsWith("-luna")) return "accent";
-  if (model.endsWith("-sol")) return "error";
+  if (model.endsWith("-sol")) return "warning";
   if (model.endsWith("-astra")) return "error";
   if (model.includes("vision")) return "purple";
   if (model.endsWith("-flash")) return "accent";
