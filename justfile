@@ -34,3 +34,6 @@ tools-report *ARGS:
 
 mermaid-preview:
     nu scripts/mermaid-preview.nu
+
+git-hooks:
+    git config --local core.hooksPath .githooks
