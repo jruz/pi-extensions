@@ -79,11 +79,15 @@ const failedOutcome = z
 const inputOutcome = z
   .object({ ...sharedOutcome, question: z.string(), state: inputState })
   .readonly();
+const stoppedOutcome = z
+  .object({ ...sharedOutcome, state: z.literal("context-stop") })
+  .readonly();
 const outcomeVariants: readonly [
   typeof reviewOutcome,
   typeof failedOutcome,
   typeof inputOutcome,
-] = [reviewOutcome, failedOutcome, inputOutcome];
+  typeof stoppedOutcome,
+] = [reviewOutcome, failedOutcome, inputOutcome, stoppedOutcome];
 const outcome = z.discriminatedUnion("state", outcomeVariants);
 
 const working = z.object({
@@ -97,6 +101,7 @@ const statusWorker = z
   .object({
     details: replies,
     summary: z.string(),
+    tone: z.enum(["text", "warning", "error"]),
   })
   .readonly();
 const statusWorkers = z.array(statusWorker).readonly();
@@ -127,6 +132,8 @@ const workingCard = (
 
 const errors = {
   "closed-during-start": "The agent was closed during startup.",
+  "context-stopped":
+    "This worker stopped at the context limit. Assign a fresh worker.",
   "no-worker": "Unknown agent ID.",
   "not-streaming":
     "The agent is between streaming turns. Feedback was not queued. Check status before retrying.",
@@ -147,6 +154,7 @@ const startupError = (error: OpenError): string => {
 const runtimeError = (error: RuntimeError): string => {
   switch (error.code) {
     case "closed-during-start":
+    case "context-stopped":
     case "no-worker":
     case "not-streaming":
       return errors[error.code];
@@ -161,7 +169,7 @@ const result = (text: string, isError = false, details?: unknown) => ({
   isError,
 });
 
-const summarize = (status: SubagentStatus): string => {
+const summarizeState = (status: SubagentStatus): string => {
   const name = `Subagent #${status.id} (${status.role})`;
   switch (status.state) {
     case "opening":
@@ -172,19 +180,41 @@ const summarize = (status: SubagentStatus): string => {
       return `${name} needs input`;
     case "review":
       return `${name} is ready for review.`;
+    case "context-stop":
+      return `${name} stopped at the context limit.`;
     case "failed":
       return `${name}'s turn failed: ${status.error}`;
   }
 };
 
-const describe = (status: SubagentStatus): string => {
-  const summary = summarize(status);
+const summarize = (status: SubagentStatus): string => {
+  const summary = summarizeState(status);
+  if (status.state === "opening" || status.context === undefined)
+    return summary;
+  const { percent, level } = status.context;
+  const roundedRemaining = Math.round(100 - percent);
+  const remaining = Math.max(0, roundedRemaining);
+  const warning = level === "warning" ? " (warning)" : "";
+  return `${summary} Context: ${remaining}% remaining${warning}.`;
+};
+
+const describe = (status: SubagentStatus, showContext = true): string => {
+  const summary = showContext ? summarize(status) : summarizeState(status);
   switch (status.state) {
     case "opening":
     case "running":
       return summary;
     case "input":
-      return [`${summary}: ${status.question}`, ...status.replies].join("\n");
+      return [
+        `${summarizeState(status)}: ${status.question}`,
+        ...(showContext && status.context !== undefined ? [summary] : []),
+        ...status.replies,
+      ].join("\n");
+    case "context-stop":
+      return [
+        `${summary} Assign a fresh worker using PLAN.md and the workspace.`,
+        ...status.replies,
+      ].join("\n");
     case "review":
       return [
         status.role === "worker"
@@ -198,13 +228,21 @@ const describe = (status: SubagentStatus): string => {
 };
 
 const statusRows = (
-  { details, summary }: z.infer<typeof statusWorker>,
+  { details, summary, tone }: z.infer<typeof statusWorker>,
   expanded: boolean,
 ): readonly CardRow[] => {
-  const row = { text: summary };
+  const row = { text: summary, tone };
   if (expanded) return [row, ...details.map((text) => ({ text }))];
   if (details.length === 0) return [row];
   return [row, expandHint];
+};
+
+const statusTone = (status: SubagentStatus) => {
+  if (status.state === "context-stop") return "error";
+  if (status.state === "opening") return "text";
+  if (status.context?.level === "stop") return "error";
+  if (status.context?.level === "warning") return "warning";
+  return "text";
 };
 
 const statusDetails = (status: SubagentStatus): readonly string[] => {
@@ -215,6 +253,7 @@ const statusDetails = (status: SubagentStatus): readonly string[] => {
     case "input":
       return [status.question, ...status.replies];
     case "review":
+    case "context-stop":
     case "failed":
       return status.replies;
   }
@@ -242,6 +281,10 @@ export const registerSubagents = (
       }
       if (data.state === "failed") {
         status = "Failed";
+        state = "failure";
+      }
+      if (data.state === "context-stop") {
+        status = "Context limit reached";
         state = "failure";
       }
       let rows: CardRow[];
@@ -285,7 +328,7 @@ export const registerSubagents = (
         return "success" in opened ? opened : { data: opened, success: true };
       },
       (report) => {
-        const text = describe(report);
+        const text = describe(report, report.state === "context-stop");
         notice(text, report);
       },
       (count) => {
@@ -321,8 +364,9 @@ export const registerSubagents = (
             const workers = status.map((worker) => ({
               details: statusDetails(worker),
               summary: summarize(worker),
+              tone: statusTone(worker),
             }));
-            const text = status.map(describe).join("\n");
+            const text = status.map((worker) => describe(worker)).join("\n");
             return result(text, false, { workers });
           }
           case "close":

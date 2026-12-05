@@ -196,10 +196,30 @@ describe("status line formatting", () => {
   });
 
   test("colors context usage by threshold", () => {
-    const belowWarning = contextBarColor(49);
-    const warningStart = contextBarColor(50);
-    const warningEnd = contextBarColor(69);
-    const errorStart = contextBarColor(70);
+    const belowWarning = contextBarColor({
+      level: "normal",
+      percent: 49.99975,
+      tokens: 199_999,
+      window: 400_000,
+    });
+    const warningStart = contextBarColor({
+      level: "warning",
+      percent: 50,
+      tokens: 200_000,
+      window: 400_000,
+    });
+    const warningEnd = contextBarColor({
+      level: "warning",
+      percent: 74.99975,
+      tokens: 299_999,
+      window: 400_000,
+    });
+    const errorStart = contextBarColor({
+      level: "stop",
+      percent: 75,
+      tokens: 300_000,
+      window: 400_000,
+    });
     const unavailable = contextBarColor(undefined);
     expect(belowWarning).toBe("success");
     expect(warningStart).toBe("warning");

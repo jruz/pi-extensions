@@ -24,7 +24,7 @@ THE delegation tool SHALL include the transcript path in model-facing output onl
 
 WHEN the parent agent sends feedback during the subagent’s streaming turn, THE delegation tool SHALL queue it as steering.
 
-WHEN the parent agent sends feedback after the subagent’s turn settles, THE delegation tool SHALL start another turn in the same subagent session.
+WHEN the parent agent sends feedback after the subagent’s turn settles below the context limit, THE delegation tool SHALL start another turn in the same subagent session.
 
 WHEN the subagent’s turn settles or requests input, THE delegation tool SHALL wake the parent agent with the subagent’s replies.
 
@@ -65,6 +65,26 @@ WHEN the parent agent answers an input request, THE delegation tool SHALL contin
 THE delegation tool SHALL report turn settlement as ready for review, not as task acceptance.
 
 WHEN the parent agent closes the worker or the parent session shuts down, THE delegation tool SHALL dispose of the worker without deleting saved messages.
+
+## Context limit
+
+WHEN the parent agent queries status, THE delegation tool SHALL report the latest context usage for each active or settled worker with known usage.
+
+WHEN the delegation tool reports context usage, THE tool SHALL show `Context: N% remaining` with the remaining share of the context budget rounded to the nearest whole percent and bounded below by zero.
+
+THE delegation tool SHALL use the [status-line context budget](status-line.md#context-budget).
+
+WHILE a worker is at the warning boundary but below the stop boundary, THE delegation tool SHALL show the warning only in status.
+
+WHEN a worker reaches the stop boundary, THE worker SHALL finish that turn's tool calls.
+
+WHEN that turn finishes, THE worker SHALL prevent subsequent model requests in its session.
+
+WHEN a worker stops at the limit, THE delegation tool SHALL send the parent one stop notice.
+
+THE delegation tool SHALL leave any fresh assignment to the parent.
+
+THE delegation tool SHALL NOT request a checkpoint or handoff.
 
 ## Roles
 
@@ -131,7 +151,7 @@ The subagent ID identifies the session within the parent session. The parent age
 
 A plan phase can provide scope and acceptance criteria.
 
-The worker moves from absent to opening to running. A turn settles as ready for review, needs input, or failed.
+The worker moves from absent to opening to running. A turn settles as ready for review, needs input, failed, or stopped at the context limit.
 
 Feedback starts another turn. Closing the worker removes it from the roster.
 

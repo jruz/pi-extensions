@@ -25,6 +25,10 @@ import {
   type RateWindow,
   type UsageLimits,
 } from "./status-line/usage.ts";
+import {
+  readContextBudget,
+  type ContextBudget,
+} from "./shared/context-budget.ts";
 const CURRENCY_PREFIXES: Readonly<Record<string, string>> = {
   CNY: "¥",
   EUR: "€",
@@ -308,10 +312,12 @@ const renderModelName = (
   return coloredPrefix + coloredSuffix + coloredTrailing;
 };
 
-export const contextBarColor = (percent: number | undefined): BarColor => {
-  if (percent === undefined) return "dim";
-  if (percent >= 70) return "error";
-  if (percent >= 50) return "warning";
+export const contextBarColor = (
+  budget: ContextBudget | undefined,
+): BarColor => {
+  if (budget === undefined) return "dim";
+  if (budget.level === "stop") return "error";
+  if (budget.level === "warning") return "warning";
   return "success";
 };
 
@@ -500,11 +506,9 @@ const renderFooter = (
   extensionStatuses: ReadonlyMap<string, string>,
   activeNestedCallCount: number,
 ): string[] => {
-  const contextState: ModuleState<
-    NonNullable<ReturnType<ExtensionContext["getContextUsage"]>>
-  > = (() => {
+  const contextState: ModuleState<ContextBudget> = (() => {
     try {
-      const usage = ctx.getContextUsage();
+      const usage = readContextBudget(ctx);
       return usage === undefined
         ? { status: "loading" }
         : { status: "success", value: usage };
@@ -539,20 +543,17 @@ const renderFooter = (
   if (thinkingState.status === "error")
     reportError("thinking", "read", thinkingState.message);
   const plan = state.plan;
-  const contextPercent =
-    contextState.status === "success"
-      ? (contextState.value.percent ?? undefined)
-      : undefined;
+  const contextBudget =
+    contextState.status === "success" ? contextState.value : undefined;
   const contextDetails = (() => {
     if (contextState.status === "error") return theme.fg("error", "err");
     if (contextState.status === "loading") return theme.fg("text", "...");
     const { percent, tokens } = contextState.value;
-    if (percent === null || tokens === null) return theme.fg("text", "...");
     const share = formatPercent(percent).padStart(3);
     return tokens === 0 ? share : `${share} (${formatTokens(tokens)})`;
   })();
-  const contextColor = contextBarColor(contextPercent);
-  const contextBar = coloredBar(theme, contextPercent, contextColor);
+  const contextColor = contextBarColor(contextBudget);
+  const contextBar = coloredBar(theme, contextBudget?.percent, contextColor);
   const context = `${theme.fg("muted", "Context:")} ${contextBar} ${contextDetails}`;
   const planPercent = (() => {
     if (plan.status !== "success") return undefined;

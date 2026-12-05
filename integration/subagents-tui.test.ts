@@ -86,7 +86,7 @@ it("renders subagent notices and keeps the transcript across correction and clos
         expect(pane).toContain("Subagent #1 (worker) · Needs input");
         expect(pane).not.toContain("Which API should this use?");
         expect(pane).toMatch(
-          /Subagents · Done\n *\n +Subagent #1 \(worker\) is ready for review\.\n +… expand to view details/u,
+          /Subagents · Done\n *\n +Subagent #1 \(worker\) is ready for review\. Context: \d+% remaining\.\n +… expand to view details/u,
         );
         expect(pane).toContain("Subagent #2 (reviewer) is ready for review.");
         expect(pane).toContain("Subagent #2 (reviewer) · Ready for review");
@@ -112,8 +112,8 @@ it("renders subagent notices and keeps the transcript across correction and clos
         expect(parent).toContain(
           "is ready for review. Review the workspace diff and transcript before accepting the work or sending feedback.\\nCorrected draft",
         );
-        expect(parent).toContain(
-          '"text":"Subagent #1 (worker) is ready for review. Review the workspace diff and transcript before accepting the work or sending feedback.\\nCorrected draft',
+        expect(parent).toMatch(
+          /"text":"Subagent #1 \(worker\) is ready for review\. Context: \d+% remaining\. Review the workspace diff and transcript before accepting the work or sending feedback\.\\nCorrected draft/u,
         );
         expect(parent).toContain("needs input: Which API should this use?");
         const paths = parent.match(

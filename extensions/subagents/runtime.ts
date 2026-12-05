@@ -1,17 +1,22 @@
+import type { ContextBudget } from "../shared/context-budget.ts";
 import type { OpenError, OpenResult, Worker } from "./worker.ts";
 import type { SubagentRole } from "./config.ts";
 
 export type WorkerId = number;
 
 type Conversation = Readonly<{ question: string; reply: string }>;
-type Settled = Readonly<{ replies: readonly string[]; role: SubagentRole }>;
+type Settled = Readonly<{
+  replies: readonly string[];
+  role: SubagentRole;
+  context?: ContextBudget;
+}>;
 type Outcome = Settled &
   (
     | Readonly<{
         assignment: string;
         conversations: readonly Conversation[];
         id: WorkerId;
-        state: "review";
+        state: "review" | "context-stop";
         transcript: string;
       }>
     | Readonly<{
@@ -37,6 +42,7 @@ type Running = Readonly<{
   conversations: readonly Conversation[];
   id: WorkerId;
   state: "running";
+  context?: ContextBudget;
   role: SubagentRole;
   transcript: string;
 }>;
@@ -52,7 +58,13 @@ type Slot =
     }>;
 
 export type RuntimeError =
-  | Readonly<{ code: "closed-during-start" | "no-worker" | "not-streaming" }>
+  | Readonly<{
+      code:
+        | "closed-during-start"
+        | "context-stopped"
+        | "no-worker"
+        | "not-streaming";
+    }>
   | OpenError;
 
 type Reply =
@@ -74,7 +86,12 @@ export const createSubagentRuntime = (
   const slots = new Map<WorkerId, Slot>();
   const sequence = { id: 0 };
   const status = (): readonly SubagentStatus[] =>
-    [...slots.values()].map((slot) => slot.status);
+    [...slots.values()].map((slot) => {
+      if (slot.state !== "active" || slot.status.state !== "running")
+        return slot.status;
+      const context = slot.worker.context?.();
+      return context === undefined ? slot.status : { ...slot.status, context };
+    });
   const publish = () => {
     const count = status().filter(
       (worker) => worker.state === "running",
@@ -110,14 +127,29 @@ export const createSubagentRuntime = (
     publish();
     const settle = (outcome: Outcome) => {
       if (slots.get(id) !== slot) return;
-      slots.set(id, { state: "active", status: outcome, worker });
+      const context = outcome.context ?? worker.context?.();
+      const report = context === undefined ? outcome : { ...outcome, context };
+      slots.set(id, { state: "active", status: report, worker });
       publish();
-      notify(outcome);
+      notify(report);
     };
     worker
       .prompt(message)
       .then(
-        ({ error, question, replies }) => {
+        ({ contextStop, error, question, replies }) => {
+          if (contextStop !== undefined) {
+            settle({
+              assignment,
+              context: contextStop,
+              conversations,
+              id,
+              replies,
+              role,
+              state: "context-stop",
+              transcript: worker.transcript,
+            });
+            return;
+          }
           if (error !== undefined) {
             settle({
               assignment,
@@ -217,6 +249,8 @@ export const createSubagentRuntime = (
         return { error: { code: "no-worker" }, success: false };
       if (slot.state === "opening")
         return { error: { code: "not-streaming" }, success: false };
+      if (slot.status.state === "context-stop")
+        return { error: { code: "context-stopped" }, success: false };
       if (slot.status.state === "input") {
         const conversations = [
           ...slot.status.conversations,
@@ -228,7 +262,8 @@ export const createSubagentRuntime = (
         return run(id, slot.worker, feedback, "Reply sent");
       if (!slot.worker.isStreaming())
         return { error: { code: "not-streaming" }, success: false };
-      await slot.worker.steer(feedback);
+      if ((await slot.worker.steer(feedback)) === false)
+        return { error: { code: "context-stopped" }, success: false };
       return { action: "Steered", data: slot.status, success: true };
     },
   };

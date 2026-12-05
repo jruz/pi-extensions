@@ -4,6 +4,20 @@
 
 The footer displays session status. Failure presentation applies to every module, including account status supplied by another extension.
 
+## Context budget
+
+THE status line SHALL cap the model context window at 400,000 input tokens when calculating usage.
+
+THE status line SHALL count uncached input, cache reads, and cache writes from the latest completed model response on the active context branch.
+
+THE status line SHALL exclude output tokens.
+
+WHEN input usage reaches 50% of the budget, THE status line SHALL show warning color until input usage reaches 75%.
+
+WHILE input usage is at least 75% of the budget, THE status line SHALL show error color.
+
+THE status line SHALL compare unrounded counts when choosing a color.
+
 ## Provider modules
 
 THE footer SHALL render plan-window modules for Codex and Claude.

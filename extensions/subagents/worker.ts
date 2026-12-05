@@ -8,7 +8,12 @@ import {
   getAgentDir,
   ModelRuntime,
   SessionManager,
+  SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import {
+  readContextBudget,
+  type ContextBudget,
+} from "../shared/context-budget.ts";
 import { lastTurnFailed } from "../shared/settled-turn.ts";
 import {
   readReviewerPrompt,
@@ -21,8 +26,9 @@ import {
 export type Worker = Readonly<{
   transcript: string;
   isStreaming: () => boolean;
+  context?: () => ContextBudget | undefined;
   prompt: (message: string) => Promise<WorkerTurn>;
-  steer: (message: string) => Promise<void>;
+  steer: (message: string) => Promise<boolean> | Promise<void>;
   close: () => void;
 }>;
 
@@ -36,6 +42,7 @@ export type OpenResult =
 export type WorkerTurn = Readonly<{
   error?: string;
   question?: string;
+  contextStop?: ContextBudget;
   replies: readonly string[];
 }>;
 
@@ -64,6 +71,16 @@ const createWorker = async (
     noExtensions: true,
   });
   await resourceLoader.reload();
+  const sessionSettings = SettingsManager.create(cwd, agentDir);
+  const settings = sessionSettings.getSettings();
+  const settingsManager =
+    role === "worker"
+      ? SettingsManager.inMemory({
+          ...settings,
+          cacheWarming: "off",
+          compaction: { ...settings.compaction, enabled: false },
+        })
+      : sessionSettings;
   const directory = join(agentDir, "subagent-sessions");
   const manager = SessionManager.create(cwd, directory);
   const transcript = manager.getSessionFile();
@@ -94,18 +111,46 @@ const createWorker = async (
     modelRuntime,
     resourceLoader,
     sessionManager: manager,
+    settingsManager,
     thinkingLevel,
     tools:
       role === "reviewer"
         ? ["read", "request_input"]
         : ["read", "bash", "edit", "write", "request_input"],
   });
+  const budget: { stopped?: ContextBudget; disposed?: true } = {};
+  const stopped = () => budget.stopped;
+  const context = () => stopped() ?? readContextBudget(session);
+  const pendingSteers = new Set<Promise<unknown>>();
+  const close = () => {
+    if (budget.disposed) return;
+    budget.disposed = true;
+    session.dispose();
+  };
+  if (role === "worker") {
+    const finishTurn = session.agent.finishTurn;
+    session.agent.finishTurn = async (turn, signal) => {
+      const decision = (await finishTurn?.(turn, signal)) ?? undefined;
+      if (
+        turn.message.stopReason === "aborted" ||
+        turn.message.stopReason === "error"
+      )
+        return decision;
+      const current = context();
+      if (current?.level !== "stop") return decision;
+      budget.stopped = current;
+      await Promise.allSettled(pendingSteers);
+      session.clearQueue();
+      return { action: "end" };
+    };
+  }
   return {
-    close: () => {
-      session.dispose();
-    },
-    isStreaming: () => session.isStreaming,
+    close,
+    context,
+    isStreaming: () => budget.stopped === undefined && session.isStreaming,
     prompt: async (message) => {
+      const before = stopped();
+      if (before !== undefined) return { contextStop: before, replies: [] };
       const replies: string[] = [];
       const unsubscribe = session.subscribe((event) => {
         if (event.type !== "message_end" || event.message.role !== "assistant")
@@ -122,6 +167,8 @@ const createWorker = async (
       });
       try {
         await session.prompt(message, { expandPromptTemplates: false });
+        const after = stopped();
+        if (after !== undefined) return { contextStop: after, replies };
         const entries = manager.getBranch();
         if (!lastTurnFailed(entries))
           return question === undefined ? { replies } : { question, replies };
@@ -140,10 +187,21 @@ const createWorker = async (
       } finally {
         unsubscribe();
         question = undefined;
+        if (stopped() !== undefined) close();
       }
     },
     steer: async (message) => {
-      await session.steer(`Feedback from the parent agent:\n${message}`);
+      if (stopped() !== undefined) return false;
+      const queued = session.steer(
+        `Feedback from the parent agent:\n${message}`,
+      );
+      pendingSteers.add(queued);
+      try {
+        await queued;
+        return stopped() === undefined;
+      } finally {
+        pendingSteers.delete(queued);
+      }
     },
     transcript,
   };
