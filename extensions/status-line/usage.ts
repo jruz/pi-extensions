@@ -58,11 +58,13 @@ const codexWindowSchema = z
     used_percent: z.number(),
   })
   .readonly()
-  .transform((window): RateWindow => ({
-    remainingPercent: 100 - window.used_percent,
-    resetsAt: window.reset_at,
-    windowMinutes: window.limit_window_seconds / 60,
-  }))
+  .transform(
+    (window): RateWindow => ({
+      remainingPercent: 100 - window.used_percent,
+      resetsAt: window.reset_at,
+      windowMinutes: window.limit_window_seconds / 60,
+    }),
+  )
   .nullish();
 const codexUsageResponseSchema = z
   .object({
