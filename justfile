@@ -2,6 +2,8 @@ mod ts '.just/ts.just'
 mod bun '.just/bun.just'
 mod tools '.just/tools.just'
 
+import '.just/parallel.just'
+
 setup:
     just ts::install
     just git-hooks
@@ -13,12 +15,9 @@ fix:
     just ts::fix
 
 test:
-    just ts::test
-    just bun::test
-    just node-test
-
-node-test:
-    sandbox pnpm exec vitest run
+    just parallel \
+        ts::test \
+        bun::test
 
 background-test NODE:
     "{{ NODE }}" scripts/background-test.ts

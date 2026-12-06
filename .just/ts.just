@@ -8,6 +8,7 @@ check:
 
 test:
     just ts::oxlint-rules-test
+    just ts::vitest-run
 
 fix:
     just ts::oxlint-fix
@@ -52,3 +53,6 @@ oxlint-rules-test:
 
 tsc-check:
     sandbox pnpm run tsc-check
+
+vitest-run:
+    sandbox pnpm exec vitest run
