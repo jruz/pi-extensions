@@ -4,7 +4,7 @@ mod tools '.just/tools.just'
 
 setup:
     just ts::install
-    git config core.hooksPath .githooks
+    just git-hooks
 
 check:
     just ts::check
@@ -34,3 +34,6 @@ tools-report *ARGS:
 
 mermaid-preview:
     nu scripts/mermaid-preview.nu
+
+git-hooks:
+    git config --local core.hooksPath .githooks
