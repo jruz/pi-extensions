@@ -22,7 +22,7 @@
     "@types/bun": "1.4.4",
     "@types/node": "26.6.6",
     "knip": "6.49.0",
-    "oxfmt": "0.80.0",
+    "oxfmt": "0.81.0",
     "oxlint": "1.93.0",
     "oxlint-tsgolint": "7.0.2007",
     "typebox": "1.4.7",
