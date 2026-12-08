@@ -20,6 +20,12 @@ THE extension SHALL limit new launches to eight concurrent running jobs.
 
 WHEN a job finishes THE extension SHALL capture its final status and bounded output tail before releasing its tmux session.
 
+WHILE one job is being cleaned up THE extension SHALL allow other jobs to finish and free their slots.
+
+IF a job probe fails THEN THE extension SHALL report the failure alongside that job's last confirmed state.
+
+IF cleanup fails after a result is captured THEN THE extension SHALL retain the result while retrying cleanup.
+
 THE extension SHALL keep the 32 most recent completed results available to `list` and `status` within the Pi process.
 
 WHILE a completion notice or batch report is pending THE extension SHALL retain its completed results regardless of recent-history eviction.
@@ -31,6 +37,8 @@ THE completion message SHALL identify the job and include its outcome and a boun
 WHEN the active agent is idle THE completion message SHALL start a turn.
 
 WHILE the active agent is busy THE completion message SHALL steer the current run.
+
+IF completion dispatch fails THEN THE extension SHALL retry the notice without rerunning the command.
 
 THE extension SHALL suppress completion messages for explicitly stopped jobs.
 

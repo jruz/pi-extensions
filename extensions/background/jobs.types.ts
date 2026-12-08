@@ -11,11 +11,30 @@ export type JobState =
   | Readonly<{ exitCode: number; state: "exited" }>
   | Readonly<{ signal: string; state: "interrupted" }>;
 
-export type CompletedJob = Exclude<JobState, { state: "running" }> &
+export type JobSnapshot = JobState &
   Readonly<{
-    command: string;
-    elapsedSeconds?: number;
-    timingError?: TimingFailure;
     id: string;
     output: string;
+    elapsedSeconds?: number;
+    timingError?: TimingFailure;
+    lifecycleError?: string;
   }>;
+
+export type CompletedJob = Exclude<JobSnapshot, { state: "running" }> &
+  Readonly<{ command: string }>;
+
+export type JobLifecycleOwner = Readonly<{
+  assertOpen: () => void;
+  record: () => Promise<void>;
+  publish: (snapshot: CompletedJob) => void;
+  removed: () => void;
+}>;
+
+export type JobLifecycle = Readonly<{
+  job: Job;
+  snapshot: () => JobSnapshot;
+  occupiesSlot: () => boolean;
+  launch: (command: string, cwd: string, signal?: AbortSignal) => Promise<void>;
+  sample: (captureRunning: boolean) => Promise<JobSnapshot>;
+  stop: () => Promise<void>;
+}>;

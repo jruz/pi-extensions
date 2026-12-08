@@ -122,6 +122,20 @@ const readPid = async (
   return childPid.parse(output);
 };
 
+const expectRemoved = async (path: string) => {
+  await expect
+    .poll(
+      () =>
+        stat(path).then(
+          () => "present",
+          (error: unknown) =>
+            z.object({ code: z.literal("ENOENT") }).parse(error).code,
+        ),
+      { timeout: 3000 },
+    )
+    .toBe("ENOENT");
+};
+
 const expectStopped = async (pid: number) => {
   await expect
     .poll(async () => {
@@ -267,8 +281,7 @@ it("reclaims finished tmux jobs without reducing running capacity", async () => 
       .poll(() => jobs.status(first))
       .toMatchObject({ state: "exited" });
     const replacement = await jobs.start("exec sleep 60", cwd);
-    const socketInfo = stat(socket);
-    await expect(socketInfo).rejects.toMatchObject({ code: "ENOENT" });
+    await expectRemoved(socket);
     const archived = await jobs.status(first);
     expect(archived).toMatchObject({
       exitCode: 0,
@@ -345,8 +358,7 @@ it.each([
       expect(listed).toMatchObject([{ exitCode: 7, id, state: "exited" }]);
       const archived = await jobs.status(id);
       expect(archived).toEqual(before);
-      const socketInfo = stat(socket);
-      await expect(socketInfo).rejects.toMatchObject({ code: "ENOENT" });
+      await expectRemoved(socket);
       const after = await jobs.list();
       expect(after).toEqual(listed);
     } finally {
@@ -546,13 +558,17 @@ it("reports consecutive watcher failures once and resumes completion after recov
     const { output: socket } = await readStatus(pi, id);
     const directory = dirname(socket);
     const exitPath = join(directory, "exit");
+    const running = await readStatus(pi, id);
+    expect(running).toMatchObject({ state: "running" });
+    await expect
+      .poll(() => pi.setStatus.mock.lastCall)
+      .toEqual(["background-jobs", "1"]);
     pi.setStatus.mockClear();
     await writeFile(exitPath, "invalid-status\n");
     await expect
       .poll(
         () =>
-          pi.setStatus.mock.calls.filter(([, count]) => count === undefined)
-            .length,
+          pi.setStatus.mock.calls.filter(([, count]) => count === "1").length,
         { timeout: 4000 },
       )
       .toBeGreaterThanOrEqual(3);
@@ -561,9 +577,17 @@ it("reports consecutive watcher failures once and resumes completion after recov
     expect(notification?.[0]).toContain("Background status unavailable");
     expect(notification?.[1]).toBe("error");
     await rm(exitPath);
+    pi.setStatus.mockClear();
     await expect
-      .poll(() => pi.setStatus.mock.lastCall, { timeout: 2000 })
-      .toEqual(["background-jobs", "1"]);
+      .poll(
+        () =>
+          pi.setStatus.mock.calls.filter(([, count]) => count === "1").length,
+        { timeout: 3000 },
+      )
+      .toBeGreaterThanOrEqual(2);
+    const recovered = await pi.run({ action: "status", id });
+    expect(recovered).toMatchObject({ state: "running" });
+    expect(recovered).not.toHaveProperty("lifecycleError");
     await writeFile(exitPath, "invalid-status\n");
     await expect
       .poll(() => pi.notify.mock.calls.length, { timeout: 2000 })

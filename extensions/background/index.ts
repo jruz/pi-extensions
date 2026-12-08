@@ -105,6 +105,11 @@ const describeState = (job: JobState): string => {
   }
 };
 
+const lifecycleWarning = (snapshot: object) =>
+  "lifecycleError" in snapshot
+    ? `\nLifecycle unavailable: ${String(snapshot.lifecycleError)}`
+    : "";
+
 const batchHistoryLimit = 32;
 
 const rememberBatch = (
@@ -140,14 +145,32 @@ const watchJobs = (
   const watch: {
     closed: boolean;
     failure?: string;
+    lifecycleFailure?: string;
+    sampling: boolean;
+    updated: boolean;
     timer?: ReturnType<typeof setTimeout>;
   } = {
     closed: false,
+    sampling: false,
+    updated: false,
   };
   const sample = async () => {
     const pending = [...batches.values()];
     const summaries = await jobs.list();
     if (watch.closed) return;
+    const lifecycleFailures = summaries.flatMap((job) => {
+      const warning = lifecycleWarning(job);
+      return warning === "" ? [] : [`${job.id}${warning}`];
+    });
+    const lifecycleFailure = lifecycleFailures.sort().join("\n");
+    if (lifecycleFailure === "") delete watch.lifecycleFailure;
+    else if (watch.lifecycleFailure !== lifecycleFailure) {
+      ctx.ui.notify(
+        `Background status unavailable: ${lifecycleFailure}`,
+        "error",
+      );
+      watch.lifecycleFailure = lifecycleFailure;
+    }
     const running = new Set(
       summaries.filter((job) => job.state === "running").map((job) => job.id),
     );
@@ -161,7 +184,7 @@ const watchJobs = (
     const notices = finished.map(async (job) => {
       if (!notifications.has(job.id)) return;
       const status = await jobs.status(job.id);
-      if (watch.closed || !notifications.delete(job.id)) return;
+      if (watch.closed || !notifications.has(job.id)) return;
       const title = `${describeState(status)}: ${job.command}`;
       const output = status.output.slice(-2048);
       const warning =
@@ -169,9 +192,10 @@ const watchJobs = (
           ? `\n${timingWarning(status.timingError, true)}`
           : "";
       notify(
-        `Background job ${job.id}\n${title}${warning}\n\nCaptured output:\n${output}`,
+        `Background job ${job.id}\n${title}${warning}${lifecycleWarning(status)}\n\nCaptured output:\n${output}`,
         { ...status, command: job.command, output },
       );
+      notifications.delete(job.id);
       await jobs.releaseReports([job.id]);
     });
     const reports = pending.map(async (batch) => {
@@ -182,38 +206,63 @@ const watchJobs = (
       )
         return;
       const report = await collectBatch(jobs, batch, present);
-      if (
-        watch.closed ||
-        batchIsRunning(report) ||
-        !batches.delete(batch.batchId)
-      )
+      if (watch.closed || batchIsRunning(report) || !batches.has(batch.batchId))
         return;
-      rememberBatch(completedBatches, report);
       const text = batchText(report, { diagnostics: true, ids: true });
       notify(`Background batch ${batch.batchId} finished\n\n${text}`, report);
+      batches.delete(batch.batchId);
+      rememberBatch(completedBatches, report);
       const ids = batch.entries.flatMap((entry) =>
         entry.state === "started" ? [entry.id] : [],
       );
       await jobs.releaseReports(ids);
     });
-    await Promise.all([...notices, ...reports]);
-    if (count > 0 || notifications.size > 0 || batches.size > 0) schedule(1000);
+    const deliveries = await Promise.allSettled([...notices, ...reports]);
+    const failures = deliveries.flatMap((delivery): unknown[] =>
+      delivery.status === "rejected" ? [delivery.reason] : [],
+    );
+    if (
+      count > 0 ||
+      notifications.size > 0 ||
+      batches.size > 0 ||
+      lifecycleFailures.length > 0 ||
+      jobs.hasPendingCleanup()
+    )
+      schedule(1000);
+    if (failures.length === 0) {
+      delete watch.failure;
+      return;
+    }
+    reportFailure(
+      new AggregateError(
+        failures,
+        `background completion unavailable: ${failures.map(String).join("; ")}`,
+      ),
+    );
+  };
+  const reportFailure = (error: unknown) => {
+    if (watch.closed) return;
+    const failure = String(error);
+    if (watch.failure !== failure)
+      ctx.ui.notify(`Background status unavailable: ${failure}`, "error");
+    watch.failure = failure;
+    schedule(1000);
   };
   const refresh = () => {
-    sample().then(
-      () => {
-        delete watch.failure;
-      },
-      (error: unknown) => {
+    watch.sampling = true;
+    sample()
+      .catch((error: unknown) => {
         if (watch.closed) return;
         if (ctx.mode === "tui") ctx.ui.setStatus(statusKey, undefined);
-        const failure = String(error);
-        if (watch.failure !== failure)
-          ctx.ui.notify(`Background status unavailable: ${failure}`, "error");
-        watch.failure = failure;
-        schedule(1000);
-      },
-    );
+        reportFailure(error);
+      })
+      .finally(() => {
+        watch.sampling = false;
+        if (watch.updated) {
+          watch.updated = false;
+          schedule(0);
+        }
+      });
   };
   const schedule = (ms: number) => {
     if (watch.closed || watch.timer !== undefined) return;
@@ -230,6 +279,10 @@ const watchJobs = (
       if (ctx.mode === "tui") ctx.ui.setStatus(statusKey, undefined);
     },
     update: () => {
+      if (watch.sampling) {
+        watch.updated = true;
+        return;
+      }
       schedule(0);
     },
   };
@@ -340,7 +393,7 @@ export default function background(pi: ExtensionAPI) {
                 "timingError" in job
                   ? `\n${timingWarning(job.timingError, true)}`
                   : "";
-              return `${job.id} — ${describeState(job)}\n${job.command}${warning}`;
+              return `${job.id} — ${describeState(job)}\n${job.command}${warning}${lifecycleWarning(job)}`;
             });
             const text =
               rows.length === 0 ? "No background jobs." : rows.join("\n\n");
@@ -363,7 +416,7 @@ export default function background(pi: ExtensionAPI) {
                 ? `\n${timingWarning(status.timingError, true)}`
                 : "";
             return result(
-              `${describeState(status)}: ${status.id}${warning}\n\n${output}`,
+              `${describeState(status)}: ${status.id}${warning}${lifecycleWarning(status)}\n\n${output}`,
               status,
             );
           }
