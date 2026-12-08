@@ -74,14 +74,27 @@ export default function completionFixture(pi: ExtensionAPI) {
       ]);
       return;
     }
-    if (event.messageType !== "user" || event.prompt !== "Show batch cards")
+    if (
+      event.messageType !== "user" ||
+      (event.prompt !== "Show batch cards" &&
+        event.prompt !== "Show timing warnings")
+    )
       return;
+    const timing = event.prompt === "Show timing warnings";
     const batch = fauxToolCall("background", {
       action: "start_batch",
-      commands: [
-        { command: "sleep 0.5; exit 0" },
-        { command: "printf 'failure%s\\n' '-tail'; exit 7" },
-      ],
+      commands: timing
+        ? [
+            {
+              command:
+                'sleep 0.5; socket="${TMUX%%,*}"; printf "timing-corruption%.0s" {1..4} > "${socket%/*}/exit.time"; echo output-preserved',
+            },
+            { command: "kill -KILL $$" },
+          ]
+        : [
+            { command: "sleep 0.5; exit 0" },
+            { command: "printf 'failure%s\\n' '-tail'; exit 7" },
+          ],
     });
     faux.setResponses([
       fauxAssistantMessage(batch),
@@ -101,7 +114,9 @@ export default function completionFixture(pi: ExtensionAPI) {
         const status = fauxToolCall("background", { action: "status", id });
         return fauxAssistantMessage(status);
       },
-      fauxAssistantMessage("Batch report rendered"),
+      fauxAssistantMessage(
+        timing ? "Timing warnings rendered" : "Batch report rendered",
+      ),
     ]);
   });
   pi.registerTool({

@@ -5,11 +5,13 @@ import {
 } from "../shared/tool-card.ts";
 import { z } from "zod";
 import { formatDuration } from "../shared/tool-card.ts";
+import { timingFailure, timingWarning } from "./timing.ts";
 
 const jobFields = {
   command: z.string().optional(),
   id: z.uuid().optional(),
   output: z.string().optional(),
+  timingError: timingFailure.optional(),
 };
 const jobSchema = z.discriminatedUnion("state", [
   z.object({ ...jobFields, state: z.enum(["started", "running", "stopped"]) }),
@@ -77,7 +79,11 @@ export const batchText = (
           ? ` (${formatDuration(entry.elapsedSeconds)})`
           : "";
       const command = entry.command === undefined ? "" : ` — ${entry.command}`;
-      const summary = `${index + 1}. ${status}${id}${time}${command}`;
+      const warning =
+        entry.timingError === undefined
+          ? ""
+          : `\n${timingWarning(entry.timingError, view.diagnostics)}`;
+      const summary = `${index + 1}. ${status}${id}${time}${command}${warning}`;
       return view.diagnostics &&
         entry.output !== undefined &&
         entry.output !== ""
@@ -93,6 +99,17 @@ const card = (
 ): ToolCard => ({ rows, state, status, title: "Background" });
 
 const body = (text: string): CardRow => ({ text, tone: "toolOutput" });
+
+const timingRows = (job: CardJob, expanded: boolean): readonly CardRow[] => {
+  if (job.timingError === undefined) return [];
+  const warning: CardRow = {
+    text: timingWarning(job.timingError, expanded),
+    tone: "warning",
+  };
+  return expanded
+    ? [warning]
+    : [warning, { text: "… expand to view timing details", tone: "muted" }];
+};
 
 const jobCard = (
   job: CardJob,
@@ -112,7 +129,10 @@ const jobCard = (
         return job.exitCode === 0 ? "success" : "failure";
     }
   })();
-  const rows: CardRow[] = command === undefined ? [] : [body(command)];
+  const rows: CardRow[] = [
+    ...(command === undefined ? [] : [body(command)]),
+    ...timingRows(job, expanded),
+  ];
   const status = statusFor(job);
   const base = card(
     state,
@@ -153,9 +173,11 @@ const batchCard = (
   const hint: CardRow[] =
     !expanded &&
     batch.entries.some(
-      (entry) => entry.output !== undefined && entry.output !== "",
+      (entry) =>
+        (entry.output !== undefined && entry.output !== "") ||
+        entry.timingError !== undefined,
     )
-      ? [{ text: "… expand to view failure output", tone: "muted" }]
+      ? [{ text: "… expand to view diagnostics", tone: "muted" }]
       : [];
   const rows = [body(summary), ...hint];
   if (source === "launch") return card("running", "Batch submitted", rows);
@@ -193,11 +215,12 @@ export const backgroundResult = (
   const list = listSchema.safeParse(details);
   if (list.success) {
     if (list.data.length === 0) return [card("idle", "No jobs")];
-    const rows = list.data.map((job) => {
+    const rows = list.data.flatMap((job) => {
       const label = statusFor(job);
-      return body(
-        job.command === undefined ? label : `${job.command} — ${label}`,
-      );
+      return [
+        body(job.command === undefined ? label : `${job.command} — ${label}`),
+        ...timingRows(job, view.expanded),
+      ];
     });
     return [card("idle", "Jobs", rows)];
   }

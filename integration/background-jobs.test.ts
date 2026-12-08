@@ -8,7 +8,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   fauxAssistantMessage,
   fauxProvider,
@@ -71,10 +71,11 @@ const createPi = async (cwd: string) => {
   const runner = session.extensionRunner;
   const onError = vi.fn<(error: ExtensionError) => void>();
   const setStatus = vi.fn<ExtensionUIContext["setStatus"]>();
+  const notify = vi.fn<ExtensionUIContext["notify"]>();
   await session.bindExtensions({
     mode: "tui",
     onError,
-    uiContext: { ...runner.getUIContext(), setStatus },
+    uiContext: { ...runner.getUIContext(), notify, setStatus },
   });
   const call = async (args: Parameters<typeof fauxToolCall>[1]) => {
     const tool = fauxToolCall("background", args);
@@ -98,7 +99,7 @@ const createPi = async (cwd: string) => {
     if (result.isError) throw new Error(JSON.stringify(result.content));
     return result.details;
   };
-  return { call, faux, onError, run, runner, session, setStatus };
+  return { call, faux, notify, onError, run, runner, session, setStatus };
 };
 
 const runningCommand = "trap '' HUP TERM; sleep 60 & echo $!; wait";
@@ -247,7 +248,7 @@ it("reclaims finished tmux jobs without reducing running capacity", async () => 
   const cwd = await mkdtemp(`${root}/pi-capacity-test-`);
   const jobs = createJobs(cwd);
   const gated =
-    'printf "%s\\n" "${TMUX%%,*}"; until [[ -f finish ]]; do sleep 0.05; done; echo done';
+    'socket="${TMUX%%,*}"; printf "%s\\n" "$socket"; until [[ -f finish ]]; do sleep 0.05; done; printf "timing-corruption%.0s" {1..4} > "${socket%/*}/exit.time"; echo done';
   try {
     const first = await jobs.start(gated, cwd);
     const workers = Array.from({ length: 7 }, () =>
@@ -273,6 +274,7 @@ it("reclaims finished tmux jobs without reducing running capacity", async () => 
       exitCode: 0,
       output: `${socket}\ndone`,
       state: "exited",
+      timingError: { code: "timing-invalid" },
     });
     const list = await jobs.list();
     const running = list.filter((job) => job.state === "running");
@@ -284,6 +286,101 @@ it("reclaims finished tmux jobs without reducing running capacity", async () => 
     await rm(cwd, { force: true, recursive: true });
   }
 }, 15_000);
+
+it.each([
+  { contents: "1.234\n", seconds: 1.234 },
+  { contents: "1,234\n", seconds: 1.234 },
+  { contents: "0.000\n", seconds: 0 },
+  { contents: "", error: "timing-invalid" },
+  { contents: " \n", error: "timing-invalid" },
+  { contents: "NaN\n", error: "timing-invalid" },
+  { contents: "Infinity\n", error: "timing-invalid" },
+  { contents: "-1\n", error: "timing-invalid" },
+  { contents: "Killed bash\n0.123\n", error: "timing-invalid" },
+  { contents: "0.123\n0.456\n", error: "timing-invalid" },
+  { contents: "x".repeat(4096), error: "timing-invalid" },
+  { contents: undefined, error: "timing-missing" },
+  { contents: null, error: "timing-read-failed" },
+])(
+  "archives completed jobs with timing case %#",
+  async ({ contents, seconds, error }) => {
+    const root = tmpdir();
+    const prefix = join(root, "pi-timing-test-");
+    const cwd = await mkdtemp(prefix);
+    const jobs = createJobs(cwd);
+    try {
+      const id = await jobs.start(
+        'printf "%s\\n" "${TMUX%%,*}"; until [[ -f finish ]]; do sleep 0.05; done; echo command-stderr >&2; exit 7',
+        cwd,
+      );
+      await expect
+        .poll(async () => (await jobs.status(id)).output)
+        .toMatch(/\/socket$/u);
+      const { output: socket } = await jobs.status(id);
+      const directory = dirname(socket);
+      const exitPath = join(directory, "exit");
+      const finish = join(cwd, "finish");
+      await writeFile(finish, "");
+      await expect.poll(() => readFile(exitPath, "utf8")).toBe("7\n");
+      const timingPath = `${exitPath}.time`;
+      await rm(timingPath);
+      if (contents === null) await mkdir(timingPath);
+      else if (contents !== undefined) await writeFile(timingPath, contents);
+      const before = await jobs.status(id);
+      expect(before).toMatchObject({ exitCode: 7, state: "exited" });
+      expect(before.output).toContain("command-stderr");
+      const timing = z
+        .object({
+          elapsedSeconds: z.number().optional(),
+          timingError: z
+            .object({ code: z.string(), detail: z.string().max(1024) })
+            .optional(),
+        })
+        .parse(before);
+      expect(timing.elapsedSeconds).toBe(seconds);
+      expect(timing.timingError?.code).toBe(error);
+      expect("elapsedSeconds" in before).toBe(seconds !== undefined);
+      expect("timingError" in before).toBe(error !== undefined);
+      const listed = await jobs.list();
+      expect(listed).toMatchObject([{ exitCode: 7, id, state: "exited" }]);
+      const archived = await jobs.status(id);
+      expect(archived).toEqual(before);
+      const socketInfo = stat(socket);
+      await expect(socketInfo).rejects.toMatchObject({ code: "ENOENT" });
+      const after = await jobs.list();
+      expect(after).toEqual(listed);
+    } finally {
+      await jobs.close();
+      await rm(cwd, { force: true, recursive: true });
+    }
+  },
+);
+
+it("keeps signal diagnostics out of timing metadata", async () => {
+  const root = tmpdir();
+  const prefix = join(root, "pi-signal-timing-test-");
+  const cwd = await mkdtemp(prefix);
+  const jobs = createJobs(cwd);
+  try {
+    const id = await jobs.start("echo before-kill >&2; kill -KILL $$", cwd);
+    await expect
+      .poll(() => jobs.status(id))
+      .toMatchObject({ exitCode: 137, state: "exited" });
+    const result = await jobs.status(id);
+    const timed = z
+      .object({ elapsedSeconds: z.number().nonnegative() })
+      .parse(result);
+    expect(timed.elapsedSeconds).toBeGreaterThanOrEqual(0);
+    expect(result).not.toHaveProperty("timingError");
+    expect(result.output).toContain("before-kill");
+    expect(result.output).toContain("Killed");
+    const listed = await jobs.list();
+    expect(listed).toMatchObject([{ exitCode: 137, id, state: "exited" }]);
+  } finally {
+    await jobs.close();
+    await rm(cwd, { force: true, recursive: true });
+  }
+});
 
 it("keeps jobs through reload and wakes the idle agent once for opted-in completion", async () => {
   const root = tmpdir();
@@ -332,6 +429,163 @@ it("keeps jobs through reload and wakes the idle agent once for opted-in complet
       reason: "quit",
       type: "session_shutdown",
     });
+    pi.session.dispose();
+    await rm(cwd, { force: true, recursive: true });
+  }
+}, 15_000);
+
+const notifyingActions: readonly ("start" | "start_batch")[] = [
+  "start",
+  "start_batch",
+];
+
+it.each(notifyingActions)(
+  "reports timing failures once through %s without losing command outcomes",
+  async (action) => {
+    const root = tmpdir();
+    const prefix = join(root, "pi-timing-notice-test-");
+    const cwd = await mkdtemp(prefix);
+    const pi = await createPi(cwd);
+    const command =
+      'until [[ -f finish ]]; do sleep 0.05; done; socket="${TMUX%%,*}"; printf "timing-corruption%.0s" {1..4} > "${socket%/*}/exit.time"; echo output-preserved';
+    const completion = () =>
+      pi.session.messages.filter(
+        (message) =>
+          message.role === "custom" &&
+          message.customType === "background:completion",
+      );
+    try {
+      const launch = await pi.run(
+        action === "start"
+          ? { action, command, notify_on_exit: true }
+          : {
+              action,
+              commands: [
+                { command },
+                { command: "echo failed-stderr >&2; exit 7" },
+                { command: "kill -KILL $$" },
+              ],
+            },
+      );
+      const id =
+        action === "start"
+          ? started.parse(launch).id
+          : z.object({ batchId: z.uuid() }).parse(launch).batchId;
+      const response = fauxAssistantMessage("Timing outcome observed");
+      pi.faux.setResponses([response]);
+      const finish = join(cwd, "finish");
+      await writeFile(finish, "");
+      await expect
+        .poll(() => pi.faux.getPendingResponseCount(), { timeout: 4000 })
+        .toBe(0);
+      const notices = completion();
+      expect(notices).toHaveLength(1);
+      const notice = notices[0];
+      if (notice?.role !== "custom")
+        throw new Error("test: missing completion");
+      expect(notice.content).toContain("Timing unavailable");
+      expect(notice.content).toContain("timing-corruption");
+      const report = await pi.call({ action: "status", id });
+      const text = report.content
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+        .join("\n");
+      expect(text).toContain("Timing unavailable");
+      const expected =
+        action === "start_batch"
+          ? {
+              entries: [
+                {
+                  exitCode: 0,
+                  state: "exited",
+                  timingError: { code: "timing-invalid" },
+                },
+                { exitCode: 7, output: "failed-stderr", state: "exited" },
+                { exitCode: 137, state: "exited" },
+              ],
+            }
+          : {
+              exitCode: 0,
+              output: "output-preserved",
+              timingError: { code: "timing-invalid" },
+            };
+      expect(report.details).toMatchObject(expected);
+      await pi.session.reload();
+      await pi.run({ action: "list" });
+      const retainedNotices = completion();
+      expect(retainedNotices).toHaveLength(1);
+      expect(pi.notify).not.toHaveBeenCalled();
+      expect(pi.onError).not.toHaveBeenCalled();
+    } finally {
+      await pi.session.extensionRunner.emit({
+        reason: "quit",
+        type: "session_shutdown",
+      });
+      pi.session.dispose();
+      await rm(cwd, { force: true, recursive: true });
+    }
+  },
+  15_000,
+);
+
+it("reports consecutive watcher failures once and resumes completion after recovery", async () => {
+  const root = tmpdir();
+  const prefix = join(root, "pi-watcher-error-test-");
+  const cwd = await mkdtemp(prefix);
+  const pi = await createPi(cwd);
+  try {
+    const launch = await pi.run({
+      action: "start",
+      command:
+        'printf "%s\\n" "${TMUX%%,*}"; until [[ -f finish ]]; do sleep 0.05; done',
+      notify_on_exit: true,
+    });
+    const { id } = started.parse(launch);
+    await expect
+      .poll(async () => (await readStatus(pi, id)).output)
+      .toMatch(/\/socket$/u);
+    const { output: socket } = await readStatus(pi, id);
+    const directory = dirname(socket);
+    const exitPath = join(directory, "exit");
+    pi.setStatus.mockClear();
+    await writeFile(exitPath, "invalid-status\n");
+    await expect
+      .poll(
+        () =>
+          pi.setStatus.mock.calls.filter(([, count]) => count === undefined)
+            .length,
+        { timeout: 4000 },
+      )
+      .toBeGreaterThanOrEqual(3);
+    expect(pi.notify).toHaveBeenCalledTimes(1);
+    const notification = pi.notify.mock.calls[0];
+    expect(notification?.[0]).toContain("Background status unavailable");
+    expect(notification?.[1]).toBe("error");
+    await rm(exitPath);
+    await expect
+      .poll(() => pi.setStatus.mock.lastCall, { timeout: 2000 })
+      .toEqual(["background-jobs", "1"]);
+    await writeFile(exitPath, "invalid-status\n");
+    await expect
+      .poll(() => pi.notify.mock.calls.length, { timeout: 2000 })
+      .toBe(2);
+    await rm(exitPath);
+    const response = fauxAssistantMessage("Recovered completion observed");
+    pi.faux.setResponses([response]);
+    const finish = join(cwd, "finish");
+    await writeFile(finish, "");
+    await expect
+      .poll(() => pi.faux.getPendingResponseCount(), { timeout: 3000 })
+      .toBe(0);
+    const notices = pi.session.messages.filter(
+      (message) =>
+        message.role === "custom" &&
+        message.customType === "background:completion",
+    );
+    expect(notices).toHaveLength(1);
+    expect(pi.notify).toHaveBeenCalledTimes(2);
+    expect(pi.onError).not.toHaveBeenCalled();
+  } finally {
+    await pi.runner.emit({ reason: "quit", type: "session_shutdown" });
     pi.session.dispose();
     await rm(cwd, { force: true, recursive: true });
   }

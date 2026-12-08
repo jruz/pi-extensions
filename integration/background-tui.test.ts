@@ -84,6 +84,30 @@ it("steers a busy run with a batch completion notice", async () => {
   });
 }, 16_000);
 
+it("shows timing warnings while a batch still finishes once", async () => {
+  await withPiTmux(options, async ({ capture, key, submit }) => {
+    await expect
+      .poll(() => capture(false), { timeout: 4000 })
+      .toContain("Press ctrl+o");
+    await submit("Show timing warnings");
+    await expect
+      .poll(() => capture(false), { timeout: 5000 })
+      .toContain("Timing warnings rendered");
+    const collapsed = await capture(false);
+    const notices = collapsed.match(/● Background · Batch finished/gu);
+    expect(notices).toHaveLength(1);
+    expect(collapsed).toContain("Timing unavailable: invalid exit.time");
+    expect(collapsed).toContain("1. Exited (0)");
+    expect(collapsed).toContain("2. Exited (137)");
+    expect(collapsed).toContain("expand to view diagnostics");
+    expect(collapsed).not.toContain("Background status unavailable");
+    await key("C-o");
+    await expect.poll(() => capture(false)).toContain("Killed");
+    const expanded = await capture(false);
+    expect(expanded).toContain("timing-corruption");
+  });
+}, 16_000);
+
 it("shows one batch card with expandable failure diagnostics", async () => {
   await withPiTmux(options, async ({ capture, key, submit }) => {
     await expect

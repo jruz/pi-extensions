@@ -15,6 +15,7 @@ import { execBuffered } from "../../lib/subprocess.ts";
 import type { CompletedJob, Job, JobState } from "./jobs.types.ts";
 import { jobPrefix, openRecovery } from "./recovery.ts";
 import { jobLimit } from "./start-request.ts";
+import { readTiming } from "./timing.ts";
 
 const historyLimit = 32;
 
@@ -31,7 +32,7 @@ const launcher = `
 trap ':' TERM
 cd -- "$1" || exit 1
 TIMEFORMAT='%3R'
-{ time bash --noprofile --norc "$2" </dev/null 2>&3 3>&-; } 3>&2 2>"$3.time"
+{ time { bash --noprofile --norc "$2" </dev/null; } 2>&3 3>&-; } 3>&2 2>"$3.time"
 printf '%s\\n' "$?" > "$3"
 while IFS= read -r hold || (( $? > 128 )); do :; done
 `;
@@ -84,15 +85,8 @@ const state = async (job: Job): Promise<JobState> => {
 };
 
 const elapsedTime = async (job: Job) => {
-  const path = join(job.directory, "exit.time");
-  const time = await readFile(path, "utf8").catch((error: unknown) => {
-    if (hasCode(error, "ENOENT")) return undefined;
-    throw error;
-  });
-  if (time === undefined) return {};
-  const seconds = time.trim().replace(",", ".");
-  const parsed = z.coerce.number().nonnegative();
-  return { elapsedSeconds: parsed.parse(seconds) };
+  const timing = await readTiming(job.directory);
+  return timing.success ? timing.data : { timingError: timing.error };
 };
 
 const captureOutput = async (job: Job) => {
@@ -295,6 +289,9 @@ export const createJobs = (workspace: string) => {
                 exitCode: job.exitCode,
                 id: job.id,
                 state: job.state,
+                ...(job.timingError === undefined
+                  ? {}
+                  : { timingError: job.timingError }),
               }
             : {
                 command: job.command,

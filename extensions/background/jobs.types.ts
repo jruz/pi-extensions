@@ -1,3 +1,5 @@
+import type { TimingFailure } from "./timing.ts";
+
 export type Job = Readonly<{
   command: string;
   directory: string;
@@ -13,6 +15,7 @@ export type CompletedJob = Exclude<JobState, { state: "running" }> &
   Readonly<{
     command: string;
     elapsedSeconds?: number;
+    timingError?: TimingFailure;
     id: string;
     output: string;
   }>;

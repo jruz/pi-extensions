@@ -151,6 +151,41 @@ describe("background cards", () => {
     expect(wrappedOutput).toBe(output);
   });
 
+  it("keeps timing warnings visible without changing successful command status", () => {
+    const details = {
+      exitCode: 0,
+      id,
+      output: "command-output",
+      state: "exited",
+      timingError: { code: "timing-invalid", detail: "corrupt timing marker" },
+    };
+    const cards = backgroundResult(details, "", view);
+    expect(cards[0]?.state).toBe("success");
+    const jobCollapsed = render(details).join("\n");
+    const jobExpanded = render(details, { ...view, expanded: true }).join("\n");
+    expect(jobCollapsed).toContain("Timing unavailable: invalid exit.time");
+    expect(jobExpanded).toContain("corrupt timing marker");
+    expect(jobCollapsed).not.toContain("Took");
+    const batch = { batchId: id, entries: [{ ...details, command: "exit 0" }] };
+    const collapsed = render(batch).join("\n");
+    const expanded = render(batch, { ...view, expanded: true }).join("\n");
+    expect(collapsed).toContain("Timing unavailable");
+    expect(collapsed).not.toContain("corrupt timing marker");
+    expect(collapsed).toContain("expand");
+    expect(expanded).toContain("corrupt timing marker");
+    const statusCards = backgroundResult(batch, "", {
+      ...view,
+      args: { action: "status" },
+    });
+    expect(statusCards[0]?.state).toBe("success");
+    const completion = backgroundCompletion(batch, false);
+    if (completion === undefined) throw new Error("missing completion cards");
+    const noticeScreen = renderNoticeCards(completion, theme, 1)
+      .render(120)
+      .join("\n");
+    expect(noticeScreen).toContain("Timing unavailable");
+  });
+
   it("keeps stop and error cards readable", () => {
     const stopped = render({ id, state: "stopped" });
     const error = render(

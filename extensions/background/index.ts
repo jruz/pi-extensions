@@ -25,6 +25,7 @@ import {
   batchText,
 } from "./presentation.ts";
 import { batchRequest, jobLimit, startFields } from "./start-request.ts";
+import { timingWarning } from "./timing.ts";
 
 const request = z.discriminatedUnion("action", [
   z.object({
@@ -136,7 +137,11 @@ const watchJobs = (
   notify: SendCardNotice,
 ) => {
   const statusKey = "background-jobs";
-  const watch: { closed: boolean; timer?: ReturnType<typeof setTimeout> } = {
+  const watch: {
+    closed: boolean;
+    failure?: string;
+    timer?: ReturnType<typeof setTimeout>;
+  } = {
     closed: false,
   };
   const sample = async () => {
@@ -159,8 +164,12 @@ const watchJobs = (
       if (watch.closed || !notifications.delete(job.id)) return;
       const title = `${describeState(status)}: ${job.command}`;
       const output = status.output.slice(-2048);
+      const warning =
+        "timingError" in status
+          ? `\n${timingWarning(status.timingError, true)}`
+          : "";
       notify(
-        `Background job ${job.id}\n${title}\n\nCaptured output:\n${output}`,
+        `Background job ${job.id}\n${title}${warning}\n\nCaptured output:\n${output}`,
         { ...status, command: job.command, output },
       );
       await jobs.releaseReports([job.id]);
@@ -191,12 +200,20 @@ const watchJobs = (
     if (count > 0 || notifications.size > 0 || batches.size > 0) schedule(1000);
   };
   const refresh = () => {
-    sample().catch((error: unknown) => {
-      if (watch.closed) return;
-      if (ctx.mode === "tui") ctx.ui.setStatus(statusKey, undefined);
-      ctx.ui.notify(`Background status unavailable: ${String(error)}`, "error");
-      schedule(1000);
-    });
+    sample().then(
+      () => {
+        delete watch.failure;
+      },
+      (error: unknown) => {
+        if (watch.closed) return;
+        if (ctx.mode === "tui") ctx.ui.setStatus(statusKey, undefined);
+        const failure = String(error);
+        if (watch.failure !== failure)
+          ctx.ui.notify(`Background status unavailable: ${failure}`, "error");
+        watch.failure = failure;
+        schedule(1000);
+      },
+    );
   };
   const schedule = (ms: number) => {
     if (watch.closed || watch.timer !== undefined) return;
@@ -318,9 +335,13 @@ export default function background(pi: ExtensionAPI) {
           }
           case "list": {
             const list = await jobs.list(signal);
-            const rows = list.map(
-              (job) => `${job.id} — ${describeState(job)}\n${job.command}`,
-            );
+            const rows = list.map((job) => {
+              const warning =
+                "timingError" in job
+                  ? `\n${timingWarning(job.timingError, true)}`
+                  : "";
+              return `${job.id} — ${describeState(job)}\n${job.command}${warning}`;
+            });
             const text =
               rows.length === 0 ? "No background jobs." : rows.join("\n\n");
             return result(text, list);
@@ -337,8 +358,12 @@ export default function background(pi: ExtensionAPI) {
             const status = await jobs.status(input.id, signal);
             const output =
               status.output === "" ? "No output yet." : status.output;
+            const warning =
+              "timingError" in status
+                ? `\n${timingWarning(status.timingError, true)}`
+                : "";
             return result(
-              `${describeState(status)}: ${status.id}\n\n${output}`,
+              `${describeState(status)}: ${status.id}${warning}\n\n${output}`,
               status,
             );
           }
