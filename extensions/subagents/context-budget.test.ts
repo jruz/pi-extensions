@@ -157,7 +157,7 @@ it("reports warning in status and stops after the limit turn's tools without ano
       expect(savedGlobal).toBe(settings);
       expect(savedProject).toBe(settings);
     } finally {
-      runtime.closeAll();
+      await runtime.closeAll();
     }
   } finally {
     vi.unstubAllEnvs();

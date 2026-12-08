@@ -3,6 +3,7 @@ import type { Model } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import {
   createAgentSession,
+  createCodemodeExtension,
   DefaultResourceLoader,
   defineTool,
   getAgentDir,
@@ -10,6 +11,7 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import background from "../background/index.ts";
 import {
   readContextBudget,
   type ContextBudget,
@@ -22,6 +24,7 @@ import {
   type SubagentConfig,
   type SubagentRole,
 } from "./config.ts";
+import { createWorkerLifecycle } from "./worker-lifecycle.ts";
 
 export type Worker = Readonly<{
   transcript: string;
@@ -29,7 +32,7 @@ export type Worker = Readonly<{
   context?: () => ContextBudget | undefined;
   prompt: (message: string) => Promise<WorkerTurn>;
   steer: (message: string) => Promise<boolean> | Promise<void>;
-  close: () => void;
+  close: () => void | Promise<void>;
 }>;
 
 export type OpenError =
@@ -53,6 +56,10 @@ const instructions = [
   "Report changed files, checks and their results, and any unfinished work or blockers.",
   "If you need a decision or information from the parent agent, call request_input with the exact question. Do not ask through ordinary text.",
   "After the parent agent replies, continue the same assignment and do not ask the user directly.",
+  "Run independent finite checks via background start_batch. For a single finite job, set notify_on_exit: true.",
+  "Use codemode to batch independent tool calls with Promise.allSettled and return relevant results.",
+  "Wait for automatic background completion notices. Do not poll job status while waiting.",
+  "Finish or stop outstanding finite checks before calling request_input so their reports are handled before yielding to the parent.",
 ].join("\n");
 
 const createWorker = async (
@@ -64,10 +71,20 @@ const createWorker = async (
   role: SubagentRole,
   rolePrompt: string,
 ): Promise<Worker> => {
+  let question: string | undefined;
+  const lifecycle = createWorkerLifecycle();
   const resourceLoader = new DefaultResourceLoader({
     agentDir,
     appendSystemPromptOverride: (base) => [...base, rolePrompt],
     cwd,
+    extensionFactories:
+      role === "reviewer"
+        ? []
+        : [
+            lifecycle.extension,
+            background,
+            createCodemodeExtension({ mode: "on" }),
+          ],
     noExtensions: true,
   });
   await resourceLoader.reload();
@@ -87,7 +104,6 @@ const createWorker = async (
   if (transcript === undefined)
     throw new Error("Subagent transcript path unavailable");
 
-  let question: string | undefined;
   const requestInput = defineTool({
     description:
       "Pause this turn and ask the parent agent for the exact information or decision needed. Use only when blocked on a user decision.",
@@ -116,17 +132,29 @@ const createWorker = async (
     tools:
       role === "reviewer"
         ? ["read", "request_input"]
-        : ["read", "bash", "edit", "write", "request_input"],
+        : [
+            "read",
+            "bash",
+            "edit",
+            "write",
+            "request_input",
+            "background",
+            "codemode",
+          ],
   });
-  const budget: { stopped?: ContextBudget; disposed?: true } = {};
-  const stopped = () => budget.stopped;
+  await session.bindExtensions({
+    onError: ({ extensionPath, event, error }) => {
+      lifecycle.fail(`${extensionPath} (${event}): ${error}`);
+    },
+  });
+  const stopped = lifecycle.stopped;
   const context = () => stopped() ?? readContextBudget(session);
   const pendingSteers = new Set<Promise<unknown>>();
-  const close = () => {
-    if (budget.disposed) return;
-    budget.disposed = true;
-    session.dispose();
-  };
+  const close = () => lifecycle.close(session);
+  if (lifecycle.errors().length > 0) {
+    await close();
+    throw new AggregateError(lifecycle.errors(), lifecycle.errors().join("\n"));
+  }
   if (role === "worker") {
     const finishTurn = session.agent.finishTurn;
     session.agent.finishTurn = async (turn, signal) => {
@@ -138,7 +166,7 @@ const createWorker = async (
         return decision;
       const current = context();
       if (current?.level !== "stop") return decision;
-      budget.stopped = current;
+      lifecycle.stop(current);
       await Promise.allSettled(pendingSteers);
       session.clearQueue();
       return { action: "end" };
@@ -147,7 +175,7 @@ const createWorker = async (
   return {
     close,
     context,
-    isStreaming: () => budget.stopped === undefined && session.isStreaming,
+    isStreaming: () => stopped() === undefined && session.isStreaming,
     prompt: async (message) => {
       const before = stopped();
       if (before !== undefined) return { contextStop: before, replies: [] };
@@ -167,6 +195,8 @@ const createWorker = async (
       });
       try {
         await session.prompt(message, { expandPromptTemplates: false });
+        if (lifecycle.errors().length > 0)
+          return { error: lifecycle.errors().join("\n"), replies };
         const after = stopped();
         if (after !== undefined) return { contextStop: after, replies };
         const entries = manager.getBranch();
@@ -187,7 +217,8 @@ const createWorker = async (
       } finally {
         unsubscribe();
         question = undefined;
-        if (stopped() !== undefined) close();
+        if (stopped() !== undefined || lifecycle.errors().length > 0)
+          await close();
       }
     },
     steer: async (message) => {

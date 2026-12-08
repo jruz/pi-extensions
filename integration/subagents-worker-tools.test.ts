@@ -1,0 +1,201 @@
+import { strict as assert } from "node:assert";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  fauxAssistantMessage,
+  fauxToolCall,
+  type Message,
+} from "@earendil-works/pi-ai";
+import { afterEach, expect, it, vi } from "vitest";
+import { createSubagentRuntime } from "../extensions/subagents/runtime.ts";
+import { openWorker } from "../extensions/subagents/worker.ts";
+import { createWorkerToolsFixture } from "./fixtures/subagents-worker-tools.ts";
+
+const toolNames = (messages: readonly Message[]) =>
+  messages.flatMap((message) => {
+    if (message.role !== "system" || message.toolsAdded === undefined)
+      return [];
+    return message.toolsAdded.map(({ name }) => name);
+  });
+
+const directories = new Set<string>();
+const workspace = async () => {
+  const root = tmpdir();
+  const prefix = join(root, "pi-worker-tools-");
+  const directory = await mkdtemp(prefix);
+  directories.add(directory);
+  vi.stubEnv("PI_CODING_AGENT_DIR", directory);
+  return directory;
+};
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  const removals = [...directories].map((path) =>
+    rm(path, { force: true, recursive: true }),
+  );
+  await Promise.all(removals);
+  directories.clear();
+});
+
+it.each(["batch", "single"])(
+  "keeps worker runtime working until its %s completion is consumed through codemode",
+  async (kind) => {
+    const directory = await workspace();
+    const requests: string[] = [];
+    const declarations: string[][] = [];
+    const command =
+      "touch started; while ! test -f release; do sleep 0.02; done; printf worker-check-complete";
+    const input =
+      kind === "batch"
+        ? { action: "start_batch", commands: [{ command }] }
+        : { action: "start", command, notify_on_exit: true };
+    const modelRuntime = await createWorkerToolsFixture(
+      directory,
+      (context) => {
+        const serialized = JSON.stringify(context.messages);
+        requests.push(serialized);
+        const names = toolNames(context.messages);
+        declarations.push(names);
+        if (requests.length === 1) {
+          const code = `return await tools.background(${JSON.stringify(input)});`;
+          const call = fauxToolCall("codemode", { code });
+          return fauxAssistantMessage(call);
+        }
+        if (requests.length === 2)
+          return fauxAssistantMessage("Checks are still running");
+        const reports = context.messages.flatMap((message) => {
+          if (message.role !== "user") return [];
+          if (typeof message.content === "string") return [message.content];
+          return message.content.flatMap((part) =>
+            part.type === "text" ? [part.text] : [],
+          );
+        });
+        const completion = reports.find((text) =>
+          kind === "batch"
+            ? text.includes("Background batch ") && text.includes("finished")
+            : text.includes("Background job ") &&
+              text.includes("Captured output"),
+        );
+        expect(completion).toBeDefined();
+        expect(completion).toContain("worker-check-complete");
+        return fauxAssistantMessage("Checks finished");
+      },
+    );
+    const notify = vi.fn<Parameters<typeof createSubagentRuntime>[1]>();
+    const runtime = createSubagentRuntime(
+      () =>
+        openWorker(directory, "worker", () => Promise.resolve(modelRuntime)),
+      notify,
+    );
+    try {
+      await runtime.start("Run checks", "worker");
+      const startedPath = join(directory, "started");
+      await vi.waitFor(() => readFile(startedPath));
+      await vi.waitFor(() => {
+        expect(requests).toHaveLength(2);
+      });
+      expect(declarations[0]).toContain("codemode");
+      expect(declarations[0]).toContain("background");
+      const running = runtime.status();
+      expect(running).toMatchObject([{ state: "running" }]);
+      expect(notify).not.toHaveBeenCalled();
+      const releasePath = join(directory, "release");
+      await writeFile(releasePath, "");
+      await vi.waitFor(
+        () => {
+          const status = runtime.status();
+          expect(status).toMatchObject([
+            {
+              replies: ["Checks are still running", "Checks finished"],
+              state: "review",
+            },
+          ]);
+        },
+        { timeout: 5000 },
+      );
+      expect(requests).toHaveLength(3);
+      expect(notify).toHaveBeenCalledTimes(1);
+    } finally {
+      await runtime.closeAll();
+    }
+  },
+  15000,
+);
+
+it("closes a waiting worker and kills its owned background process before returning", async () => {
+  const directory = await workspace();
+  const requests: string[] = [];
+  const modelRuntime = await createWorkerToolsFixture(directory, (context) => {
+    const serialized = JSON.stringify(context.messages);
+    requests.push(serialized);
+    if (requests.length > 1) return fauxAssistantMessage("Waiting for check");
+    const call = fauxToolCall("codemode", {
+      code: `return await tools.background({ action: "start", notify_on_exit: true, command: "printf '%s' $$ > owned.pid; exec sleep 60" });`,
+    });
+    return fauxAssistantMessage(call);
+  });
+  const opened = await openWorker(directory, "worker", () =>
+    Promise.resolve(modelRuntime),
+  );
+  assert(opened.success);
+  const worker = opened.data;
+  const turn = worker.prompt("Run a check");
+  try {
+    const pidPath = join(directory, "owned.pid");
+    await vi.waitFor(() => readFile(pidPath));
+    const pidText = await readFile(pidPath, "utf8");
+    const pid = Number(pidText);
+    process.kill(pid, 0);
+    await worker.close();
+    await turn;
+    expect(() => process.kill(pid, 0)).toThrow(/ESRCH/u);
+    const completedRequests = requests.length;
+    await worker.close();
+    expect(requests).toHaveLength(completedRequests);
+  } finally {
+    await worker.close();
+    await turn;
+  }
+}, 15000);
+
+it("keeps reviewer tools restricted even when the provider attempts worker-only calls", async () => {
+  const directory = await workspace();
+  const requests: string[] = [];
+  const modelRuntime = await createWorkerToolsFixture(directory, (context) => {
+    const serialized = JSON.stringify(context.messages);
+    requests.push(serialized);
+    const names = toolNames(context.messages).sort();
+    expect(names).toEqual(["read", "request_input"]);
+    if (requests.length === 1)
+      return fauxAssistantMessage([
+        fauxToolCall("background", {
+          action: "start",
+          command: "touch forbidden",
+        }),
+        fauxToolCall("codemode", { code: "return ALL_TOOLS;" }),
+      ]);
+    const toolResults = context.messages.filter(
+      (message) => message.role === "toolResult",
+    );
+    expect(toolResults).toMatchObject([
+      { isError: true, toolName: "background" },
+      { isError: true, toolName: "codemode" },
+    ]);
+    return fauxAssistantMessage("Read-only review complete");
+  });
+  const opened = await openWorker(directory, "reviewer", () =>
+    Promise.resolve(modelRuntime),
+  );
+  assert(opened.success);
+  try {
+    const turn = await opened.data.prompt("Review");
+    expect(turn.replies).toEqual(["Read-only review complete"]);
+    const forbiddenPath = join(directory, "forbidden");
+    const forbidden = readFile(forbiddenPath);
+    await expect(forbidden).rejects.toThrow(/ENOENT/u);
+    expect(requests).toHaveLength(2);
+  } finally {
+    await opened.data.close();
+  }
+});

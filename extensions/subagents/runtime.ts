@@ -10,7 +10,7 @@ type Settled = Readonly<{
   role: SubagentRole;
   context?: ContextBudget;
 }>;
-type Outcome = Settled &
+type WorkerOutcome = Settled &
   (
     | Readonly<{
         assignment: string;
@@ -37,6 +37,8 @@ type Outcome = Settled &
       }>
   );
 
+type Outcome = WorkerOutcome & Readonly<{ revision: number }>;
+
 type Running = Readonly<{
   assignment: string;
   conversations: readonly Conversation[];
@@ -44,6 +46,7 @@ type Running = Readonly<{
   state: "running";
   context?: ContextBudget;
   role: SubagentRole;
+  revision: number;
   transcript: string;
 }>;
 type Opening = Readonly<{ id: WorkerId; role: SubagentRole; state: "opening" }>;
@@ -84,6 +87,7 @@ export const createSubagentRuntime = (
   onActiveChange?: (count: number) => void,
 ) => {
   const slots = new Map<WorkerId, Slot>();
+  const cleanups = new Map<WorkerId, Promise<boolean>>();
   const sequence = { id: 0 };
   const status = (): readonly SubagentStatus[] =>
     [...slots.values()].map((slot) => {
@@ -114,10 +118,13 @@ export const createSubagentRuntime = (
       previous?.state === "active" ? previous.status.assignment : message;
     if (previous === undefined) throw new Error("Subagent slot missing");
     const role = previous.status.role;
+    const revision =
+      previous.state === "active" ? previous.status.revision + 1 : 1;
     const running: Running = {
       assignment,
       conversations,
       id,
+      revision,
       role,
       state: "running",
       transcript: worker.transcript,
@@ -125,10 +132,12 @@ export const createSubagentRuntime = (
     const slot = { state: "active", status: running, worker } as const;
     slots.set(id, slot);
     publish();
-    const settle = (outcome: Outcome) => {
+    const settle = (outcome: WorkerOutcome) => {
       if (slots.get(id) !== slot) return;
       const context = outcome.context ?? worker.context?.();
-      const report = context === undefined ? outcome : { ...outcome, context };
+      const versioned = { ...outcome, revision };
+      const report =
+        context === undefined ? versioned : { ...versioned, context };
       slots.set(id, { state: "active", status: report, worker });
       publish();
       notify(report);
@@ -205,21 +214,45 @@ export const createSubagentRuntime = (
     return { action, data: running, success: true };
   };
 
-  const close = (id: WorkerId): boolean => {
+  const dispose = (id: WorkerId, worker: Worker): Promise<boolean> => {
+    const cleanup = Promise.resolve().then(async () => {
+      await worker.close();
+      return true;
+    });
+    cleanups.set(id, cleanup);
+    return cleanup;
+  };
+
+  const close = (id: WorkerId): Promise<boolean> => {
     const slot = slots.get(id);
-    if (slot === undefined) return false;
+    if (slot === undefined) return Promise.resolve(false);
     slots.delete(id);
-    if (slot.state === "active") slot.worker.close();
+    const cleanup =
+      slot.state === "active"
+        ? dispose(id, slot.worker)
+        : Promise.resolve(true);
     if (slot.status.state === "running") publish();
-    return true;
+    return cleanup;
   };
 
   return {
     close,
-    closeAll: () => {
-      slots.forEach((_slot, id) => {
-        close(id);
+    closeAll: async () => {
+      const started = [...slots.keys()].map(close);
+      const closing = [...cleanups.entries()];
+      const owned = closing.map(([, cleanup]) => cleanup);
+      const pending = [...new Set([...owned, ...started])];
+      const closed = await Promise.allSettled(pending);
+      closed.forEach((outcome, index) => {
+        const entry = closing[index];
+        if (outcome.status === "fulfilled" && entry !== undefined)
+          cleanups.delete(entry[0]);
       });
+      const failures = closed.flatMap((outcome): unknown[] =>
+        outcome.status === "rejected" ? [outcome.reason] : [],
+      );
+      if (failures.length > 0)
+        throw new AggregateError(failures, "subagents: cleanup failed");
     },
     start: async (assignment: string, role: SubagentRole): Promise<Reply> => {
       const id = ++sequence.id;
@@ -237,7 +270,7 @@ export const createSubagentRuntime = (
         return opened;
       }
       if (!slots.has(id)) {
-        opened.data.close();
+        await dispose(id, opened.data);
         return { error: { code: "closed-during-start" }, success: false };
       }
       return run(id, opened.data, assignment, "Started");

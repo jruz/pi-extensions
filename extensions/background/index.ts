@@ -15,6 +15,8 @@ import {
 import { createJobs } from "./jobs.ts";
 import type { JobState } from "./jobs.types.ts";
 import {
+  acknowledgeCardNotice,
+  invalidateCardNotice,
   registerCardNotice,
   registerCardTool,
   type SendCardNotice,
@@ -26,6 +28,12 @@ import {
 } from "./presentation.ts";
 import { batchRequest, jobLimit, startFields } from "./start-request.ts";
 import { timingWarning } from "./timing.ts";
+import { updatePending } from "./pending-state.ts";
+import type {
+  PendingActivity,
+  PendingEffect,
+  PendingModel,
+} from "./pending-state.types.ts";
 
 const request = z.discriminatedUnion("action", [
   z.object({
@@ -69,13 +77,32 @@ const commandsParameter = Type.Array(batchCommand, {
 });
 
 type Runtime = Readonly<{
-  batches: Map<string, BatchLaunch>;
-  completedBatches: Map<string, BatchStatus>;
+  jobs: ReturnType<typeof createJobs>;
+  pending: PendingActivity;
+}>;
+type RuntimeHandoff = Readonly<{
+  batches?: Map<string, BatchLaunch>;
+  completedBatches?: Map<string, BatchStatus>;
   jobs: ReturnType<typeof createJobs>;
   notifications: Set<string>;
 }>;
-type BatchHistory = Pick<Runtime, "batches" | "completedBatches">;
-type RuntimeHandoff = Omit<Runtime, keyof BatchHistory> & Partial<BatchHistory>;
+
+const createPendingActivity = (
+  model: PendingModel,
+  interpret: (effect: PendingEffect) => void,
+): PendingActivity => {
+  const state = { model };
+  return {
+    get model() {
+      return state.model;
+    },
+    send: (msg) => {
+      const next = updatePending(state.model, msg);
+      state.model = next.model;
+      next.effects.forEach(interpret);
+    },
+  };
+};
 declare global {
   var piBackgroundJobHandoffs: Map<string, RuntimeHandoff> | undefined;
 }
@@ -110,34 +137,22 @@ const lifecycleWarning = (snapshot: object) =>
     ? `\nLifecycle unavailable: ${String(snapshot.lifecycleError)}`
     : "";
 
-const batchHistoryLimit = 32;
-
-const rememberBatch = (
-  history: Map<string, BatchStatus>,
-  report: BatchStatus,
-) => {
-  history.set(report.batchId, report);
-  if (history.size <= batchHistoryLimit) return;
-  const oldest = history.keys().next();
-  if (!oldest.done) history.delete(oldest.value);
-};
-
 const readBatch = async (
-  { batches, completedBatches, jobs }: Runtime,
+  { pending, jobs }: Runtime,
   id: string,
   signal: AbortSignal | undefined,
 ) => {
-  const batch = batches.get(id);
-  if (batch === undefined) return completedBatches.get(id);
+  const batch = pending.model.batches.get(id);
+  if (batch === undefined) return pending.model.completedBatches.get(id);
   const summaries = await jobs.list(signal);
   const present = new Set(summaries.map((job) => job.id));
   const status = await collectBatch(jobs, batch, present, signal);
-  const report = completedBatches.get(id);
+  const report = pending.model.completedBatches.get(id);
   return report === undefined ? status : report;
 };
 
 const watchJobs = (
-  { batches, completedBatches, jobs, notifications }: Runtime,
+  { pending, jobs }: Runtime,
   ctx: ExtensionContext,
   notify: SendCardNotice,
 ) => {
@@ -155,7 +170,7 @@ const watchJobs = (
     updated: false,
   };
   const sample = async () => {
-    const pending = [...batches.values()];
+    const batches = [...pending.model.batches.values()];
     const summaries = await jobs.list();
     if (watch.closed) return;
     const lifecycleFailures = summaries.flatMap((job) => {
@@ -179,12 +194,13 @@ const watchJobs = (
     if (ctx.mode === "tui")
       ctx.ui.setStatus(statusKey, count === 0 ? undefined : `${count}`);
     const finished = summaries.filter(
-      (job) => job.state !== "running" && notifications.has(job.id),
+      (job) =>
+        job.state !== "running" && pending.model.notifications.has(job.id),
     );
     const notices = finished.map(async (job) => {
-      if (!notifications.has(job.id)) return;
+      if (!pending.model.notifications.has(job.id)) return;
       const status = await jobs.status(job.id);
-      if (watch.closed || !notifications.has(job.id)) return;
+      if (watch.closed || !pending.model.notifications.has(job.id)) return;
       const title = `${describeState(status)}: ${job.command}`;
       const output = status.output.slice(-2048);
       const warning =
@@ -194,11 +210,12 @@ const watchJobs = (
       notify(
         `Background job ${job.id}\n${title}${warning}${lifecycleWarning(status)}\n\nCaptured output:\n${output}`,
         { ...status, command: job.command, output },
+        { revision: "terminal", source: job.id },
       );
-      notifications.delete(job.id);
+      pending.send({ id: job.id, type: "job-accepted" });
       await jobs.releaseReports([job.id]);
     });
-    const reports = pending.map(async (batch) => {
+    const reports = batches.map(async (batch) => {
       if (
         batch.entries.some(
           (entry) => entry.state === "started" && running.has(entry.id),
@@ -206,12 +223,18 @@ const watchJobs = (
       )
         return;
       const report = await collectBatch(jobs, batch, present);
-      if (watch.closed || batchIsRunning(report) || !batches.has(batch.batchId))
+      if (
+        watch.closed ||
+        batchIsRunning(report) ||
+        !pending.model.batches.has(batch.batchId)
+      )
         return;
       const text = batchText(report, { diagnostics: true, ids: true });
-      notify(`Background batch ${batch.batchId} finished\n\n${text}`, report);
-      batches.delete(batch.batchId);
-      rememberBatch(completedBatches, report);
+      notify(`Background batch ${batch.batchId} finished\n\n${text}`, report, {
+        revision: "terminal",
+        source: batch.batchId,
+      });
+      pending.send({ report, type: "batch-accepted" });
       const ids = batch.entries.flatMap((entry) =>
         entry.state === "started" ? [entry.id] : [],
       );
@@ -223,8 +246,8 @@ const watchJobs = (
     );
     if (
       count > 0 ||
-      notifications.size > 0 ||
-      batches.size > 0 ||
+      pending.model.notifications.size > 0 ||
+      pending.model.batches.size > 0 ||
       lifecycleFailures.length > 0 ||
       jobs.hasPendingCleanup()
     )
@@ -293,8 +316,18 @@ export default function background(pi: ExtensionAPI) {
     pi,
     "background:completion",
     backgroundCompletion,
-    { deliverAs: "steer" },
+    { retainOnReload: true },
   );
+  const acknowledgeTerminal = (source: string, running: boolean) => {
+    if (running) return;
+    acknowledgeCardNotice(pi, "background:completion", {
+      revision: "terminal",
+      source,
+    });
+  };
+  const interpretPending = (effect: PendingEffect) => {
+    pi.events.emit("background:pending", { count: effect.count });
+  };
   const session: {
     runtime?: Runtime;
     watcher?: ReturnType<typeof watchJobs>;
@@ -305,19 +338,19 @@ export default function background(pi: ExtensionAPI) {
     const retained = reason === "startup" ? undefined : handoffs.get(key);
     if (retained !== undefined) handoffs.delete(key);
     const runtime: Runtime = {
-      batches:
-        retained?.batches === undefined
-          ? new Map<string, BatchLaunch>()
-          : retained.batches,
-      completedBatches:
-        retained?.completedBatches === undefined
-          ? new Map<string, BatchStatus>()
-          : retained.completedBatches,
       jobs: retained === undefined ? createJobs(ctx.cwd) : retained.jobs,
-      notifications:
-        retained === undefined ? new Set<string>() : retained.notifications,
+      pending: createPendingActivity(
+        {
+          active: false,
+          batches: new Map(retained?.batches),
+          completedBatches: new Map(retained?.completedBatches),
+          notifications: new Set(retained?.notifications),
+        },
+        interpretPending,
+      ),
     };
     session.runtime = runtime;
+    runtime.pending.send({ type: "activated" });
     const watcher = watchJobs(runtime, ctx, notify);
     session.watcher = watcher;
     const failures = retained === undefined ? await runtime.jobs.recover() : [];
@@ -332,6 +365,7 @@ export default function background(pi: ExtensionAPI) {
     delete session.watcher;
     watcher?.close();
     if (runtime === undefined) return;
+    runtime.pending.send({ type: "deactivated" });
     if (reason === "quit") {
       await runtime.jobs.close();
       return;
@@ -341,7 +375,12 @@ export default function background(pi: ExtensionAPI) {
         ? ctx.sessionManager.getSessionFile()
         : targetSessionFile;
     const key = handoffId(reason, file, ctx.cwd);
-    handoffs.set(key, runtime);
+    handoffs.set(key, {
+      batches: new Map(runtime.pending.model.batches),
+      completedBatches: new Map(runtime.pending.model.completedBatches),
+      jobs: runtime.jobs,
+      notifications: new Set(runtime.pending.model.notifications),
+    });
   });
   registerCardTool(
     pi,
@@ -353,7 +392,7 @@ export default function background(pi: ExtensionAPI) {
         const runtime = session.runtime;
         if (runtime === undefined)
           throw new Error("background jobs: no active session");
-        const { batches, jobs, notifications } = runtime;
+        const { jobs, pending } = runtime;
         switch (input.action) {
           case "start": {
             const watcher = session.watcher;
@@ -365,7 +404,8 @@ export default function background(pi: ExtensionAPI) {
               signal,
               input.notify_on_exit,
             );
-            if (input.notify_on_exit === true) notifications.add(id);
+            if (input.notify_on_exit === true)
+              pending.send({ id, type: "job-started" });
             watcher?.update();
             return result(`Started background job ${id}\n\n${input.command}`, {
               id,
@@ -379,7 +419,7 @@ export default function background(pi: ExtensionAPI) {
               ctx.cwd,
               signal,
             );
-            batches.set(batch.batchId, batch);
+            pending.send({ batch, type: "batch-started" });
             session.watcher?.update();
             return result(
               `Submitted background batch ${batch.batchId}\nThe completion report arrives automatically; no polling needed.\n\n${batchText(batch, { diagnostics: true, ids: true })}`,
@@ -403,12 +443,14 @@ export default function background(pi: ExtensionAPI) {
             const batch = await readBatch(runtime, input.id, signal);
             if (batch !== undefined) {
               const state = batchIsRunning(batch) ? "running" : "finished";
+              acknowledgeTerminal(batch.batchId, state === "running");
               return result(
                 `Background batch ${batch.batchId} ${state}\n\n${batchText(batch, { diagnostics: true, ids: true })}`,
                 batch,
               );
             }
             const status = await jobs.status(input.id, signal);
+            acknowledgeTerminal(status.id, status.state === "running");
             const output =
               status.output === "" ? "No output yet." : status.output;
             const warning =
@@ -422,7 +464,8 @@ export default function background(pi: ExtensionAPI) {
           }
           case "stop":
             await jobs.stop(input.id, signal);
-            notifications.delete(input.id);
+            invalidateCardNotice(pi, "background:completion", input.id);
+            pending.send({ id: input.id, type: "job-stopped" });
             return result(`Stopped background job ${input.id}`, {
               id: input.id,
               state: "stopped",

@@ -29,11 +29,9 @@ export default (pi: ExtensionAPI) => {
   });
   parent.setResponses([
     fauxAssistantMessage(start),
-    fauxAssistantMessage("Started"),
     fauxAssistantMessage(status),
     fauxAssistantMessage(warn),
     fauxAssistantMessage(status),
-    fauxAssistantMessage("Warning shown"),
     fauxAssistantMessage("Warning reviewed"),
   ]);
   pi.registerProvider(parent.provider);
@@ -43,7 +41,6 @@ export default (pi: ExtensionAPI) => {
     parent.setResponses([
       fauxAssistantMessage(steer),
       fauxAssistantMessage(status),
-      fauxAssistantMessage("Running limit shown"),
       fauxAssistantMessage(status),
       fauxAssistantMessage("Stop shown"),
     ]);

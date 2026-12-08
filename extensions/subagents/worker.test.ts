@@ -1,13 +1,16 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { strict as assert } from "node:assert";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   fauxAssistantMessage,
   fauxProvider,
+  fauxToolCall,
   InMemoryCredentialStore,
 } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
+import { createWorkerToolsFixture } from "../../integration/fixtures/subagents-worker-tools.ts";
 import { openWorker } from "./worker.ts";
 
 it("loads the current Markdown into each new reviewer's system prompt", async () => {
@@ -42,7 +45,7 @@ it("loads the current Markdown into each new reviewer's system prompt", async ()
     });
     const worker = await open("worker");
     if (!worker.success) throw new Error(JSON.stringify(worker.error));
-    worker.data.close();
+    await worker.data.close();
     await mkdir(path);
     const createRuntime = vi.fn<() => Promise<ModelRuntime>>(() =>
       Promise.resolve(runtime),
@@ -81,7 +84,7 @@ it("loads the current Markdown into each new reviewer's system prompt", async ()
           replies: ["Review complete"],
         });
       } finally {
-        reviewer.data.close();
+        await reviewer.data.close();
       }
     };
     await verifyPrompt("    Inspect compatibility");
@@ -126,3 +129,84 @@ it("returns a typed failure when the configured model is unavailable", async () 
     await rm(directory, { force: true, recursive: true });
   }
 });
+
+it.each([
+  {
+    calls: 2,
+    level: undefined,
+    replies: ["Done"],
+    scenario: "unnotified",
+    status: "fulfilled",
+  },
+  {
+    calls: 1,
+    level: "stop",
+    replies: [],
+    scenario: "budget-stop",
+    status: "rejected",
+  },
+])(
+  "cleans up owned processes after $scenario settlement",
+  async (expected) => {
+    const { scenario } = expected;
+    const root = tmpdir();
+    const prefix = join(root, "pi-worker-close-");
+    const directory = await mkdtemp(prefix);
+    vi.stubEnv("PI_CODING_AGENT_DIR", directory);
+    const calls: string[] = [];
+    try {
+      const modelRuntime = await createWorkerToolsFixture(
+        directory,
+        (context) => {
+          const serialized = JSON.stringify(context.messages);
+          calls.push(serialized);
+          if (calls.length > 1) return fauxAssistantMessage("Done");
+          const call = fauxToolCall("codemode", {
+            code: `
+            await tools.background({
+              action: "start",
+              notify_on_exit: ${scenario === "budget-stop"},
+              command: "printf '%s' $$ > owned.pid; exec sleep 60",
+            });
+            return await tools.bash({ command: "while ! test -s owned.pid; do sleep 0.02; done" });
+          `,
+          });
+          const message = fauxAssistantMessage(call);
+          if (scenario !== "budget-stop") return message;
+          return {
+            ...message,
+            usage: {
+              ...message.usage,
+              input: 1_000_000,
+              totalTokens: 1_000_000,
+            },
+          };
+        },
+      );
+      const opened = await openWorker(directory, "worker", () =>
+        Promise.resolve(modelRuntime),
+      );
+      assert(opened.success);
+      try {
+        const turn = await opened.data.prompt("Run checks");
+        const pidPath = join(directory, "owned.pid");
+        const pidText = await readFile(pidPath, "utf8");
+        const pid = Number(pidText);
+        const alive = Promise.resolve().then(() => process.kill(pid, 0));
+        const outcomes = await Promise.allSettled([alive]);
+        expect(outcomes[0].status).toBe(expected.status);
+        expect(turn.contextStop?.level).toBe(expected.level);
+        expect(turn.replies).toEqual(expected.replies);
+        expect(calls).toHaveLength(expected.calls);
+        await opened.data.close();
+        expect(() => process.kill(pid, 0)).toThrow(/ESRCH/u);
+      } finally {
+        await opened.data.close();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(directory, { force: true, recursive: true });
+    }
+  },
+  15000,
+);

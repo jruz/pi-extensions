@@ -32,6 +32,7 @@ it("starts asynchronously, steers the active session, and continues it after rev
     assignment: "Implement the test",
     conversations: [],
     id: 1,
+    revision: 1,
     role: "worker",
     state: "running",
     transcript,
@@ -61,7 +62,7 @@ it("starts asynchronously, steers the active session, and continues it after rev
   const steered = await runtime.steer(1, "Add the missing regression case");
   expect(steered).toEqual({
     action: "Reply sent",
-    data: running,
+    data: { ...running, revision: 2 },
     success: true,
   });
   expect(worker.prompt).toHaveBeenNthCalledWith(
@@ -161,7 +162,7 @@ it("reports a failed turn and ignores completion after close", async () => {
 
   const closed = setup();
   await closed.runtime.start("Run second task", "worker");
-  closed.runtime.close(1);
+  await closed.runtime.close(1);
   closed.pending.resolve({ replies: [] });
   await closed.pending.promise;
   expect(closed.worker.close).toHaveBeenCalledOnce();
@@ -195,7 +196,7 @@ it("disposes a worker that finishes opening after shutdown", async () => {
   const start = runtime.start("Implement a task", "worker");
   const status = runtime.status();
   expect(status).toEqual([{ id: 1, role: "worker", state: "opening" }]);
-  runtime.closeAll();
+  await runtime.closeAll();
   opening.resolve({ data: worker, success: true });
   expect(await start).toEqual({
     error: { code: "closed-during-start" },
@@ -203,6 +204,34 @@ it("disposes a worker that finishes opening after shutdown", async () => {
   });
   expect(worker.close).toHaveBeenCalledOnce();
   expect(worker.prompt).not.toHaveBeenCalled();
+});
+
+it("joins cleanup of a worker that opened after shutdown", async () => {
+  const { worker, notice } = setup();
+  const opening = Promise.withResolvers<OpenResult>();
+  const cleanup = Promise.withResolvers<undefined>();
+  const startedCleanup = Promise.withResolvers<undefined>();
+  vi.mocked(worker.close).mockImplementation(() => {
+    startedCleanup.resolve(undefined);
+    return cleanup.promise;
+  });
+  const runtime = createSubagentRuntime(() => opening.promise, notice);
+  const start = runtime.start("Implement a task", "worker");
+  await runtime.closeAll();
+  opening.resolve({ data: worker, success: true });
+  await startedCleanup.promise;
+  expect(worker.close).toHaveBeenCalledOnce();
+  const finished = vi.fn<() => void>();
+  const closing = runtime.closeAll().then(finished);
+  await Promise.resolve();
+  expect(finished).not.toHaveBeenCalled();
+  cleanup.resolve(undefined);
+  await closing;
+  expect(finished).toHaveBeenCalledOnce();
+  await expect(start).resolves.toEqual({
+    error: { code: "closed-during-start" },
+    success: false,
+  });
 });
 
 it("targets workers independently and counts running turns", async () => {
@@ -223,7 +252,7 @@ it("targets workers independently and counts running turns", async () => {
   expect(second.worker.steer).toHaveBeenCalledWith("Only second");
   expect(first.worker.steer).not.toHaveBeenCalled();
 
-  runtime.close(1);
+  await runtime.close(1);
   expect(onActiveChange).toHaveBeenLastCalledWith(1);
   expect(second.worker.close).not.toHaveBeenCalled();
   second.pending.resolve({ replies: [] });
@@ -231,4 +260,87 @@ it("targets workers independently and counts running turns", async () => {
     .poll(runtime.status)
     .toMatchObject([{ id: 2, state: "review", transcript }]);
   expect(onActiveChange).toHaveBeenLastCalledWith(0);
+});
+
+it("waits for owned job cleanup after immediately removing the worker", async () => {
+  const { runtime, worker } = setup();
+  const cleanup = Promise.withResolvers<undefined>();
+  vi.mocked(worker.close).mockReturnValue(cleanup.promise);
+  await runtime.start("Run checks", "worker");
+  const finished = vi.fn<(closed: boolean) => void>();
+  const closing = runtime.close(1).then(finished);
+  const status = runtime.status();
+  expect(status).toEqual([]);
+  await Promise.resolve();
+  expect(finished).not.toHaveBeenCalled();
+  cleanup.resolve(undefined);
+  await closing;
+  expect(finished).toHaveBeenCalledExactlyOnceWith(true);
+});
+
+it("closes every worker and preserves asynchronous cleanup failures", async () => {
+  const first = setup();
+  const second = setup();
+  const failure = new Error("job cleanup failed");
+  vi.mocked(first.worker.close).mockRejectedValue(failure);
+  const open = vi
+    .fn<() => Promise<OpenResult>>()
+    .mockResolvedValueOnce({ data: first.worker, success: true })
+    .mockResolvedValueOnce({ data: second.worker, success: true });
+  const runtime = createSubagentRuntime(open, first.notice);
+  await runtime.start("First", "worker");
+  await runtime.start("Second", "worker");
+  const closing = runtime.closeAll();
+  await expect(closing).rejects.toMatchObject({ errors: [failure] });
+  expect(second.worker.close).toHaveBeenCalledOnce();
+  const status = runtime.status();
+  expect(status).toEqual([]);
+});
+
+it("joins cleanup already started by close from concurrent shutdowns", async () => {
+  const { runtime, worker } = setup();
+  const cleanup = Promise.withResolvers<undefined>();
+  vi.mocked(worker.close).mockReturnValue(cleanup.promise);
+  await runtime.start("Run checks", "worker");
+  const closed = runtime.close(1);
+  const firstFinished = vi.fn<() => void>();
+  const secondFinished = vi.fn<() => void>();
+  const firstShutdown = runtime.closeAll().then(firstFinished);
+  const secondShutdown = runtime.closeAll().then(secondFinished);
+  await Promise.resolve();
+  await Promise.resolve();
+  const status = runtime.status();
+  expect(status).toEqual([]);
+  expect(worker.close).toHaveBeenCalledOnce();
+  expect(firstFinished).not.toHaveBeenCalled();
+  expect(secondFinished).not.toHaveBeenCalled();
+  cleanup.resolve(undefined);
+  await expect(closed).resolves.toBe(true);
+  await Promise.all([firstShutdown, secondShutdown]);
+  expect(firstFinished).toHaveBeenCalledOnce();
+  expect(secondFinished).toHaveBeenCalledOnce();
+  await runtime.closeAll();
+  expect(worker.close).toHaveBeenCalledOnce();
+});
+
+it("includes an independently started cleanup failure in concurrent and repeated shutdowns", async () => {
+  const { runtime, worker } = setup();
+  const cleanup = Promise.withResolvers<undefined>();
+  const failure = new Error("owned cleanup rejected");
+  vi.mocked(worker.close).mockReturnValue(cleanup.promise);
+  await runtime.start("Run checks", "worker");
+  const closed = runtime.close(1);
+  const firstShutdown = runtime.closeAll();
+  const secondShutdown = runtime.closeAll();
+  const closing = Promise.allSettled([closed, firstShutdown, secondShutdown]);
+  cleanup.reject(failure);
+  const outcomes = await closing;
+  expect(outcomes).toMatchObject([
+    { reason: failure, status: "rejected" },
+    { reason: { errors: [failure] }, status: "rejected" },
+    { reason: { errors: [failure] }, status: "rejected" },
+  ]);
+  const repeatedShutdown = runtime.closeAll();
+  await expect(repeatedShutdown).rejects.toMatchObject({ errors: [failure] });
+  expect(worker.close).toHaveBeenCalledOnce();
 });

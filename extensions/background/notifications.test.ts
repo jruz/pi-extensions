@@ -13,11 +13,21 @@ import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import background from "./index.ts";
 import { createJobs } from "./jobs.ts";
-import type { SendCardNotice } from "../shared/tool-card.ts";
+import type {
+  acknowledgeCardNotice,
+  invalidateCardNotice,
+  SendCardNotice,
+} from "../shared/tool-card.ts";
 
-const notice = vi.hoisted(() => vi.fn<SendCardNotice>());
+const { acknowledge, invalidate, notice } = vi.hoisted(() => ({
+  acknowledge: vi.fn<typeof acknowledgeCardNotice>(),
+  invalidate: vi.fn<typeof invalidateCardNotice>(),
+  notice: vi.fn<SendCardNotice>(),
+}));
 vi.mock("../shared/tool-card.ts", async (original) => ({
   ...(await original<typeof import("../shared/tool-card.ts")>()),
+  acknowledgeCardNotice: acknowledge,
+  invalidateCardNotice: invalidate,
   registerCardNotice: () => notice,
 }));
 vi.mock("./jobs.ts", () => ({ createJobs: vi.fn<typeof createJobs>() }));
@@ -29,6 +39,7 @@ const ids = [
 ];
 const idSchema = z.object({ id: z.uuid() });
 const batchSchema = z.object({ batchId: z.uuid() });
+const publicationPhases: readonly ("before" | "after")[] = ["before", "after"];
 
 const setup = async () => {
   const jobs = {
@@ -53,10 +64,16 @@ const setup = async () => {
   ids.forEach((id) => jobs.start.mockResolvedValueOnce(id));
   const cwd = "/tmp/pi-background-notification-tests";
   const settingsManager = SettingsManager.inMemory({});
+  const pending = vi.fn<(value: unknown) => void>();
   const resourceLoader = new DefaultResourceLoader({
     agentDir: cwd,
     cwd,
-    extensionFactories: [background],
+    extensionFactories: [
+      (pi) => {
+        pi.events.on("background:pending", pending);
+      },
+      background,
+    ],
     noExtensions: true,
     settingsManager,
   });
@@ -123,7 +140,18 @@ const setup = async () => {
       }),
     );
   };
-  return { finish, jobs, notify, run, runner, session, setStatus, start, tick };
+  return {
+    finish,
+    jobs,
+    notify,
+    pending,
+    run,
+    runner,
+    session,
+    setStatus,
+    start,
+    tick,
+  };
 };
 
 const active: Awaited<ReturnType<typeof setup>>[] = [];
@@ -142,6 +170,220 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.resetAllMocks();
   globalThis.piBackgroundJobHandoffs?.clear();
+});
+
+it.each(publicationPhases)(
+  "acknowledges terminal job status %s publication without taking over report cleanup",
+  async (publication) => {
+    const test = await open();
+    const id = await test.start();
+    test.finish(id);
+    if (publication === "after") await test.tick();
+    await test.run({ action: "status", id });
+    const api: unknown = expect.anything();
+    expect(acknowledge).toHaveBeenCalledExactlyOnceWith(
+      api,
+      "background:completion",
+      { revision: "terminal", source: id },
+    );
+    const published = publication === "before" ? 0 : 1;
+    expect(notice).toHaveBeenCalledTimes(published);
+    expect(test.jobs.releaseReports).toHaveBeenCalledTimes(published);
+    if (publication === "before") await test.tick();
+    const text: unknown = expect.any(String);
+    const details: unknown = expect.objectContaining({ id });
+    expect(notice).toHaveBeenCalledExactlyOnceWith(text, details, {
+      revision: "terminal",
+      source: id,
+    });
+    expect(test.jobs.releaseReports).toHaveBeenCalledExactlyOnceWith([id]);
+    expect(invalidate).not.toHaveBeenCalled();
+  },
+);
+
+it.each(publicationPhases)(
+  "acknowledges finished batch status %s publication without taking over report cleanup",
+  async (publication) => {
+    const test = await open();
+    const response = await test.run({
+      action: "start_batch",
+      commands: [{ command: "one" }, { command: "two" }],
+    });
+    const { batchId } = batchSchema.parse(response.details);
+    const batchIds = ids.slice(0, 2);
+    test.finish(...batchIds);
+    if (publication === "after") await test.tick();
+    await test.run({ action: "status", id: batchId });
+    const api: unknown = expect.anything();
+    expect(acknowledge).toHaveBeenCalledExactlyOnceWith(
+      api,
+      "background:completion",
+      { revision: "terminal", source: batchId },
+    );
+    const published = publication === "before" ? 0 : 1;
+    expect(notice).toHaveBeenCalledTimes(published);
+    expect(test.jobs.releaseReports).toHaveBeenCalledTimes(published);
+    if (publication === "before") await test.tick();
+    const text: unknown = expect.any(String);
+    const details: unknown = expect.objectContaining({ batchId });
+    expect(notice).toHaveBeenCalledExactlyOnceWith(text, details, {
+      revision: "terminal",
+      source: batchId,
+    });
+    expect(test.jobs.releaseReports).toHaveBeenCalledExactlyOnceWith(batchIds);
+    await test.run({ action: "status", id: batchId });
+    expect(acknowledge).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("does not acknowledge running job or batch status", async () => {
+  const test = await open();
+  const response = await test.run({
+    action: "start_batch",
+    commands: [{ command: "one" }, { command: "two" }],
+  });
+  const { batchId } = batchSchema.parse(response.details);
+  const batchIds = ids.slice(0, 2);
+  const running = batchIds.map((id) => ({
+    command: "build",
+    id,
+    state: "running" as const,
+  }));
+  test.jobs.list.mockResolvedValue(running);
+  test.jobs.status.mockImplementation((id) =>
+    Promise.resolve({ id, output: "building", state: "running" }),
+  );
+  await test.run({ action: "status", id: ids[0] });
+  await test.run({ action: "status", id: batchId });
+  expect(acknowledge).not.toHaveBeenCalled();
+});
+
+it("acknowledges only a finished child when reading its status", async () => {
+  const test = await open();
+  await test.run({
+    action: "start_batch",
+    commands: [{ command: "one" }, { command: "two" }],
+  });
+  const batchIds = ids.slice(0, 2);
+  test.finish(...batchIds);
+  await test.run({ action: "status", id: ids[0] });
+  const api: unknown = expect.anything();
+  expect(acknowledge).toHaveBeenCalledExactlyOnceWith(
+    api,
+    "background:completion",
+    { revision: "terminal", source: ids[0] },
+  );
+  expect(test.jobs.releaseReports).not.toHaveBeenCalled();
+  await test.tick();
+  expect(notice).toHaveBeenCalledTimes(1);
+  expect(test.jobs.releaseReports).toHaveBeenCalledExactlyOnceWith(batchIds);
+});
+
+it.each(publicationPhases)(
+  "invalidates only the stopped job %s publication",
+  async (publication) => {
+    const test = await open();
+    const stopped = await test.start();
+    const healthy = await test.start();
+    test.finish(stopped, healthy);
+    if (publication === "after") await test.tick();
+    await test.run({ action: "stop", id: stopped });
+    const api: unknown = expect.anything();
+    expect(invalidate).toHaveBeenCalledExactlyOnceWith(
+      api,
+      "background:completion",
+      stopped,
+    );
+    expect(acknowledge).not.toHaveBeenCalled();
+    if (publication === "before") await test.tick();
+    const published = publication === "before" ? 1 : 2;
+    expect(notice).toHaveBeenCalledTimes(published);
+    const text: unknown = expect.any(String);
+    const details: unknown = expect.objectContaining({ id: healthy });
+    expect(notice).toHaveBeenLastCalledWith(text, details, {
+      revision: "terminal",
+      source: healthy,
+    });
+    expect(test.jobs.stop).toHaveBeenCalledExactlyOnceWith(stopped, undefined);
+  },
+);
+
+it("keeps failed reports pending until dispatch succeeds and publishes before releasing the gate", async () => {
+  const test = await open();
+  expect(test.pending).toHaveBeenCalledExactlyOnceWith({ count: 0 });
+  const id = await test.start();
+  expect(test.pending).toHaveBeenLastCalledWith({ count: 1 });
+  test.finish(id);
+  notice.mockImplementationOnce(() => {
+    throw new Error("dispatch unavailable");
+  });
+  await test.tick();
+  expect(test.pending).toHaveBeenCalledTimes(2);
+  expect(test.pending).toHaveBeenLastCalledWith({ count: 1 });
+  await test.tick(1000);
+  expect(test.pending).toHaveBeenLastCalledWith({ count: 0 });
+  const publication = notice.mock.invocationCallOrder[1];
+  const cleared = test.pending.mock.invocationCallOrder[2];
+  if (publication === undefined || cleared === undefined)
+    throw new Error("test: publication or pending activity missing");
+  expect(cleared).toBeGreaterThan(publication);
+});
+
+it("excludes unnotified running jobs from pending activity", async () => {
+  const test = await open();
+  const response = await test.run({ action: "start", command: "server" });
+  const { id } = idSchema.parse(response.details);
+  test.jobs.list.mockResolvedValue([
+    { command: "server", id, state: "running" },
+  ]);
+  await test.tick();
+  await test.tick(1000);
+  expect(test.pending).toHaveBeenCalledExactlyOnceWith({ count: 0 });
+  expect(notice).not.toHaveBeenCalled();
+});
+
+it("counts a combined batch once and clears accepted activity even when cleanup fails", async () => {
+  const test = await open();
+  const response = await test.run({
+    action: "start_batch",
+    commands: [{ command: "one" }, { command: "two" }],
+  });
+  const { batchId } = batchSchema.parse(response.details);
+  expect(test.pending.mock.calls).toEqual([[{ count: 0 }], [{ count: 1 }]]);
+  const batchIds = ids.slice(0, 2);
+  test.finish(...batchIds);
+  const failure = new Error("cleanup unavailable");
+  test.jobs.releaseReports.mockRejectedValueOnce(failure);
+  await test.tick();
+  expect(notice).toHaveBeenCalledTimes(1);
+  expect(test.pending).toHaveBeenLastCalledWith({ count: 0 });
+  const publication = notice.mock.invocationCallOrder[0];
+  const cleared = test.pending.mock.invocationCallOrder[2];
+  if (publication === undefined || cleared === undefined)
+    throw new Error("test: publication or pending activity missing");
+  expect(cleared).toBeGreaterThan(publication);
+  await test.tick(1000);
+  expect(notice).toHaveBeenCalledTimes(1);
+  await test.runner.emit({ reason: "reload", type: "session_shutdown" });
+  await test.runner.emit({ reason: "reload", type: "session_start" });
+  expect(test.pending).toHaveBeenLastCalledWith({ count: 0 });
+  const retained = await test.run({ action: "status", id: batchId });
+  expect(retained.details).toEqual(notice.mock.lastCall?.[1]);
+  await test.tick();
+  expect(notice).toHaveBeenCalledTimes(1);
+});
+
+it("clears stopped activity and restores pending counts on reload", async () => {
+  const test = await open();
+  const stopped = await test.start();
+  await test.start();
+  expect(test.pending).toHaveBeenLastCalledWith({ count: 2 });
+  await test.run({ action: "stop", id: stopped });
+  expect(test.pending).toHaveBeenLastCalledWith({ count: 1 });
+  await test.runner.emit({ reason: "reload", type: "session_shutdown" });
+  expect(test.pending).toHaveBeenLastCalledWith({ count: 0 });
+  await test.runner.emit({ reason: "reload", type: "session_start" });
+  expect(test.pending).toHaveBeenLastCalledWith({ count: 1 });
 });
 
 it("retries failed dispatch without rerunning commands or repeating healthy notices", async () => {
@@ -200,9 +442,13 @@ it("keeps failed batch dispatch pending across reload and sends one combined rep
   });
   await test.tick();
   expect(test.jobs.releaseReports).not.toHaveBeenCalled();
+  expect(test.pending.mock.calls).toEqual([[{ count: 0 }], [{ count: 1 }]]);
   await test.runner.emit({ reason: "reload", type: "session_shutdown" });
+  expect(test.pending).toHaveBeenLastCalledWith({ count: 0 });
   await test.runner.emit({ reason: "reload", type: "session_start" });
+  expect(test.pending).toHaveBeenLastCalledWith({ count: 1 });
   await test.tick();
+  expect(test.pending).toHaveBeenLastCalledWith({ count: 0 });
   expect(notice).toHaveBeenCalledTimes(2);
   expect(notice.mock.lastCall?.[0]).toContain(batchId);
   expect(notice.mock.lastCall?.[1]).toMatchObject({
@@ -226,6 +472,12 @@ it("cancels a pending single notice on stop", async () => {
   await test.tick(3000);
   expect(notice).toHaveBeenCalledTimes(1);
   expect(test.jobs.stop).toHaveBeenCalledExactlyOnceWith(id, undefined);
+  const api: unknown = expect.anything();
+  expect(invalidate).toHaveBeenCalledExactlyOnceWith(
+    api,
+    "background:completion",
+    id,
+  );
 });
 
 it("isolates failed status reads from healthy notices and retries the failed notice", async () => {
@@ -382,7 +634,7 @@ it("reports a new delivery failure after a successful retry", async () => {
   expect(test.jobs.start).toHaveBeenCalledTimes(2);
 });
 
-it("does not repeat dispatch when report release fails", async () => {
+it("clears accepted single activity even when report release fails", async () => {
   const test = await open();
   const id = await test.start();
   test.finish(id);
@@ -390,6 +642,12 @@ it("does not repeat dispatch when report release fails", async () => {
     new Error("cleanup unavailable"),
   );
   await test.tick();
+  expect(test.pending.mock.calls).toEqual([
+    [{ count: 0 }],
+    [{ count: 1 }],
+    [{ count: 0 }],
+  ]);
   await test.tick(2000);
   expect(notice).toHaveBeenCalledTimes(1);
+  expect(test.pending).toHaveBeenCalledTimes(3);
 });

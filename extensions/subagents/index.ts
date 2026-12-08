@@ -2,6 +2,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { z } from "zod";
 import {
+  acknowledgeCardNotice,
+  invalidateCardNotice,
   registerCardNotice,
   registerCardTool,
   type CardRow,
@@ -320,7 +322,8 @@ export const registerSubagents = (
   );
   const owner: { runtime?: SubagentRuntime } = {};
   const statusKey = "subagents";
-  pi.on("session_start", (_event, { cwd, mode, ui }) => {
+  pi.on("session_start", async (_event, { cwd, mode, ui }) => {
+    await owner.runtime?.closeAll();
     if (mode === "tui") ui.setStatus(statusKey, "0");
     owner.runtime = createSubagentRuntime(
       async (role) => {
@@ -329,18 +332,29 @@ export const registerSubagents = (
       },
       (report) => {
         const text = describe(report, report.state === "context-stop");
-        notice(text, report);
+        notice(text, report, {
+          revision: `${report.revision}`,
+          source: `${report.id}`,
+        });
       },
       (count) => {
         if (mode === "tui") ui.setStatus(statusKey, `${count}`);
       },
     );
   });
-  pi.on("session_shutdown", (_event, { mode, ui }) => {
-    owner.runtime?.closeAll();
+  pi.on("session_shutdown", async (_event, { mode, ui }) => {
+    const runtime = owner.runtime;
     delete owner.runtime;
+    await runtime?.closeAll();
     if (mode === "tui") ui.setStatus(statusKey, undefined);
   });
+  const acknowledge = (status: SubagentStatus) => {
+    if (status.state === "opening" || status.state === "running") return;
+    acknowledgeCardNotice(pi, "subagents:review", {
+      revision: `${status.revision}`,
+      source: `${status.id}`,
+    });
+  };
   registerCardTool(
     pi,
     {
@@ -367,16 +381,22 @@ export const registerSubagents = (
               tone: statusTone(worker),
             }));
             const text = status.map((worker) => describe(worker)).join("\n");
+            status.forEach(acknowledge);
             return result(text, false, { workers });
           }
           case "close":
-            if (!runtime.close(data.id))
+            if (!(await runtime.close(data.id)))
               return result(errors["no-worker"], true);
+            invalidateCardNotice(pi, "subagents:review", `${data.id}`);
             return result(
               `Closed Subagent #${data.id}. Saved messages are retained.`,
             );
           case "spawn":
           case "steer": {
+            const previous =
+              data.action === "steer"
+                ? runtime.status().find(({ id }) => id === data.id)
+                : undefined;
             const reply =
               data.action === "spawn"
                 ? await runtime.start(
@@ -388,6 +408,7 @@ export const registerSubagents = (
               const error = runtimeError(reply.error);
               return result(error, true);
             }
+            if (previous !== undefined) acknowledge(previous);
             const text = describe(reply.data);
             const details =
               reply.data.state === "running"

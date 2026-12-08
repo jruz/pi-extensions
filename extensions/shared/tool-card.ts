@@ -12,6 +12,19 @@ import {
   type Component,
 } from "@earendil-works/pi-tui";
 import type { TSchema } from "typebox";
+import {
+  noticeBatchCards,
+  noticeDeliveryType,
+  noticeHistoryType,
+  noticeMessage,
+  registerNoticeChannel,
+} from "./notice-delivery.ts";
+import type { NoticeIdentity } from "./notice.types.ts";
+
+export {
+  acknowledgeCardNotice,
+  invalidateCardNotice,
+} from "./notice-delivery.ts";
 
 export type CardState = "idle" | "pending" | "running" | "success" | "failure";
 export type CardRow = Readonly<{
@@ -219,7 +232,11 @@ export const registerCardTool = <S extends TSchema, D>(
   });
 };
 
-export type SendCardNotice = (content: string, details: unknown) => void;
+export type SendCardNotice = (
+  content: string,
+  details: unknown,
+  identity?: NoticeIdentity,
+) => void;
 
 export const registerCardNotice = (
   pi: ExtensionAPI,
@@ -228,24 +245,36 @@ export const registerCardNotice = (
     details: unknown,
     expanded: boolean,
   ) => readonly ToolCard[] | undefined,
-  options?: Readonly<{ deliverAs: "steer" | "followUp" }>,
+  options?: Readonly<{ retainOnReload: true }>,
 ): SendCardNotice => {
   pi.registerMessageRenderer(type, (message, view, theme) => {
     const content = cards(message.details, view.expanded);
     if (content === undefined) return undefined;
     return renderNoticeCards(content, theme, view.outputPad);
   });
-  return (content, details) => {
-    const message = { content, customType: type, details, display: true };
-    if (options === undefined) {
-      pi.sendMessage(message, { deliverAs: "followUp", triggerTurn: true });
-      return;
-    }
-    pi.sendMessage(message, {
-      deliverAs: options.deliverAs,
-      triggerTurn: true,
-    });
-  };
+  pi.registerMessageRenderer(noticeDeliveryType, (message, view, theme) => {
+    const content = noticeBatchCards(pi, message.details, view.expanded);
+    return renderNoticeCards(content, theme, view.outputPad);
+  });
+  pi.registerEntryRenderer(noticeHistoryType, (entry, view, theme) => {
+    const content = noticeBatchCards(pi, entry.data, view.expanded);
+    const archived = content.map((card) => ({
+      ...card,
+      state: "idle" as const,
+      status: `Archived: ${card.status}`,
+    }));
+    return renderNoticeCards(archived, theme, 1);
+  });
+  return registerNoticeChannel(
+    pi,
+    type,
+    cards,
+    (notices) => {
+      const message = noticeMessage(notices);
+      pi.sendMessage(message, { triggerTurn: true });
+    },
+    options?.retainOnReload === true,
+  );
 };
 
 export const registerCardPreview = (
