@@ -56,6 +56,9 @@ const instructions = [
   "Report changed files, checks and their results, and any unfinished work or blockers.",
   "If you need a decision or information from the parent agent, call request_input with the exact question. Do not ask through ordinary text.",
   "After the parent agent replies, continue the same assignment and do not ask the user directly.",
+].join("\n");
+
+const toolInstructions = [
   "Run independent finite checks via background start_batch. For a single finite job, set notify_on_exit: true.",
   "Use codemode to batch independent tool calls with Promise.allSettled and return relevant results.",
   "Wait for automatic background completion notices. Do not poll job status while waiting.",
@@ -75,16 +78,17 @@ const createWorker = async (
   const lifecycle = createWorkerLifecycle();
   const resourceLoader = new DefaultResourceLoader({
     agentDir,
-    appendSystemPromptOverride: (base) => [...base, rolePrompt],
+    appendSystemPromptOverride: (base) => [
+      ...base,
+      rolePrompt,
+      toolInstructions,
+    ],
     cwd,
-    extensionFactories:
-      role === "reviewer"
-        ? []
-        : [
-            lifecycle.extension,
-            background,
-            createCodemodeExtension({ mode: "on" }),
-          ],
+    extensionFactories: [
+      lifecycle.extension,
+      background,
+      createCodemodeExtension({ mode: "on" }),
+    ],
     noExtensions: true,
   });
   await resourceLoader.reload();
@@ -131,7 +135,7 @@ const createWorker = async (
     thinkingLevel,
     tools:
       role === "reviewer"
-        ? ["read", "request_input"]
+        ? ["read", "request_input", "background", "codemode"]
         : [
             "read",
             "bash",

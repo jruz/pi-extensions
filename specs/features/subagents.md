@@ -94,9 +94,11 @@ WHEN the parent spawns a reviewer, THE assignment SHALL include acceptance crite
 
 WHEN the parent spawns a reviewer, THE assignment SHALL include an inline diff or an explicitly scoped saved diff path.
 
-THE reviewer SHALL have only read and request_input tools.
+THE reviewer SHALL have read, request_input, codemode, and background tools.
 
-THE reviewer SHALL NOT load extensions.
+THE reviewer SHALL load codemode and background extensions with session-owned job cleanup.
+
+WHEN a reviewer starts a notifying background job or batch, THE session SHALL wait for its completion notice before settling.
 
 THE reviewer SHALL report no blocking findings, changes requested, or unable to verify.
 

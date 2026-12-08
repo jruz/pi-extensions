@@ -8,6 +8,7 @@ import {
   type Message,
 } from "@earendil-works/pi-ai";
 import { afterEach, expect, it, vi } from "vitest";
+import type { SubagentRole } from "../extensions/subagents/config.ts";
 import { createSubagentRuntime } from "../extensions/subagents/runtime.ts";
 import { openWorker } from "../extensions/subagents/worker.ts";
 import { createWorkerToolsFixture } from "./fixtures/subagents-worker-tools.ts";
@@ -38,9 +39,14 @@ afterEach(async () => {
   directories.clear();
 });
 
-it.each(["batch", "single"])(
-  "keeps worker runtime working until its %s completion is consumed through codemode",
-  async (kind) => {
+it.each([
+  { kind: "batch", role: "worker" as const },
+  { kind: "single", role: "worker" as const },
+  { kind: "batch", role: "reviewer" as const },
+  { kind: "single", role: "reviewer" as const },
+])(
+  "keeps $role runtime working until its $kind completion is consumed through codemode",
+  async ({ kind, role }) => {
     const directory = await workspace();
     const requests: string[] = [];
     const declarations: string[][] = [];
@@ -55,6 +61,12 @@ it.each(["batch", "single"])(
       (context) => {
         const serialized = JSON.stringify(context.messages);
         requests.push(serialized);
+        expect(serialized).toContain(
+          "Use codemode to batch independent tool calls with Promise.allSettled",
+        );
+        expect(serialized).toContain(
+          "Run independent finite checks via background start_batch",
+        );
         const names = toolNames(context.messages);
         declarations.push(names);
         if (requests.length === 1) {
@@ -84,12 +96,11 @@ it.each(["batch", "single"])(
     );
     const notify = vi.fn<Parameters<typeof createSubagentRuntime>[1]>();
     const runtime = createSubagentRuntime(
-      () =>
-        openWorker(directory, "worker", () => Promise.resolve(modelRuntime)),
+      () => openWorker(directory, role, () => Promise.resolve(modelRuntime)),
       notify,
     );
     try {
-      await runtime.start("Run checks", "worker");
+      await runtime.start("Run checks", role);
       const startedPath = join(directory, "started");
       await vi.waitFor(() => readFile(startedPath));
       await vi.waitFor(() => {
@@ -123,63 +134,82 @@ it.each(["batch", "single"])(
   15000,
 );
 
-it("closes a waiting worker and kills its owned background process before returning", async () => {
-  const directory = await workspace();
-  const requests: string[] = [];
-  const modelRuntime = await createWorkerToolsFixture(directory, (context) => {
-    const serialized = JSON.stringify(context.messages);
-    requests.push(serialized);
-    if (requests.length > 1) return fauxAssistantMessage("Waiting for check");
-    const call = fauxToolCall("codemode", {
-      code: `return await tools.background({ action: "start", notify_on_exit: true, command: "printf '%s' $$ > owned.pid; exec sleep 60" });`,
-    });
-    return fauxAssistantMessage(call);
-  });
-  const opened = await openWorker(directory, "worker", () =>
-    Promise.resolve(modelRuntime),
-  );
-  assert(opened.success);
-  const worker = opened.data;
-  const turn = worker.prompt("Run a check");
-  try {
-    const pidPath = join(directory, "owned.pid");
-    await vi.waitFor(() => readFile(pidPath));
-    const pidText = await readFile(pidPath, "utf8");
-    const pid = Number(pidText);
-    process.kill(pid, 0);
-    await worker.close();
-    await turn;
-    expect(() => process.kill(pid, 0)).toThrow(/ESRCH/u);
-    const completedRequests = requests.length;
-    await worker.close();
-    expect(requests).toHaveLength(completedRequests);
-  } finally {
-    await worker.close();
-    await turn;
-  }
-}, 15000);
+const roles: readonly SubagentRole[] = ["worker", "reviewer"];
 
-it("keeps reviewer tools restricted even when the provider attempts worker-only calls", async () => {
+it.each(roles)(
+  "closes a waiting %s and kills its owned background process before returning",
+  async (role) => {
+    const directory = await workspace();
+    const requests: string[] = [];
+    const modelRuntime = await createWorkerToolsFixture(
+      directory,
+      (context) => {
+        const serialized = JSON.stringify(context.messages);
+        requests.push(serialized);
+        if (requests.length > 1)
+          return fauxAssistantMessage("Waiting for check");
+        const call = fauxToolCall("codemode", {
+          code: `return await tools.background({ action: "start", notify_on_exit: true, command: "printf '%s' $$ > owned.pid; exec sleep 60" });`,
+        });
+        return fauxAssistantMessage(call);
+      },
+    );
+    const opened = await openWorker(directory, role, () =>
+      Promise.resolve(modelRuntime),
+    );
+    assert(opened.success);
+    const worker = opened.data;
+    const turn = worker.prompt("Run a check");
+    try {
+      const pidPath = join(directory, "owned.pid");
+      await vi.waitFor(() => readFile(pidPath));
+      const pidText = await readFile(pidPath, "utf8");
+      const pid = Number(pidText);
+      process.kill(pid, 0);
+      await worker.close();
+      await turn;
+      expect(() => process.kill(pid, 0)).toThrow(/ESRCH/u);
+      const completedRequests = requests.length;
+      await worker.close();
+      expect(requests).toHaveLength(completedRequests);
+    } finally {
+      await worker.close();
+      await turn;
+    }
+  },
+  15000,
+);
+
+it("keeps direct shell and write tools unavailable to reviewers and their codemode scripts", async () => {
   const directory = await workspace();
   const requests: string[] = [];
   const modelRuntime = await createWorkerToolsFixture(directory, (context) => {
     const serialized = JSON.stringify(context.messages);
     requests.push(serialized);
     const names = toolNames(context.messages).sort();
-    expect(names).toEqual(["read", "request_input"]);
+    expect(names).toEqual(["background", "codemode", "read", "request_input"]);
     if (requests.length === 1)
       return fauxAssistantMessage([
-        fauxToolCall("background", {
-          action: "start",
-          command: "touch forbidden",
+        fauxToolCall("bash", { command: "touch forbidden" }),
+        fauxToolCall("edit", {
+          edits: [{ newText: "Modified", oldText: "Review" }],
+          path: join(directory, "reviewer.md"),
         }),
-        fauxToolCall("codemode", { code: "return ALL_TOOLS;" }),
+        fauxToolCall("write", {
+          content: "forbidden",
+          path: join(directory, "forbidden"),
+        }),
+        fauxToolCall("codemode", {
+          code: 'return await tools.bash({ command: "touch forbidden" });',
+        }),
       ]);
     const toolResults = context.messages.filter(
       (message) => message.role === "toolResult",
     );
     expect(toolResults).toMatchObject([
-      { isError: true, toolName: "background" },
+      { isError: true, toolName: "bash" },
+      { isError: true, toolName: "edit" },
+      { isError: true, toolName: "write" },
       { isError: true, toolName: "codemode" },
     ]);
     return fauxAssistantMessage("Read-only review complete");
@@ -195,6 +225,9 @@ it("keeps reviewer tools restricted even when the provider attempts worker-only 
     const forbidden = readFile(forbiddenPath);
     await expect(forbidden).rejects.toThrow(/ENOENT/u);
     expect(requests).toHaveLength(2);
+    const reviewerPath = join(directory, "reviewer.md");
+    const reviewerPrompt = await readFile(reviewerPath, "utf8");
+    expect(reviewerPrompt).toBe("Review without modifying files.");
   } finally {
     await opened.data.close();
   }
