@@ -1,0 +1,61 @@
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
+import {
+  acknowledgeCardNotice,
+  invalidateCardNotice,
+  type SendCardNotice,
+} from "../shared/tool-card.ts";
+import type { ParentEffects } from "./channels.types.ts";
+import { describe } from "./presentation.ts";
+import { createActivityForwarder } from "../shared/activity-forwarder.ts";
+import {
+  createActivityPublisher,
+  publishActivity,
+} from "../shared/activity.ts";
+
+export const createParentEffects = (
+  pi: ExtensionAPI,
+  { mode, ui }: Pick<ExtensionContext, "mode" | "ui">,
+  notice: SendCardNotice,
+): ParentEffects => {
+  const statusKey = "subagents";
+  const publish = publishActivity(pi.events);
+  const activity = createActivityForwarder(publish);
+  const turns = createActivityPublisher(activity.send);
+  if (mode === "tui") ui.setStatus(statusKey, "0");
+  return {
+    acknowledge: (status) => {
+      if (status.state === "opening" || status.state === "running") return;
+      acknowledgeCardNotice(pi, "subagents:review", {
+        revision: `${status.revision}`,
+        source: `${status.id}`,
+      });
+    },
+    close: () => {
+      activity.close();
+      if (mode === "tui") ui.setStatus(statusKey, undefined);
+    },
+    count: (count, workers) => {
+      if (mode === "tui") ui.setStatus(statusKey, `${count}`);
+      const activities = workers.flatMap((worker) =>
+        worker.state === "running"
+          ? [{ id: `${worker.id}`, state: "working" as const }]
+          : [],
+      );
+      turns.replace(activities);
+    },
+    forget: (id) => {
+      invalidateCardNotice(pi, "subagents:review", `${id}`);
+    },
+    notify: (report) => {
+      const text = describe(report, report.state === "context-stop");
+      notice(text, report, {
+        revision: `${report.revision}`,
+        source: `${report.id}`,
+      });
+    },
+    publish: activity.send,
+  };
+};

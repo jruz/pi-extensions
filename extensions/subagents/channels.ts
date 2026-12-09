@@ -1,0 +1,205 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { z } from "zod";
+import { registerCardNotice, registerCardTool } from "../shared/tool-card.ts";
+import { subagentRoleSchema } from "./config.ts";
+import type { OpenSubagent, ParentSession } from "./channels.types.ts";
+import { createParentEffects } from "./effects.ts";
+import {
+  describe,
+  errors,
+  result,
+  runtimeError,
+  statusDetails,
+  statusRoster,
+  statusRows,
+  statusTone,
+  summarize,
+  workingCard,
+} from "./presentation.ts";
+import { subagentReportCards } from "./report-card.ts";
+import { createSubagentRuntime } from "./runtime.ts";
+
+const message = z.string().trim().min(1).max(16000);
+const id = z.number().int().positive();
+const request = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("spawn"),
+    message,
+    role: subagentRoleSchema.optional(),
+  }),
+  z.object({ action: z.literal("steer"), id, message }),
+  z.object({ action: z.literal("status") }),
+  z.object({ action: z.literal("close"), id }),
+]);
+
+const messageParameter = Type.String({
+  description: "Assignment for spawn, or correction for steer.",
+  maxLength: 16000,
+  minLength: 1,
+});
+const toolMessage = Type.Optional(messageParameter);
+const workerId = Type.Integer({
+  description: "Worker ID for steer or close.",
+  minimum: 1,
+});
+const toolId = Type.Optional(workerId);
+const workerRole = Type.Literal("worker");
+const reviewerRole = Type.Literal("reviewer");
+const roleParameter = Type.Union([workerRole, reviewerRole], {
+  description:
+    "Spawn role. Reviewer assignments need acceptance criteria and an inline diff or explicitly scoped saved diff path.",
+});
+const toolRole = Type.Optional(roleParameter);
+
+export const registerSubagents = (pi: ExtensionAPI, open: OpenSubagent) => {
+  const notice = registerCardNotice(
+    pi,
+    "subagents:review",
+    subagentReportCards,
+  );
+  const owner: { current?: ParentSession } = {};
+  pi.on("session_start", async (_event, ctx) => {
+    await owner.current?.runtime.closeAll();
+    owner.current?.effects.close();
+    const { cwd } = ctx;
+    const effects = createParentEffects(pi, ctx, notice);
+    const runtime = createSubagentRuntime(
+      async (role) => {
+        const opened = await open(cwd, role, effects.publish);
+        return "success" in opened ? opened : { data: opened, success: true };
+      },
+      effects.notify,
+      (count) => {
+        const workers = runtime.status();
+        effects.count(count, workers);
+      },
+    );
+    owner.current = { effects, runtime };
+  });
+  pi.on("session_shutdown", async () => {
+    const current = owner.current;
+    delete owner.current;
+    try {
+      await current?.runtime.closeAll();
+    } finally {
+      current?.effects.close();
+    }
+  });
+  registerCardTool(
+    pi,
+    {
+      description:
+        "Spawn independent subagents for scoped coding assignments in the shared workspace. Specify role worker or reviewer; reviewer is opt-in and its assignment must include acceptance criteria and either an inline diff or an explicitly scoped saved diff path. Status lists subagents. Steer and close require the agent ID. Spawn returns before work finishes. Include allowed files, constraints, and acceptance checks. When a subagent settles, inspect its transcript and the workspace diff; settlement is not acceptance. Steer sends feedback to the same session or continues it after settlement. Close stops the subagent and leaves its saved transcript. Do not edit the same files concurrently.",
+      async execute(_id, params) {
+        const input = request.safeParse(params);
+        if (!input.success)
+          return result(
+            "Invalid subagents action. Spawn and steer require a message. Steer and close require a worker ID.",
+            true,
+          );
+        const current = owner.current;
+        if (current === undefined)
+          return result("No active parent session.", true);
+        const { runtime, effects } = current;
+        const { data } = input;
+        switch (data.action) {
+          case "status": {
+            const status = runtime.status();
+            if (status.length === 0) return result("No subagents.");
+            const workers = status.map((worker) => ({
+              details: statusDetails(worker),
+              summary: summarize(worker),
+              tone: statusTone(worker),
+            }));
+            const text = status.map((worker) => describe(worker)).join("\n");
+            status.forEach(effects.acknowledge);
+            return result(text, false, { workers });
+          }
+          case "close":
+            if (!(await runtime.close(data.id)))
+              return result(errors["no-worker"], true);
+            effects.forget(data.id);
+            return result(
+              `Closed Subagent #${data.id}. Saved messages are retained.`,
+            );
+          case "spawn":
+          case "steer": {
+            const previous =
+              data.action === "steer"
+                ? runtime.status().find(({ id }) => id === data.id)
+                : undefined;
+            const reply =
+              data.action === "spawn"
+                ? await runtime.start(
+                    data.message,
+                    data.role === "reviewer" ? "reviewer" : "worker",
+                  )
+                : await runtime.steer(data.id, data.message);
+            if (!reply.success) {
+              const error = runtimeError(reply.error);
+              return result(error, true);
+            }
+            if (previous !== undefined) effects.acknowledge(previous);
+            const text = describe(reply.data);
+            const details =
+              reply.data.state === "running"
+                ? {
+                    ...reply.data,
+                    cardStatus: reply.action,
+                    message: data.message,
+                  }
+                : undefined;
+            const startup =
+              data.action === "spawn" && reply.data.state === "running"
+                ? ` Transcript: ${reply.data.transcript}`
+                : "";
+            return result(text + startup, false, details);
+          }
+        }
+      },
+      label: "Subagents",
+      name: "subagents",
+      parameters: Type.Object(
+        {
+          action: Type.Union([
+            Type.Literal("spawn"),
+            Type.Literal("status"),
+            Type.Literal("steer"),
+            Type.Literal("close"),
+          ]),
+          id: toolId,
+          message: toolMessage,
+          role: toolRole,
+        },
+        { additionalProperties: false },
+      ),
+    },
+    {
+      result: (output, view, context) => {
+        const card = workingCard(output.details, view.expanded);
+        if (card !== undefined) return [card];
+        const roster = statusRoster.safeParse(output.details);
+        const rows = roster.success
+          ? roster.data.workers.flatMap((worker) =>
+              statusRows(worker, view.expanded),
+            )
+          : output.content.flatMap((part) =>
+              part.type === "text" ? [{ text: part.text }] : [],
+            );
+        return [
+          {
+            rows,
+            state: context.isError ? "failure" : "success",
+            status: context.isError ? "Failed" : "Done",
+            title: "Subagents",
+          },
+        ];
+      },
+    },
+  );
+};
+
+export const createSubagents = (open: OpenSubagent) => (pi: ExtensionAPI) => {
+  registerSubagents(pi, open);
+};

@@ -1,4 +1,17 @@
-import type { ContextBudget } from "../shared/context-budget.ts";
+import type { ContextBudget } from "../shared/context-budget.types.ts";
+
+export type WorkerCleanup = () => Promise<readonly unknown[]>;
+
+export type WorkerLifecycle = Readonly<{
+  close: (cleanup: WorkerCleanup) => Promise<void>;
+  errors: () => readonly string[];
+  fail: (error: string) => void;
+  pending: (count: number) => void;
+  shutdown: () => void;
+  stop: (budget: ContextBudget) => void;
+  stopped: () => ContextBudget | undefined;
+  wait: (completed: boolean, signal: AbortSignal | undefined) => Promise<void>;
+}>;
 
 export type Model = Readonly<{
   phase: "open" | "inactive" | "closing" | "closed";

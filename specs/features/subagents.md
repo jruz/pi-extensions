@@ -112,6 +112,20 @@ THE subagent cards SHALL identify the role.
 
 THE subagent roster SHALL identify the role.
 
+## Architecture
+
+THE subagent integration SHALL confine Pi SDK dependencies to declared channel and effect adapters.
+
+THE channel adapters SHALL translate incoming Pi events into domain messages.
+
+THE effect adapters SHALL execute outgoing Pi operations.
+
+THE domain model SHALL use SDK-free data types.
+
+THE architecture checks SHALL reject domain dependencies on Pi adapters.
+
+THE architecture checks SHALL run with the project checks.
+
 ## Configuration
 
 THE `subagents` tool SHALL expose `spawn`, `status`, `steer`, and `close`.

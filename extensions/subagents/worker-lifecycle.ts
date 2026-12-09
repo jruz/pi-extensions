@@ -1,10 +1,11 @@
+import type { ContextBudget } from "../shared/context-budget.types.ts";
 import type {
-  AgentSession,
-  ExtensionAPI,
-} from "@earendil-works/pi-coding-agent";
-import { z } from "zod";
-import type { ContextBudget } from "../shared/context-budget.ts";
-import type { Model, Msg, Transition } from "./worker-lifecycle.types.ts";
+  Model,
+  Msg,
+  Transition,
+  WorkerCleanup,
+  WorkerLifecycle,
+} from "./worker-lifecycle.types.ts";
 
 const update = (model: Model, msg: Msg): Transition => {
   switch (msg.type) {
@@ -69,11 +70,7 @@ const update = (model: Model, msg: Msg): Transition => {
   }
 };
 
-const pendingSchema = z
-  .object({ count: z.number().int().nonnegative() })
-  .readonly();
-
-export const createWorkerLifecycle = () => {
+export const createWorkerLifecycle = (): WorkerLifecycle => {
   const state: { model: Model; closing?: Promise<void> } = {
     model: {
       closeFailures: [],
@@ -110,56 +107,13 @@ export const createWorkerLifecycle = () => {
         type: "settle",
       });
     });
-  const extension = (pi: ExtensionAPI) => {
-    const unsubscribe = pi.events.on("background:pending", (value) => {
-      const pending = pendingSchema.safeParse(value);
-      if (!pending.success) {
-        dispatch({
-          error: `background:pending: ${pending.error.message}`,
-          type: "error",
-        });
-        return;
-      }
-      dispatch({ count: pending.data.count, type: "pending" });
-    });
-    pi.on("agent_before_settle", (event, ctx) =>
-      wait(event.outcome === "completed", ctx.signal),
-    );
-    pi.on("session_shutdown", () => {
-      unsubscribe();
-      dispatch({ type: "shutdown" });
-    });
-  };
-  const close = (session: AgentSession): Promise<void> => {
+  const close = (cleanup: WorkerCleanup): Promise<void> => {
     if (state.closing !== undefined) return state.closing;
     const effects = dispatch({ type: "close" });
     if (!effects.includes("cleanup"))
       throw new Error("Worker cleanup not requested");
     state.closing = Promise.resolve()
-      .then(() => session.abort())
-      .then(
-        (): readonly unknown[] => [],
-        (error: unknown): readonly unknown[] => [error],
-      )
-      .then(async (failures) => {
-        try {
-          await session.extensionRunner.emit({
-            reason: "quit",
-            type: "session_shutdown",
-          });
-          return failures;
-        } catch (error) {
-          return [...failures, error];
-        }
-      })
-      .then((failures) => {
-        try {
-          session.dispose();
-          return failures;
-        } catch (error) {
-          return [...failures, error];
-        }
-      })
+      .then(cleanup)
       .then((failures) => dispatch({ failures, type: "closed" }))
       .then(() => {
         const failures = state.model.closeFailures;
@@ -171,13 +125,19 @@ export const createWorkerLifecycle = () => {
   return {
     close,
     errors: () => state.model.errors,
-    extension,
     fail: (error: string) => {
       dispatch({ error, type: "error" });
+    },
+    pending: (count: number) => {
+      dispatch({ count, type: "pending" });
+    },
+    shutdown: () => {
+      dispatch({ type: "shutdown" });
     },
     stop: (budget: ContextBudget) => {
       dispatch({ budget, type: "stop" });
     },
     stopped: () => state.model.stopped,
+    wait,
   };
 };

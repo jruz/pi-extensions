@@ -26,20 +26,10 @@ export {
   invalidateCardNotice,
 } from "./notice-delivery.ts";
 
-export type CardState = "idle" | "pending" | "running" | "success" | "failure";
-export type CardRow = Readonly<{
-  text: string;
-  singleLine?: boolean;
-  tone?: "text" | "muted" | "accent" | "error" | "warning" | "toolOutput";
-}>;
-export type ToolCard = Readonly<{
-  title: string;
-  status: string;
-  state: CardState;
-  rows: readonly CardRow[];
-  tail?: Readonly<{ text: string; expanded: boolean }>;
-  elapsedSeconds?: number;
-}>;
+import type { CardRow, ToolCard } from "./tool-card.types.ts";
+
+export type { CardRow, CardState, ToolCard } from "./tool-card.types.ts";
+
 export type ToolCardTheme = Pick<Theme, "bold" | "fg" | "bg">;
 
 const styles = {

@@ -1,11 +1,8 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-export type ContextBudget = Readonly<{
-  tokens: number;
-  window: number;
-  percent: number;
-  level: "normal" | "warning" | "stop";
-}>;
+import type { ContextBudget } from "./context-budget.types.ts";
+
+export type { ContextBudget } from "./context-budget.types.ts";
 
 type Source = Pick<ExtensionContext, "getContextUsage" | "sessionManager">;
 

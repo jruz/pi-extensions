@@ -1,5 +1,5 @@
-import type { ContextBudget } from "../shared/context-budget.ts";
-import type { OpenError, Worker } from "./worker.ts";
+import type { ContextBudget } from "../shared/context-budget.types.ts";
+import type { OpenError, Worker } from "./worker.types.ts";
 import type { SubagentRole } from "./config.ts";
 
 export type WorkerId = number;

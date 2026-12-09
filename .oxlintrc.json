@@ -27,6 +27,12 @@
       }
     },
     {
+      "files": ["extensions/subagents/**/*.ts"],
+      "rules": {
+        "project/pi-boundary": "error"
+      }
+    },
+    {
       "files": ["extensions/background/**/*.ts"],
       "rules": {
         "no-restricted-imports": [

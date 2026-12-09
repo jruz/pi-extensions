@@ -1,6 +1,6 @@
-import type { ContextBudget } from "../shared/context-budget.ts";
+import type { ContextBudget } from "../shared/context-budget.types.ts";
 import type { SubagentRole } from "./config.ts";
-import type { WorkerTurn } from "./worker.ts";
+import type { WorkerTurn } from "./worker.types.ts";
 import type {
   Opening,
   Outcome,

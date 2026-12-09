@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { CardRow, ToolCard } from "../shared/tool-card.ts";
+import type { CardRow, ToolCard } from "../shared/tool-card.types.ts";
 import { subagentRoleSchema } from "./config.ts";
 
 const conversation = z
