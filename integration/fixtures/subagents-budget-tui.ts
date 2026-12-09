@@ -4,7 +4,7 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { ContextBudget } from "../../extensions/shared/context-budget.ts";
+import type { ContextBudget } from "../../extensions/shared/context-budget.types.ts";
 import { registerSubagents } from "../../extensions/subagents/index.ts";
 
 export default (pi: ExtensionAPI) => {

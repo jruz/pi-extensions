@@ -12,7 +12,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import background from "../background/index.ts";
 import type { ActivitySink } from "../shared/activity.ts";
-import { readContextBudget } from "../shared/context-budget.ts";
+import { readContextBudget } from "../shared/context-budget-effects.ts";
 import { lastTurnFailed } from "../shared/settled-turn.ts";
 import {
   readReviewerPrompt,

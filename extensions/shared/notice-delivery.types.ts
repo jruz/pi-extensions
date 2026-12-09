@@ -1,13 +1,8 @@
-import type {
-  ExtensionAPI,
-  ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
 import type { Notice } from "./notice.types.ts";
 import type { NoticeModel } from "./notice-model.types.ts";
-import type { ToolCard } from "./tool-card.ts";
+import type { ToolCard } from "./tool-card.types.ts";
 import type { createActivityPublisher } from "./activity.ts";
 
-export type SessionManager = ExtensionContext["sessionManager"];
 export type NoticeCards = (
   details: unknown,
   expanded: boolean,
@@ -15,8 +10,8 @@ export type NoticeCards = (
 
 export type NoticeDelivery = {
   activity: ReturnType<typeof createActivityPublisher>;
-  api: ExtensionAPI;
-  context: ExtensionContext;
+  archive: (notices: readonly Notice[]) => void;
+  isIdle: () => boolean;
   send: (notices: readonly Notice[]) => void;
   model: NoticeModel;
   renderers: Map<string, NoticeCards>;

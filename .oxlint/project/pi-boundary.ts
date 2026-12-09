@@ -1,46 +1,17 @@
 import { posix } from "node:path";
 import { defineRule, type ESTree } from "@oxlint/plugins";
 
-const boundaryFiles = new Set([
-  "channels.ts",
-  "effects.ts",
-  "worker-channels.ts",
-  "worker-effects.ts",
-]);
-const facadeFiles = new Set(["index.ts", "worker.ts"]);
-const sharedAdapters = new Set([
-  "tool-card.ts",
-  "notice-delivery.ts",
-  "notice-delivery.types.ts",
-  "context-budget.ts",
-  "settled-turn.ts",
-]);
-const sdkPackages = [
-  "@earendil-works/pi-coding-agent",
-  "@earendil-works/pi-ai",
-  "@earendil-works/pi-tui",
-];
-
-const modulePath = (filename: string, source: string) => {
-  const directory = posix.dirname(filename);
-  const target = posix.resolve(directory, source);
-  if (target.endsWith(".js")) return `${target.slice(0, -3)}.ts`;
-  if (target.endsWith(".ts")) return target;
-  return `${target}.ts`;
-};
+import { classify, isSdk } from "./pi-boundary.config.ts";
+import { reachesBoundary } from "./pi-boundary.graph.ts";
 
 export default defineRule({
   create(context) {
     const normalized = context.filename.replaceAll("\\", "/");
     const filename = posix.resolve(normalized);
-    const marker = "/extensions/subagents/";
-    const rootOffset = filename.lastIndexOf(marker);
-    if (rootOffset === -1 || filename.endsWith(".test.ts")) return {};
-    const root = filename.slice(0, rootOffset + marker.length);
-    const localName = filename.slice(root.length);
-    const boundary = boundaryFiles.has(localName);
-    const facade = facadeFiles.has(localName);
-    const core = !boundary && !facade;
+    const role = classify(filename);
+    if (!role || filename.endsWith(".test.ts")) return {};
+    const boundary = role === "adapter";
+    const core = role === "core";
 
     const check = (node: ESTree.Node, source: ESTree.Node | undefined) => {
       if (!source) {
@@ -59,30 +30,11 @@ export default defineRule({
         context.report({ messageId: "loader", node });
         return;
       }
-      if (
-        !boundary &&
-        sdkPackages.some(
-          (name) => specifier === name || specifier.startsWith(`${name}/`),
-        )
-      ) {
+      if (!boundary && isSdk(specifier)) {
         context.report({ messageId: "sdk", node });
         return;
       }
-      if (!core || !specifier.startsWith(".")) return;
-      const directory = posix.dirname(filename);
-      const resolved = posix.resolve(directory, specifier);
-      const target =
-        resolved === root.slice(0, -1)
-          ? `${root}index.ts`
-          : modulePath(filename, specifier);
-      const targetName = target.slice(root.length);
-      const sharedRoot = posix.resolve(root, "../shared") + "/";
-      const sharedName = target.slice(sharedRoot.length);
-      if (
-        (target.startsWith(root) &&
-          (boundaryFiles.has(targetName) || facadeFiles.has(targetName))) ||
-        (target.startsWith(sharedRoot) && sharedAdapters.has(sharedName))
-      )
+      if (core && reachesBoundary(filename, specifier))
         context.report({ messageId: "adapter", node });
     };
 
@@ -165,12 +117,12 @@ export default defineRule({
   meta: {
     messages: {
       adapter:
-        "Keep subagents core SDK-free; depend on core types instead of boundary modules, composition facades, or shared SDK adapters.",
+        "Keep feature core SDK-free; dependencies must not reach declared adapters, composition facades, or Pi SDK packages.",
       dynamic:
-        "Use literal module specifiers outside the declared subagents boundary so Pi dependencies can be checked.",
+        "Use literal module specifiers outside declared feature adapters so Pi dependencies can be checked.",
       loader:
-        "Keep CommonJS loader capabilities inside declared subagents boundaries; do not extract require/module or depend on node:module.",
-      sdk: "Import Pi SDK packages only in the declared subagents boundary modules.",
+        "Keep CommonJS loader capabilities inside declared feature adapters; do not extract require/module or depend on node:module.",
+      sdk: "Import Pi SDK packages only in declared feature adapters.",
     },
     schema: [],
     type: "problem",

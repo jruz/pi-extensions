@@ -1,19 +1,11 @@
-import type { AssistantMessage } from "@earendil-works/pi-ai";
-import type {
-  SessionEntry,
-  SessionMessageEntry,
-} from "@earendil-works/pi-coding-agent";
+import type { SettledTurnEntry } from "./settled-turn.types.ts";
 
-type AssistantEntry = SessionMessageEntry & { message: AssistantMessage };
-
-const FAILED_STOP_REASONS: ReadonlySet<AssistantMessage["stopReason"]> =
-  new Set(["error", "aborted"]);
-
-const isAssistantEntry = (entry: SessionEntry): entry is AssistantEntry =>
-  entry.type === "message" && entry.message.role === "assistant";
-
-export const lastTurnFailed = (entries: readonly SessionEntry[]): boolean => {
-  const lastAssistant = entries.findLast(isAssistantEntry);
-  if (lastAssistant === undefined) return false;
-  return FAILED_STOP_REASONS.has(lastAssistant.message.stopReason);
+export const lastTurnFailed = (
+  entries: readonly SettledTurnEntry[],
+): boolean => {
+  const lastAssistant = entries.findLast(
+    (entry) => entry.type === "message" && entry.message?.role === "assistant",
+  );
+  const stopReason = lastAssistant?.message?.stopReason;
+  return stopReason === "error" || stopReason === "aborted";
 };

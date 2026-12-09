@@ -25,10 +25,8 @@ import {
   type RateWindow,
   type UsageLimits,
 } from "./status-line/usage.ts";
-import {
-  readContextBudget,
-  type ContextBudget,
-} from "./shared/context-budget.ts";
+import { readContextBudget } from "./shared/context-budget-effects.ts";
+import type { ContextBudget } from "./shared/context-budget.types.ts";
 const CURRENCY_PREFIXES: Readonly<Record<string, string>> = {
   CNY: "¥",
   EUR: "€",

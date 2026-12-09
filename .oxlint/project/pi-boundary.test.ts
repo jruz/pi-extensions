@@ -1,6 +1,15 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, it } from "vitest";
 import { RuleTester } from "oxlint/plugins-dev";
 import projectPlugin from "./plugin.ts";
+
+const registeredRule = () => {
+  const rule = projectPlugin.rules["pi-boundary"];
+  if (!rule) throw new Error("pi-boundary rule is not registered");
+  return rule;
+};
 
 const tester = new RuleTester({
   languageOptions: { parserOptions: { lang: "ts" } },
@@ -90,18 +99,13 @@ it("enforces the registered Pi boundary across dependency syntax and paths", () 
         ...[".", "../subagents", "./nested/.."].flatMap((source) =>
           imports(source).map((code) => invalid(code, "adapter")),
         ),
-        ...[
-          "tool-card",
-          "notice-delivery",
-          "notice-delivery.types",
-          "context-budget",
-          "settled-turn",
-        ].flatMap((name) =>
-          [`${name}.ts`, `${name}.js`, name].flatMap((target) =>
-            imports(`../shared/${target}`).map((code) =>
-              invalid(code, "adapter"),
+        ...["tool-card", "notice-delivery", "context-budget-effects"].flatMap(
+          (name) =>
+            [`${name}.ts`, `${name}.js`, name].flatMap((target) =>
+              imports(`../shared/${target}`).map((code) =>
+                invalid(code, "adapter"),
+              ),
             ),
-          ),
         ),
         invalid(
           'import type { Value } from "../../subagents/worker-effects.js";',
@@ -173,6 +177,9 @@ it("enforces the registered Pi boundary across dependency syntax and paths", () 
           "../shared/tool-card.types.ts",
           "../shared/tool-card.types.js",
           "../shared/context-budget.types.ts",
+          "../shared/notice-delivery.types.ts",
+          "../shared/context-budget.ts",
+          "../shared/settled-turn.ts",
           "node:path",
           "@earendil-works/pi-ai-unrelated",
         ].flatMap((source) => imports(source).map((code) => valid(code))),
@@ -213,4 +220,183 @@ it("enforces the registered Pi boundary across dependency syntax and paths", () 
       ],
     });
   }).not.toThrow();
+});
+
+it("classifies only explicitly enabled features and shared adapters", () => {
+  const shared = "/app/extensions/shared/";
+  const rule = registeredRule();
+  expect(() => {
+    tester.run("pi-boundary", rule, {
+      invalid: [
+        ...[
+          "model.ts",
+          "notice-state.ts",
+          "notice-delivery.types.ts",
+          "context-budget.ts",
+          "settled-turn.ts",
+          "nested/tool-card.ts",
+        ].flatMap((name) =>
+          packages.flatMap((source) =>
+            imports(source).map((code) => ({
+              code,
+              errors: [{ messageId: "sdk" }],
+              filename: shared + name,
+            })),
+          ),
+        ),
+        ...[
+          "tool-card.ts",
+          "notice-delivery.ts",
+          "context-budget-effects.ts",
+        ].flatMap((name) =>
+          imports(`./${name}`).map((code) => ({
+            code,
+            errors: [{ messageId: "adapter" }],
+            filename: shared + "model.ts",
+          })),
+        ),
+        ...imports("../subagents/worker.ts").map((code) => ({
+          code,
+          errors: [{ messageId: "adapter" }],
+          filename: shared + "model.ts",
+        })),
+      ],
+      valid: [
+        ...[
+          "tool-card.ts",
+          "notice-delivery.ts",
+          "context-budget-effects.ts",
+          "model.test.ts",
+        ].flatMap((name) =>
+          packages.flatMap((source) =>
+            imports(source).map((code) => ({ code, filename: shared + name })),
+          ),
+        ),
+        ...[
+          "background",
+          "woodpecker",
+          "messenger",
+          "activity-status",
+          "status-line",
+        ].flatMap((feature) =>
+          packages.flatMap((source) =>
+            imports(source).map((code) => ({
+              code,
+              filename: `/app/extensions/${feature}/model.ts`,
+            })),
+          ),
+        ),
+      ],
+    });
+  }).not.toThrow();
+});
+
+it("rejects transitive dependencies through barrels, unclassified features, and cycles without stale results", () => {
+  const temporaryDirectory = tmpdir();
+  const prefix = join(temporaryDirectory, "pi-boundary-");
+  const directory = mkdtempSync(prefix);
+  const extensions = join(directory, "extensions");
+  ["shared", "subagents", "future"].forEach((feature) => {
+    const featureDirectory = join(extensions, feature);
+    try {
+      mkdirSync(featureDirectory, { recursive: true });
+    } catch (cause) {
+      throw new Error(
+        `Cannot create boundary fixture directory: ${featureDirectory}`,
+        { cause },
+      );
+    }
+  });
+  const helper = join(extensions, "shared/helper.ts");
+  const relay = join(extensions, "future/relay.ts");
+  const writeFixture = (filename: string, code: string) => {
+    try {
+      writeFileSync(filename, code);
+    } catch (cause) {
+      throw new Error(`Cannot write boundary fixture: ${filename}`, { cause });
+    }
+  };
+  const writeHelper = (code: string) => {
+    writeFixture(helper, code);
+  };
+  const run = (unsafe: boolean) => {
+    const cases = ["subagents", "shared"].flatMap((feature) =>
+      imports("../shared/helper.js").map((code) => ({
+        code,
+        filename: join(extensions, feature, "model.ts"),
+      })),
+    );
+    const rule = registeredRule();
+    tester.run(
+      "pi-boundary",
+      rule,
+      unsafe
+        ? {
+            invalid: cases.map((entry) => ({
+              ...entry,
+              errors: [{ messageId: "adapter" }],
+            })),
+            valid: [],
+          }
+        : { invalid: [], valid: cases },
+    );
+  };
+  try {
+    writeHelper("export const value = 1;");
+    run(false);
+    [
+      "./tool-card.ts",
+      "../subagents/effects.ts",
+      "../subagents/worker.ts",
+      ...packages,
+    ].forEach((source) => {
+      imports(source).forEach((code) => {
+        writeHelper(code);
+        run(true);
+      });
+    });
+    [
+      "const load = require; load(path);",
+      "const { require: load } = module; load(path);",
+      "const load = module.require; load(path);",
+      "const load = require.bind(null); load(path);",
+      "consume(require);",
+      "export const loader = require;",
+      "const loader = { require };",
+      "export function loader() { return require; }",
+      "export const loader = () => module.require;",
+      "let loader; loader = require;",
+      "const loaders = [require];",
+      "export { require as loader };",
+      "import(path);",
+      "require(path);",
+      "import { createRequire } from 'node:module';",
+    ].forEach((code) => {
+      writeHelper(code);
+      run(true);
+    });
+    writeHelper('export * from "../future/relay.ts";');
+    writeFixture(relay, 'export type { Value } from "../shared/helper.ts";');
+    run(false);
+    writeFixture(
+      relay,
+      'export * from "../shared/helper.ts"; export type { Value } from "@earendil-works/pi-ai";',
+    );
+    run(true);
+    writeFixture(
+      relay,
+      'export * from "../shared/helper.ts"; export * from "../shared/notice-delivery.js";',
+    );
+    run(true);
+    writeFixture(relay, 'export * from "../shared/helper.ts";');
+    run(false);
+    writeHelper('export const text = "import sdk from @earendil-works/pi-ai";');
+    run(false);
+    writeHelper("export const = ;");
+    expect(() => {
+      run(false);
+    }).toThrow("Unexpected token");
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
 });

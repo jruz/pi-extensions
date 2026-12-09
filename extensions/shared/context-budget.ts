@@ -1,21 +1,15 @@
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type {
+  ContextBudget,
+  ContextBudgetTurn,
+} from "./context-budget.types.ts";
 
-import type { ContextBudget } from "./context-budget.types.ts";
-
-export type { ContextBudget } from "./context-budget.types.ts";
-
-type Source = Pick<ExtensionContext, "getContextUsage" | "sessionManager">;
-
-export const readContextBudget = (
-  source: Source,
-): ContextBudget | undefined => {
-  const usage = source.getContextUsage();
-  if (usage?.tokens == null) return undefined;
-  const window = Math.min(usage.contextWindow, 400_000);
-  const { messages } = source.sessionManager.buildSessionProjection();
-  const last = messages.findLast(
+export const contextBudget = (
+  contextWindow: number,
+  turns: readonly ContextBudgetTurn[],
+): ContextBudget => {
+  const window = Math.min(contextWindow, 400_000);
+  const last = turns.findLast(
     (message) =>
-      message.role === "assistant" &&
       message.stopReason !== "aborted" &&
       message.stopReason !== "error" &&
       (message.usage.totalTokens > 0 ||
@@ -25,7 +19,7 @@ export const readContextBudget = (
         message.usage.output > 0),
   );
   const tokens =
-    last?.role === "assistant"
+    last !== undefined
       ? last.usage.input + last.usage.cacheRead + last.usage.cacheWrite
       : 0;
   const percent = (tokens / window) * 100;

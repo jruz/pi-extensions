@@ -27,7 +27,7 @@
       }
     },
     {
-      "files": ["extensions/subagents/**/*.ts"],
+      "files": ["extensions/subagents/**/*.ts", "extensions/shared/**/*.ts"],
       "rules": {
         "project/pi-boundary": "error"
       }

@@ -2,31 +2,25 @@ import { randomUUID } from "node:crypto";
 import type {
   BoundaryResult,
   ExtensionAPI,
+  ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import {
   noticeBatchSchema,
   type Notice,
   type NoticeIdentity,
 } from "./notice.types.ts";
-import {
-  initialNoticeModel,
-  pendingNotices,
-  updateNotice,
-} from "./notice-model.ts";
+import { initialNoticeModel } from "./notice-model.ts";
+import { dispatchNotice } from "./notice-state.ts";
 import { createActivityPublisher, publishActivity } from "./activity.ts";
-import type {
-  NoticeEffect,
-  NoticeModel,
-  NoticeMsg,
-  NoticeOutcome,
-} from "./notice-model.types.ts";
+import type { NoticeModel, NoticeOutcome } from "./notice-model.types.ts";
 import type {
   NoticeBinding,
   NoticeCards,
   NoticeDelivery,
-  SessionManager,
 } from "./notice-delivery.types.ts";
-import type { ToolCard } from "./tool-card.ts";
+import type { ToolCard } from "./tool-card.types.ts";
+
+type SessionManager = ExtensionContext["sessionManager"];
 
 export const noticeDeliveryType = "reports:delivery";
 export const noticeHistoryType = "reports:history";
@@ -55,54 +49,6 @@ export const noticeMessage = (notices: readonly Notice[]) => {
   };
 };
 
-const execute = (delivery: NoticeDelivery, effect: NoticeEffect) => {
-  switch (effect.type) {
-    case "archive":
-    case "continue":
-      return;
-    case "schedule":
-      delivery.timer = setTimeout(() => {
-        delete delivery.timer;
-        dispatch(delivery, { idle: delivery.context.isIdle(), type: "wake" });
-      }, 0);
-      delivery.timer.unref();
-      return;
-    case "cancel":
-      clearTimeout(delivery.timer);
-      delete delivery.timer;
-      return;
-    case "send":
-      delivery.wakeActivity.replace([{ id: "queued-turn", state: "working" }]);
-      delivery.send(effect.notices);
-      effect.notices.forEach((notice) =>
-        dispatch(delivery, { notice, type: "delivered" }),
-      );
-  }
-};
-
-const dispatch = (delivery: NoticeDelivery, message: NoticeMsg) => {
-  const { model, effects } = updateNotice(delivery.model, message);
-  effects.forEach((effect) => {
-    if (effect.type === "archive")
-      delivery.api.appendEntry(noticeHistoryType, { notices: effect.notices });
-  });
-  delivery.model = model;
-  delivery.activity.replace(
-    model.outcome === "completed"
-      ? pendingNotices(model).map((notice) => ({
-          id: `${notice.customType}:${notice.source}:${notice.revision}`,
-          state: "working",
-        }))
-      : [],
-  );
-  effects.forEach((effect) => {
-    execute(delivery, effect);
-  });
-  return effects.flatMap((effect) =>
-    effect.type === "continue" ? effect.notices : [],
-  );
-};
-
 const boundary = (
   binding: NoticeBinding,
   event: Readonly<{
@@ -112,7 +58,7 @@ const boundary = (
 ): BoundaryResult | undefined => {
   const delivery = binding.current;
   if (delivery === undefined) return undefined;
-  const notices = dispatch(delivery, {
+  const notices = dispatchNotice(delivery, {
     outcome: event.outcome,
     type: "boundary",
   });
@@ -141,8 +87,10 @@ const bind = (
       running === undefined
         ? {
             activity: createActivityPublisher(publish),
-            api: pi,
-            context: ctx,
+            archive: (notices) => {
+              pi.appendEntry(noticeHistoryType, { notices });
+            },
+            isIdle: () => ctx.isIdle(),
             model: retained === undefined ? initialNoticeModel() : retained,
             renderers: new Map(),
             send,
@@ -155,7 +103,7 @@ const bind = (
     binding.current = delivery;
     sessions.set(ctx.sessionManager, delivery);
     retainedModels.delete(ctx.sessionManager);
-    dispatch(delivery, { idle: ctx.isIdle(), type: "schedule" });
+    dispatchNotice(delivery, { idle: ctx.isIdle(), type: "schedule" });
   });
   pi.on("before_agent_start", () => {
     binding.current?.wakeActivity.replace([]);
@@ -169,15 +117,15 @@ const bind = (
       delivery.wakeActivity.replace([]);
       return;
     }
-    dispatch(delivery, { idle: delivery.context.isIdle(), type: "schedule" });
+    dispatchNotice(delivery, { idle: delivery.isIdle(), type: "schedule" });
   });
   pi.on("session_shutdown", ({ reason }, ctx) => {
     const delivery = binding.current;
     if (delivery === undefined) return;
-    dispatch(delivery, { type: "cancel" });
+    dispatchNotice(delivery, { type: "cancel" });
     binding.renderers.forEach((_cards, customType) => {
       if (reason !== "reload" || !binding.retained.has(customType))
-        dispatch(delivery, { customType, type: "reset" });
+        dispatchNotice(delivery, { customType, type: "reset" });
     });
     if (reason === "reload")
       retainedModels.set(ctx.sessionManager, delivery.model);
@@ -212,8 +160,8 @@ export const registerNoticeChannel = (
       identity === undefined
         ? { revision: "1", source: randomUUID() }
         : identity;
-    dispatch(delivery, {
-      idle: delivery.context.isIdle(),
+    dispatchNotice(delivery, {
+      idle: delivery.isIdle(),
       notice: { ...report, content, customType, details },
       type: "publish",
     });
@@ -226,7 +174,7 @@ export const acknowledgeCardNotice = (
   identity: NoticeIdentity,
 ) => {
   const delivery = active(pi);
-  dispatch(delivery, { customType, identity, type: "acknowledge" });
+  dispatchNotice(delivery, { customType, identity, type: "acknowledge" });
 };
 
 export const invalidateCardNotice = (
@@ -235,7 +183,7 @@ export const invalidateCardNotice = (
   source: string,
 ) => {
   const delivery = active(pi);
-  dispatch(delivery, { customType, source, type: "invalidate" });
+  dispatchNotice(delivery, { customType, source, type: "invalidate" });
 };
 
 export const noticeBatchCards = (
