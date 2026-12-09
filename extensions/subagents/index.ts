@@ -7,10 +7,10 @@ import {
   registerCardNotice,
   registerCardTool,
   type CardRow,
-  type CardState,
   type ToolCard,
 } from "../shared/tool-card.ts";
 import { subagentRoleSchema } from "./config.ts";
+import { subagentReportCards } from "./report-card.ts";
 import {
   createSubagentRuntime,
   type RuntimeError,
@@ -58,31 +58,6 @@ const toolRole = Type.Optional(roleParameter);
 
 const replyText = z.string();
 const replies = z.array(replyText).readonly();
-const sharedOutcome = {
-  assignment: z.string(),
-  id,
-  replies,
-  role: subagentRoleSchema,
-  transcript: z.string(),
-};
-const reviewState = z.literal("review");
-const failedState = z.literal("failed");
-const reviewOutcome = z
-  .object({ ...sharedOutcome, state: reviewState })
-  .readonly();
-const failedOutcome = z
-  .object({ ...sharedOutcome, error: z.string(), state: failedState })
-  .readonly();
-const stoppedOutcome = z
-  .object({ ...sharedOutcome, state: z.literal("context-stop") })
-  .readonly();
-const outcomeVariants: readonly [
-  typeof reviewOutcome,
-  typeof failedOutcome,
-  typeof stoppedOutcome,
-] = [reviewOutcome, failedOutcome, stoppedOutcome];
-const outcome = z.discriminatedUnion("state", outcomeVariants);
-
 const working = z.object({
   assignment: z.string(),
   cardStatus: z.enum(["Started", "Steered", "Reply sent"]),
@@ -252,44 +227,7 @@ export const registerSubagents = (
   const notice = registerCardNotice(
     pi,
     "subagents:review",
-    (details, expanded) => {
-      const parsed = outcome.safeParse(details);
-      if (!parsed.success) return undefined;
-      const data = parsed.data;
-      let status = "Ready for review";
-      let state: CardState = "success";
-      if (data.state === "failed") {
-        status = "Failed";
-        state = "failure";
-      }
-      if (data.state === "context-stop") {
-        status = "Context limit reached";
-        state = "failure";
-      }
-      let rows: CardRow[];
-      if (expanded) {
-        rows = [
-          { text: `Assigned prompt: ${data.assignment}` },
-          ...data.replies.map((reply) => ({
-            text: `Subagent replied: ${reply}`,
-          })),
-        ];
-        if (data.state === "failed")
-          rows.push({ text: data.error, tone: "error" });
-      } else if (data.state === "failed") {
-        rows = [{ text: data.error, tone: "error" }, expandHint];
-      } else {
-        rows = [expandHint];
-      }
-      return [
-        {
-          rows,
-          state,
-          status,
-          title: `Subagent #${data.id} (${data.role})`,
-        },
-      ];
-    },
+    subagentReportCards,
   );
   const owner: { runtime?: SubagentRuntime } = {};
   const statusKey = "subagents";

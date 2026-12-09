@@ -48,6 +48,10 @@ WHEN a card omits details, THE card SHALL show an expansion hint.
 
 WHEN the user expands a subagent card with Ctrl+O, THE card SHALL show its available assignment, feedback, questions, and replies.
 
+WHEN a saved legacy input report is displayed, THE card SHALL preserve its question.
+
+WHEN a saved report contains prior conversations, THE expanded card SHALL preserve those exchanges.
+
 THE subagent card SHALL NOT display the transcript path.
 
 THE subagent card SHALL NOT render worker tool calls, tool output, or reasoning in either view.
