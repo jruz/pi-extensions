@@ -1,264 +1,206 @@
-import type { ContextBudget } from "../shared/context-budget.ts";
-import type { OpenError, OpenResult, Worker } from "./worker.ts";
 import type { SubagentRole } from "./config.ts";
+import { initialModel, update } from "./runtime-model.ts";
+import type { Effect, Msg } from "./runtime-model.types.ts";
+import type {
+  Outcome,
+  Reply,
+  Resources,
+  Running,
+  SubagentRuntime,
+  SubagentStatus,
+  WorkerId,
+} from "./runtime.types.ts";
+import type { OpenResult, Worker, WorkerTurn } from "./worker.ts";
 
-export type WorkerId = number;
-
-type Settled = Readonly<{
-  replies: readonly string[];
-  role: SubagentRole;
-  context?: ContextBudget;
-}>;
-type WorkerOutcome = Settled &
-  (
-    | Readonly<{
-        assignment: string;
-        id: WorkerId;
-        state: "review" | "context-stop";
-        transcript: string;
-      }>
-    | Readonly<{
-        assignment: string;
-        error: string;
-        id: WorkerId;
-        state: "failed";
-        transcript: string;
-      }>
-  );
-
-type Outcome = WorkerOutcome & Readonly<{ revision: number }>;
-
-type Running = Readonly<{
-  assignment: string;
-  id: WorkerId;
-  state: "running";
-  context?: ContextBudget;
-  role: SubagentRole;
-  revision: number;
-  transcript: string;
-}>;
-type Opening = Readonly<{ id: WorkerId; role: SubagentRole; state: "opening" }>;
-export type SubagentStatus = Opening | Running | Outcome;
-
-type Slot =
-  | Readonly<{ state: "opening"; status: Opening }>
-  | Readonly<{
-      state: "active";
-      status: Running | Outcome;
-      worker: Worker;
-    }>;
-
-export type RuntimeError =
-  | Readonly<{
-      code:
-        | "closed-during-start"
-        | "context-stopped"
-        | "no-worker"
-        | "not-streaming";
-    }>
-  | OpenError;
-
-type Reply =
-  | Readonly<{
-      action: "Started" | "Steered" | "Reply sent";
-      data: SubagentStatus;
-      success: true;
-    }>
-  | Readonly<{
-      error: RuntimeError;
-      success: false;
-    }>;
+export type {
+  RuntimeError,
+  SubagentRuntime,
+  SubagentStatus,
+} from "./runtime.types.ts";
 
 export const createSubagentRuntime = (
   open: (role: SubagentRole) => Promise<OpenResult>,
   notify: (outcome: Outcome) => void,
   onActiveChange?: (count: number) => void,
-) => {
-  const slots = new Map<WorkerId, Slot>();
-  const cleanups = new Map<WorkerId, Promise<boolean>>();
-  const sequence = { id: 0 };
-  const status = (): readonly SubagentStatus[] =>
-    [...slots.values()].map((slot) => {
-      if (slot.state !== "active" || slot.status.state !== "running")
-        return slot.status;
-      const context = slot.worker.context?.();
-      return context === undefined ? slot.status : { ...slot.status, context };
-    });
-  const publish = () => {
-    const count = status().filter(
-      (worker) => worker.state === "running",
-    ).length;
-    onActiveChange?.(count);
+): SubagentRuntime => {
+  const resources: Resources = {
+    cleanups: new Map<WorkerId, Promise<boolean>>(),
+    workers: new Map<WorkerId, Worker>(),
   };
-
-  const run = (
-    id: WorkerId,
-    worker: Worker,
-    message: string,
-    action: "Started" | "Reply sent",
-  ): Reply => {
-    const previous = slots.get(id);
-    const assignment =
-      previous?.state === "active" ? previous.status.assignment : message;
-    if (previous === undefined) throw new Error("Subagent slot missing");
-    const role = previous.status.role;
-    const revision =
-      previous.state === "active" ? previous.status.revision + 1 : 1;
-    const running: Running = {
-      assignment,
-      id,
-      revision,
-      role,
-      state: "running",
-      transcript: worker.transcript,
-    };
-    const slot = { state: "active", status: running, worker } as const;
-    slots.set(id, slot);
-    publish();
-    const settle = (outcome: WorkerOutcome) => {
-      if (slots.get(id) !== slot) return;
-      const context = outcome.context ?? worker.context?.();
-      const versioned = { ...outcome, revision };
-      const report =
-        context === undefined ? versioned : { ...versioned, context };
-      slots.set(id, { state: "active", status: report, worker });
-      publish();
-      notify(report);
-    };
-    worker
-      .prompt(message)
-      .then(
-        ({ contextStop, error, replies }) => {
-          if (contextStop !== undefined) {
-            settle({
-              assignment,
-              context: contextStop,
-              id,
-              replies,
-              role,
-              state: "context-stop",
-              transcript: worker.transcript,
-            });
-            return;
-          }
-          if (error !== undefined) {
-            settle({
-              assignment,
-              error,
-              id,
-              replies,
-              role,
-              state: "failed",
-              transcript: worker.transcript,
-            });
-            return;
-          }
-          settle({
-            assignment,
-            id,
-            replies,
-            role,
-            state: "review",
-            transcript: worker.transcript,
-          });
-        },
-        (error: unknown) => {
-          settle({
-            assignment,
-            error: String(error),
-            id,
-            replies: [],
-            role,
-            state: "failed",
-            transcript: worker.transcript,
-          });
-        },
-      )
-      .catch((error: unknown) => {
-        process.emitWarning(`Subagent notification failed: ${String(error)}`);
-      });
-    return { action, data: running, success: true };
+  const state = { model: initialModel(), resources };
+  const workerFor = (id: WorkerId): Worker => {
+    const worker = state.resources.workers.get(id);
+    if (worker === undefined) throw new Error("Subagent worker missing");
+    return worker;
   };
-
-  const dispose = (id: WorkerId, worker: Worker): Promise<boolean> => {
+  const dispose = (id: WorkerId): Promise<boolean> => {
+    const owned = state.resources.cleanups.get(id);
+    if (owned !== undefined) return owned;
+    const worker = workerFor(id);
     const cleanup = Promise.resolve().then(async () => {
       await worker.close();
       return true;
     });
-    cleanups.set(id, cleanup);
+    state.resources = {
+      cleanups: new Map([...state.resources.cleanups, [id, cleanup]]),
+      workers: new Map(
+        [...state.resources.workers].filter(([key]) => key !== id),
+      ),
+    };
     return cleanup;
   };
-
-  const close = (id: WorkerId): Promise<boolean> => {
-    const slot = slots.get(id);
-    if (slot === undefined) return Promise.resolve(false);
-    slots.delete(id);
-    const cleanup =
-      slot.state === "active"
-        ? dispose(id, slot.worker)
-        : Promise.resolve(true);
-    if (slot.status.state === "running") publish();
-    return cleanup;
+  const currentTurn = (status: Running) =>
+    state.model.slots.some(
+      (slot) =>
+        slot.phase === "running" &&
+        slot.status.id === status.id &&
+        slot.status.revision === status.revision,
+    );
+  const settle = (status: Running, worker: Worker, turn: WorkerTurn) => {
+    if (!currentTurn(status)) return;
+    dispatch({
+      context: worker.context?.(),
+      id: status.id,
+      revision: status.revision,
+      transcript: worker.transcript,
+      turn,
+      type: "settled",
+    });
   };
+  const prompt = (status: Running, message: string) => {
+    if (!currentTurn(status)) return;
+    const worker = workerFor(status.id);
+    Promise.resolve()
+      .then(() => {
+        if (!currentTurn(status)) return;
+        return worker.prompt(message).then(
+          (turn) => {
+            settle(status, worker, turn);
+          },
+          (error: unknown) => {
+            settle(status, worker, { error: String(error), replies: [] });
+          },
+        );
+      })
+      .catch((error: unknown) => {
+        process.emitWarning(`Subagent notification failed: ${String(error)}`);
+      });
+  };
+  const execute = (
+    effect: Effect,
+  ): Promise<boolean | undefined> | undefined => {
+    switch (effect.type) {
+      case "dispose":
+        return dispose(effect.id);
+      case "publish":
+        onActiveChange?.(effect.count);
+        return;
+      case "notify":
+        if (
+          state.model.slots.some(
+            (slot) =>
+              slot.phase === "settled" && slot.status === effect.outcome,
+          )
+        )
+          notify(effect.outcome);
+        return;
+      case "prompt":
+        prompt(effect.status, effect.message);
+        return;
+      case "steer":
+        return workerFor(effect.id)
+          .steer(effect.message)
+          .then((result) => (result === false ? false : undefined));
+    }
+  };
+  const dispatch = (msg: Msg) => {
+    const transition = update(state.model, msg);
+    state.model = transition.model;
+    const pending = transition.effects.flatMap((effect) => {
+      const task = execute(effect);
+      return task === undefined ? [] : [task];
+    });
+    return { ...transition, pending };
+  };
+  const replyFor = (reply: Reply | undefined): Reply => {
+    if (reply === undefined) throw new Error("Subagent reply missing");
+    return reply;
+  };
+  const status = (): readonly SubagentStatus[] =>
+    state.model.slots.map((slot) => {
+      if (slot.phase !== "running") return slot.status;
+      const context = workerFor(slot.status.id).context?.();
+      return context === undefined ? slot.status : { ...slot.status, context };
+    });
 
   return {
-    close,
+    close: async (id) => {
+      const present = state.model.slots.some((slot) => slot.status.id === id);
+      const transition = dispatch({ id, type: "close" });
+      await Promise.all(transition.pending);
+      return present;
+    },
     closeAll: async () => {
-      const started = [...slots.keys()].map(close);
-      const closing = [...cleanups.entries()];
-      const owned = closing.map(([, cleanup]) => cleanup);
-      const pending = [...new Set([...owned, ...started])];
-      const closed = await Promise.allSettled(pending);
-      closed.forEach((outcome, index) => {
-        const entry = closing[index];
-        if (outcome.status === "fulfilled" && entry !== undefined)
-          cleanups.delete(entry[0]);
+      state.model.slots.forEach(({ status: slot }) => {
+        dispatch({ id: slot.id, type: "close" });
       });
-      const failures = closed.flatMap((outcome): unknown[] =>
+      const closing = [...state.resources.cleanups];
+      const pending = closing.map(([, task]) => task);
+      const closed = await Promise.allSettled(pending);
+      const successful = closing.flatMap(([id], index) =>
+        closed[index]?.status === "fulfilled" ? [id] : [],
+      );
+      state.resources = {
+        ...state.resources,
+        cleanups: new Map(
+          [...state.resources.cleanups].filter(
+            ([id]) => !successful.includes(id),
+          ),
+        ),
+      };
+      const failures = closed.flatMap((outcome): readonly unknown[] =>
         outcome.status === "rejected" ? [outcome.reason] : [],
       );
       if (failures.length > 0)
         throw new AggregateError(failures, "subagents: cleanup failed");
     },
-    start: async (assignment: string, role: SubagentRole): Promise<Reply> => {
-      const id = ++sequence.id;
-      const opening: Slot = {
-        state: "opening",
-        status: { id, role, state: "opening" },
-      };
-      slots.set(id, opening);
+    start: async (assignment, role) => {
+      const opening = dispatch({ role, type: "start" });
+      const id = opening.model.sequence;
       const opened = await open(role).catch((error: unknown) => {
-        slots.delete(id);
+        dispatch({ id, type: "open-failed" });
         throw error;
       });
       if (!opened.success) {
-        slots.delete(id);
+        dispatch({ id, type: "open-failed" });
         return opened;
       }
-      if (!slots.has(id)) {
-        await dispose(id, opened.data);
-        return { error: { code: "closed-during-start" }, success: false };
-      }
-      return run(id, opened.data, assignment, "Started");
+      state.resources = {
+        ...state.resources,
+        workers: new Map([...state.resources.workers, [id, opened.data]]),
+      };
+      const transition = dispatch({
+        assignment,
+        id,
+        transcript: opened.data.transcript,
+        type: "opened",
+      });
+      await Promise.all(transition.pending);
+      return replyFor(transition.reply);
     },
     status,
-    steer: async (id: WorkerId, feedback: string): Promise<Reply> => {
-      const slot = slots.get(id);
-      if (slot === undefined)
-        return { error: { code: "no-worker" }, success: false };
-      if (slot.state === "opening")
-        return { error: { code: "not-streaming" }, success: false };
-      if (slot.status.state === "context-stop")
+    steer: async (id, feedback) => {
+      const slot = state.model.slots.find((entry) => entry.status.id === id);
+      const transition = dispatch({
+        id,
+        message: feedback,
+        streaming: slot?.phase === "running" && workerFor(id).isStreaming(),
+        type: "feedback",
+      });
+      const results = await Promise.all(transition.pending);
+      if (results.includes(false))
         return { error: { code: "context-stopped" }, success: false };
-      if (slot.status.state !== "running")
-        return run(id, slot.worker, feedback, "Reply sent");
-      if (!slot.worker.isStreaming())
-        return { error: { code: "not-streaming" }, success: false };
-      if ((await slot.worker.steer(feedback)) === false)
-        return { error: { code: "context-stopped" }, success: false };
-      return { action: "Steered", data: slot.status, success: true };
+      return replyFor(transition.reply);
     },
   };
 };
-
-export type SubagentRuntime = ReturnType<typeof createSubagentRuntime>;
