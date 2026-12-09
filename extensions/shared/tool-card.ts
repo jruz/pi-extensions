@@ -20,6 +20,7 @@ import {
   registerNoticeChannel,
 } from "./notice-delivery.ts";
 import type { NoticeIdentity } from "./notice.types.ts";
+import { formatDuration } from "./duration.ts";
 
 export {
   acknowledgeCardNotice,
@@ -46,14 +47,7 @@ const cleanLine = (text: string) =>
 const cleanDetail = (text: string) =>
   text.replace(/\p{Cc}/gu, (character) => (character === "\t" ? "   " : " "));
 
-export const formatDuration = (seconds: number) => {
-  if (seconds < 60) return `${seconds.toFixed(1)}s`;
-  const wholeSeconds = Math.floor(seconds);
-  const minutes = Math.floor(wholeSeconds / 60);
-  const remainder = wholeSeconds % 60;
-  if (minutes < 60) return `${minutes}m ${remainder}s`;
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m ${remainder}s`;
-};
+export { formatDuration } from "./duration.ts";
 
 const heading = (card: ToolCard, theme: ToolCardTheme) => {
   const { circle, color } = styles[card.state];

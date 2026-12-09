@@ -8,6 +8,11 @@ type Feature = Readonly<{
 
 const features: readonly Feature[] = [
   {
+    adapters: ["channels.ts", "effects.ts"],
+    directory: "background",
+    facades: ["index.ts"],
+  },
+  {
     adapters: [
       "channels.ts",
       "effects.ts",

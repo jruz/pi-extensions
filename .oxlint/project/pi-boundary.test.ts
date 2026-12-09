@@ -222,6 +222,77 @@ it("enforces the registered Pi boundary across dependency syntax and paths", () 
   }).not.toThrow();
 });
 
+it("enforces background channels, effects, and SDK-free ownership", () => {
+  const background = "/app/extensions/background/";
+  const core = [
+    "index.ts",
+    "ownership.ts",
+    "pending-state.ts",
+    "runtime.types.ts",
+    "job-watch.ts",
+    "presentation.ts",
+    "nested/effects.ts",
+  ];
+  const rule = registeredRule();
+  expect(() => {
+    tester.run("pi-boundary", rule, {
+      invalid: [
+        ...core.flatMap((name) =>
+          packages.flatMap((source) =>
+            imports(source).map((code) => ({
+              code,
+              errors: [{ messageId: "sdk" }],
+              filename: background + name,
+            })),
+          ),
+        ),
+        ...["ownership.ts", "pending-state.ts", "job-watch.ts"].flatMap(
+          (name) =>
+            [
+              "./channels.ts",
+              "./effects.js",
+              ".",
+              "../shared/tool-card.ts",
+            ].flatMap((source) =>
+              imports(source).map((code) => ({
+                code,
+                errors: [{ messageId: "adapter" }],
+                filename: background + name,
+              })),
+            ),
+        ),
+      ],
+      valid: [
+        ...["channels.ts", "effects.ts", "notifications.test.ts"].flatMap(
+          (name) =>
+            packages.flatMap((source) =>
+              imports(source).map((code) => ({
+                code,
+                filename: background + name,
+              })),
+            ),
+        ),
+        ...["./channels.ts", "./effects.ts"].flatMap((source) =>
+          imports(source).map((code) => ({
+            code,
+            filename: background + "index.ts",
+          })),
+        ),
+        ...[
+          "./runtime.types.ts",
+          "./pending-state.types.ts",
+          "../shared/tool-card.types.ts",
+        ].flatMap((source) =>
+          imports(source).map((code) => ({
+            code,
+            filename: background + "ownership.ts",
+          })),
+        ),
+      ],
+    });
+  }).not.toThrow();
+});
+
 it("classifies only explicitly enabled features and shared adapters", () => {
   const shared = "/app/extensions/shared/";
   const rule = registeredRule();
@@ -273,7 +344,6 @@ it("classifies only explicitly enabled features and shared adapters", () => {
           ),
         ),
         ...[
-          "background",
           "woodpecker",
           "messenger",
           "activity-status",
@@ -296,7 +366,7 @@ it("rejects transitive dependencies through barrels, unclassified features, and 
   const prefix = join(temporaryDirectory, "pi-boundary-");
   const directory = mkdtempSync(prefix);
   const extensions = join(directory, "extensions");
-  ["shared", "subagents", "future"].forEach((feature) => {
+  ["shared", "subagents", "background", "future"].forEach((feature) => {
     const featureDirectory = join(extensions, feature);
     try {
       mkdirSync(featureDirectory, { recursive: true });
@@ -320,7 +390,7 @@ it("rejects transitive dependencies through barrels, unclassified features, and 
     writeFixture(helper, code);
   };
   const run = (unsafe: boolean) => {
-    const cases = ["subagents", "shared"].flatMap((feature) =>
+    const cases = ["subagents", "shared", "background"].flatMap((feature) =>
       imports("../shared/helper.js").map((code) => ({
         code,
         filename: join(extensions, feature, "model.ts"),

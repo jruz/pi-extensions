@@ -122,8 +122,8 @@ it("enforces the shared layout boundary for background cards", () => {
           status: 1,
         },
         {
-          code: 'import { registerCardTool } from "../../shared/tool-card.ts"; export const card = registerCardTool;',
-          name: "shared card",
+          code: 'export type { ToolCard } from "../../shared/tool-card.types.ts";',
+          name: "SDK-free shared card values",
           status: 0,
         },
         {

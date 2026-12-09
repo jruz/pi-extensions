@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { backgroundCompletion, backgroundResult } from "./presentation.ts";
 import {
+  formatDuration,
   renderNoticeCards,
   renderToolCards,
   type ToolCardTheme as BackgroundCardTheme,
@@ -29,7 +30,44 @@ const render = (details: unknown, options = view, text = "") => {
   return component.render(120).map((line) => line.trimEnd());
 };
 
+const durationCases: readonly (readonly [number, string])[] = [
+  [0, "0.0s"],
+  [59.9, "59.9s"],
+  [60, "1m 0s"],
+  [125, "2m 5s"],
+  [3600, "1h 0m 0s"],
+  [3665, "1h 1m 5s"],
+];
+
 describe("background cards", () => {
+  it.each(durationCases)(
+    "formats batch and shared footer durations at %ss",
+    (elapsedSeconds, duration) => {
+      const cards = backgroundCompletion(
+        {
+          batchId: id,
+          entries: [
+            {
+              command: "check",
+              elapsedSeconds,
+              exitCode: 0,
+              id,
+              state: "exited",
+            },
+          ],
+        },
+        false,
+      );
+      if (cards === undefined) throw new Error("missing batch cards");
+      const text = cards
+        .flatMap((card) => card.rows.map((row) => row.text))
+        .join("\n");
+      const compatibilityDuration = formatDuration(elapsedSeconds);
+      expect(compatibilityDuration).toBe(duration);
+      expect(text).toContain(`Exited (0) (${duration})`);
+    },
+  );
+
   it("identifies the completed command without exposing the job ID", () => {
     const colors: string[] = [];
     const completionTheme = {

@@ -2,9 +2,9 @@ import {
   type CardRow,
   type CardState,
   type ToolCard,
-} from "../shared/tool-card.ts";
+} from "../shared/tool-card.types.ts";
 import { z } from "zod";
-import { formatDuration } from "../shared/tool-card.ts";
+import { formatDuration } from "../shared/duration.ts";
 import { timingFailure, timingWarning } from "./timing.ts";
 
 const jobFields = {
