@@ -1,4 +1,8 @@
 import { resolve } from "node:path";
+import {
+  createActivityPublisher,
+  publishActivity,
+} from "../shared/activity.ts";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -77,6 +81,7 @@ const commandsParameter = Type.Array(batchCommand, {
 });
 
 type Runtime = Readonly<{
+  activity: ReturnType<typeof createActivityPublisher>;
   jobs: ReturnType<typeof createJobs>;
   pending: PendingActivity;
 }>;
@@ -325,9 +330,16 @@ export default function background(pi: ExtensionAPI) {
       source,
     });
   };
-  const interpretPending = (effect: PendingEffect) => {
-    pi.events.emit("background:pending", { count: effect.count });
-  };
+  const interpretPending =
+    (activity: ReturnType<typeof createActivityPublisher>) =>
+    (effect: PendingEffect) => {
+      pi.events.emit("background:pending", { count: effect.count });
+      const activities = effect.ids.map((id) => ({
+        id,
+        state: "working" as const,
+      }));
+      activity.replace(activities);
+    };
   const session: {
     runtime?: Runtime;
     watcher?: ReturnType<typeof watchJobs>;
@@ -337,7 +349,11 @@ export default function background(pi: ExtensionAPI) {
     const key = handoffId(reason, file, ctx.cwd);
     const retained = reason === "startup" ? undefined : handoffs.get(key);
     if (retained !== undefined) handoffs.delete(key);
+    const publish = publishActivity(pi.events);
+    const activity = createActivityPublisher(publish);
+    const interpret = interpretPending(activity);
     const runtime: Runtime = {
+      activity,
       jobs: retained === undefined ? createJobs(ctx.cwd) : retained.jobs,
       pending: createPendingActivity(
         {
@@ -346,7 +362,7 @@ export default function background(pi: ExtensionAPI) {
           completedBatches: new Map(retained?.completedBatches),
           notifications: new Set(retained?.notifications),
         },
-        interpretPending,
+        interpret,
       ),
     };
     session.runtime = runtime;
@@ -366,6 +382,7 @@ export default function background(pi: ExtensionAPI) {
     watcher?.close();
     if (runtime === undefined) return;
     runtime.pending.send({ type: "deactivated" });
+    runtime.activity.close();
     if (reason === "quit") {
       await runtime.jobs.close();
       return;

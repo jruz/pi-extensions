@@ -4,12 +4,15 @@ import {
   createAgentSession,
   createCodemodeExtension,
   DefaultResourceLoader,
+  type ExtensionAPI,
   getAgentDir,
   ModelRuntime,
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import background from "../background/index.ts";
+import { registerChildActivity } from "../activity-status/source.ts";
+import type { ActivitySink } from "../shared/activity.ts";
 import {
   readContextBudget,
   type ContextBudget,
@@ -59,6 +62,7 @@ const createWorker = async (
   thinkingLevel: SubagentConfig["thinkingLevel"],
   role: SubagentRole,
   rolePrompt: string,
+  publish: ActivitySink | undefined,
 ): Promise<Worker> => {
   const lifecycle = createWorkerLifecycle();
   const resourceLoader = new DefaultResourceLoader({
@@ -69,6 +73,13 @@ const createWorker = async (
       lifecycle.extension,
       background,
       createCodemodeExtension({ mode: "on" }),
+      ...(publish === undefined
+        ? []
+        : [
+            (pi: ExtensionAPI) => {
+              registerChildActivity(pi, publish);
+            },
+          ]),
     ],
     noExtensions: true,
   });
@@ -201,6 +212,7 @@ export const openWorker = async (
   cwd: string,
   role: SubagentRole,
   createRuntime: () => Promise<ModelRuntime> = () => ModelRuntime.create(),
+  publish?: ActivitySink,
 ): Promise<OpenResult> => {
   const agentDir = getAgentDir();
   const config = await readSubagentConfig(agentDir, role);
@@ -226,6 +238,7 @@ export const openWorker = async (
     thinkingLevel,
     role,
     prompt.data,
+    publish,
   );
   return { data: worker, success: true };
 };

@@ -8,6 +8,16 @@ const transition = (model: PendingModel) => ({
   effects: [
     {
       count: model.active ? model.notifications.size + model.batches.size : 0,
+      ids: model.active
+        ? [
+            ...model.notifications,
+            ...[...model.batches.values()].flatMap((batch) =>
+              batch.entries.flatMap((entry) =>
+                entry.state === "started" ? [entry.id] : [],
+              ),
+            ),
+          ]
+        : [],
       type: "publish-pending" as const,
     },
   ],

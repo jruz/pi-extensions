@@ -4,6 +4,10 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerCardNotice, registerCardTool } from "../shared/tool-card.ts";
 import { Type } from "typebox";
 import { PI_LOG_DIRECTORY } from "../shared/log-path.ts";
+import {
+  createActivityPublisher,
+  publishActivity,
+} from "../shared/activity.ts";
 import { changedPipelines, createClient, type Pipeline } from "./client.ts";
 
 import { formatWatchBaseline } from "./baseline.ts";
@@ -98,6 +102,7 @@ export default (pi: ExtensionAPI) => {
       return [monitoringCard(monitoring)];
     },
   );
+  const publish = publishActivity(pi.events);
   const subscriptions = new Map<string, Subscription>();
   const snapshots = new Map<string, readonly Pipeline[]>();
   const pending = new Map<string, AbortController>();
@@ -197,10 +202,12 @@ export default (pi: ExtensionAPI) => {
             timer.unref();
             timers.add(timer);
           };
+          const activity = createActivityPublisher(publish);
           subscriptions.set(key, {
             controller,
             repo,
             stop: () => {
+              activity.close();
               if (ctx.hasUI) ctx.ui.setStatus(loadingKey, undefined);
               controller.abort();
               timers.forEach(clearTimeout);
@@ -208,6 +215,7 @@ export default (pi: ExtensionAPI) => {
             },
             target,
           });
+          activity.replace([{ id: key, state: "working" }]);
           schedule();
           const text = formatWatchBaseline(repo, target, initial);
           const [pipeline = null] = initial;

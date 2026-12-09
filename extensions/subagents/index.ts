@@ -9,6 +9,12 @@ import {
   type CardRow,
   type ToolCard,
 } from "../shared/tool-card.ts";
+import { createActivityForwarder } from "../shared/activity-forwarder.ts";
+import {
+  createActivityPublisher,
+  publishActivity,
+  type ActivitySink,
+} from "../shared/activity.ts";
 import { subagentRoleSchema } from "./config.ts";
 import { subagentReportCards } from "./report-card.ts";
 import {
@@ -222,6 +228,7 @@ export const registerSubagents = (
   open: (
     cwd: string,
     role: z.infer<typeof subagentRoleSchema>,
+    publish: ActivitySink,
   ) => Promise<OpenResult | Worker>,
 ) => {
   const notice = registerCardNotice(
@@ -229,14 +236,22 @@ export const registerSubagents = (
     "subagents:review",
     subagentReportCards,
   );
-  const owner: { runtime?: SubagentRuntime } = {};
+  const owner: {
+    activity?: ReturnType<typeof createActivityForwarder>;
+    runtime?: SubagentRuntime;
+  } = {};
   const statusKey = "subagents";
   pi.on("session_start", async (_event, { cwd, mode, ui }) => {
     await owner.runtime?.closeAll();
+    owner.activity?.close();
+    const publish = publishActivity(pi.events);
+    const activity = createActivityForwarder(publish);
+    owner.activity = activity;
+    const turns = createActivityPublisher(activity.send);
     if (mode === "tui") ui.setStatus(statusKey, "0");
-    owner.runtime = createSubagentRuntime(
+    const runtime = createSubagentRuntime(
       async (role) => {
-        const opened = await open(cwd, role);
+        const opened = await open(cwd, role, activity.send);
         return "success" in opened ? opened : { data: opened, success: true };
       },
       (report) => {
@@ -248,14 +263,27 @@ export const registerSubagents = (
       },
       (count) => {
         if (mode === "tui") ui.setStatus(statusKey, `${count}`);
+        const workers = runtime.status();
+        const activities = workers.flatMap((worker) =>
+          worker.state === "running"
+            ? [{ id: `${worker.id}`, state: "working" as const }]
+            : [],
+        );
+        turns.replace(activities);
       },
     );
+    owner.runtime = runtime;
   });
   pi.on("session_shutdown", async (_event, { mode, ui }) => {
-    const runtime = owner.runtime;
+    const { activity, runtime } = owner;
     delete owner.runtime;
-    await runtime?.closeAll();
-    if (mode === "tui") ui.setStatus(statusKey, undefined);
+    delete owner.activity;
+    try {
+      await runtime?.closeAll();
+    } finally {
+      activity?.close();
+      if (mode === "tui") ui.setStatus(statusKey, undefined);
+    }
   });
   const acknowledge = (status: SubagentStatus) => {
     if (status.state === "opening" || status.state === "running") return;
@@ -378,5 +406,7 @@ export const registerSubagents = (
 };
 
 export default function subagents(pi: ExtensionAPI) {
-  registerSubagents(pi, openWorker);
+  registerSubagents(pi, (cwd, role, publish) =>
+    openWorker(cwd, role, undefined, publish),
+  );
 }

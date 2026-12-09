@@ -24,4 +24,5 @@ export type PendingActivity = Readonly<{
 export type PendingEffect = Readonly<{
   type: "publish-pending";
   count: number;
+  ids: readonly string[];
 }>;

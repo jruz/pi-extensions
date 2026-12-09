@@ -8,7 +8,12 @@ import {
   type Notice,
   type NoticeIdentity,
 } from "./notice.types.ts";
-import { initialNoticeModel, updateNotice } from "./notice-model.ts";
+import {
+  initialNoticeModel,
+  pendingNotices,
+  updateNotice,
+} from "./notice-model.ts";
+import { createActivityPublisher, publishActivity } from "./activity.ts";
 import type {
   NoticeEffect,
   NoticeModel,
@@ -67,6 +72,7 @@ const execute = (delivery: NoticeDelivery, effect: NoticeEffect) => {
       delete delivery.timer;
       return;
     case "send":
+      delivery.wakeActivity.replace([{ id: "queued-turn", state: "working" }]);
       delivery.send(effect.notices);
       effect.notices.forEach((notice) =>
         dispatch(delivery, { notice, type: "delivered" }),
@@ -81,6 +87,14 @@ const dispatch = (delivery: NoticeDelivery, message: NoticeMsg) => {
       delivery.api.appendEntry(noticeHistoryType, { notices: effect.notices });
   });
   delivery.model = model;
+  delivery.activity.replace(
+    model.outcome === "completed"
+      ? pendingNotices(model).map((notice) => ({
+          id: `${notice.customType}:${notice.source}:${notice.revision}`,
+          state: "working",
+        }))
+      : [],
+  );
   effects.forEach((effect) => {
     execute(delivery, effect);
   });
@@ -118,6 +132,7 @@ const bind = (
   const current = bindings.get(pi);
   if (current !== undefined) return current;
   const binding: NoticeBinding = { renderers: new Map(), retained: new Set() };
+  const publish = publishActivity(pi.events);
   bindings.set(pi, binding);
   pi.on("session_start", (_event, ctx) => {
     const running = sessions.get(ctx.sessionManager);
@@ -125,11 +140,13 @@ const bind = (
     const delivery: NoticeDelivery =
       running === undefined
         ? {
+            activity: createActivityPublisher(publish),
             api: pi,
             context: ctx,
             model: retained === undefined ? initialNoticeModel() : retained,
             renderers: new Map(),
             send,
+            wakeActivity: createActivityPublisher(publish),
           }
         : running;
     binding.renderers.forEach((cards, type) =>
@@ -140,11 +157,18 @@ const bind = (
     retainedModels.delete(ctx.sessionManager);
     dispatch(delivery, { idle: ctx.isIdle(), type: "schedule" });
   });
+  pi.on("before_agent_start", () => {
+    binding.current?.wakeActivity.replace([]);
+  });
   pi.on("turn_end", (event) => boundary(binding, event));
   pi.on("agent_before_settle", (event) => boundary(binding, event));
   pi.on("agent_settled", (event) => {
     const delivery = binding.current;
-    if (delivery === undefined || event.aborted) return;
+    if (delivery === undefined) return;
+    if (event.aborted) {
+      delivery.wakeActivity.replace([]);
+      return;
+    }
     dispatch(delivery, { idle: delivery.context.isIdle(), type: "schedule" });
   });
   pi.on("session_shutdown", ({ reason }, ctx) => {
@@ -158,6 +182,8 @@ const bind = (
     if (reason === "reload")
       retainedModels.set(ctx.sessionManager, delivery.model);
     else retainedModels.delete(ctx.sessionManager);
+    delivery.activity.close();
+    delivery.wakeActivity.close();
     sessions.delete(ctx.sessionManager);
     delete binding.current;
   });
