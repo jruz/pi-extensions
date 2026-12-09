@@ -30,7 +30,6 @@ it("starts asynchronously, steers the active session, and continues it after rev
   const { notice, open, pending, runtime, worker } = setup();
   const running = {
     assignment: "Implement the test",
-    conversations: [],
     id: 1,
     revision: 1,
     role: "worker",
@@ -116,22 +115,24 @@ it("classifies feedback by the runtime decision even if the worker settles while
   expect(result).toMatchObject({ action: "Steered", success: true });
 });
 
-it("records explicit input requests and resumes the same worker with the parent's reply", async () => {
+it("reports ordinary questions for review and resumes the same worker with the parent's reply", async () => {
   const { notice, open, pending, runtime, worker } = setup();
   vi.mocked(worker.prompt)
     .mockImplementationOnce(() => pending.promise)
     .mockResolvedValue({ replies: ["Corrected draft"] });
   await runtime.start("Implement one feature", "worker");
-  pending.resolve({ question: "Which API should this use?", replies: [] });
+  pending.resolve({ replies: ["Which API should this use?"] });
   await expect
     .poll(runtime.status)
     .toMatchObject([
-      { id: 1, question: "Which API should this use?", state: "input" },
+      { id: 1, replies: ["Which API should this use?"], state: "review" },
     ]);
-  const inputNotice = notice.mock.calls[0]?.[0];
-  expect(inputNotice).toMatchObject({
-    question: "Which API should this use?",
-    state: "input",
+  expect(notice).toHaveBeenCalledOnce();
+  const questionNotice = notice.mock.calls[0]?.[0];
+  expect(questionNotice).toMatchObject({
+    replies: ["Which API should this use?"],
+    state: "review",
+    transcript,
   });
   await runtime.steer(1, "Use the public SDK API");
   expect(open).toHaveBeenCalledOnce();
@@ -139,16 +140,18 @@ it("records explicit input requests and resumes the same worker with the parent'
   await expect.poll(runtime.status).toMatchObject([
     {
       assignment: "Implement one feature",
-      conversations: [
-        {
-          question: "Which API should this use?",
-          reply: "Use the public SDK API",
-        },
-      ],
       replies: ["Corrected draft"],
       state: "review",
     },
   ]);
+  expect(notice).toHaveBeenCalledTimes(2);
+  const correctedNotice = notice.mock.calls[1]?.[0];
+  expect(correctedNotice).toMatchObject({
+    replies: ["Corrected draft"],
+    revision: 2,
+    state: "review",
+    transcript,
+  });
 });
 
 it("reports a failed turn and ignores completion after close", async () => {

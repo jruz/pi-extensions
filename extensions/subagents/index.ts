@@ -56,14 +56,10 @@ const roleParameter = Type.Union([workerRole, reviewerRole], {
 });
 const toolRole = Type.Optional(roleParameter);
 
-const conversation = z
-  .object({ question: z.string(), reply: z.string() })
-  .readonly();
 const replyText = z.string();
 const replies = z.array(replyText).readonly();
 const sharedOutcome = {
   assignment: z.string(),
-  conversations: z.array(conversation).readonly(),
   id,
   replies,
   role: subagentRoleSchema,
@@ -71,15 +67,11 @@ const sharedOutcome = {
 };
 const reviewState = z.literal("review");
 const failedState = z.literal("failed");
-const inputState = z.literal("input");
 const reviewOutcome = z
   .object({ ...sharedOutcome, state: reviewState })
   .readonly();
 const failedOutcome = z
   .object({ ...sharedOutcome, error: z.string(), state: failedState })
-  .readonly();
-const inputOutcome = z
-  .object({ ...sharedOutcome, question: z.string(), state: inputState })
   .readonly();
 const stoppedOutcome = z
   .object({ ...sharedOutcome, state: z.literal("context-stop") })
@@ -87,9 +79,8 @@ const stoppedOutcome = z
 const outcomeVariants: readonly [
   typeof reviewOutcome,
   typeof failedOutcome,
-  typeof inputOutcome,
   typeof stoppedOutcome,
-] = [reviewOutcome, failedOutcome, inputOutcome, stoppedOutcome];
+] = [reviewOutcome, failedOutcome, stoppedOutcome];
 const outcome = z.discriminatedUnion("state", outcomeVariants);
 
 const working = z.object({
@@ -178,8 +169,6 @@ const summarizeState = (status: SubagentStatus): string => {
       return `Opening ${name}.`;
     case "running":
       return `${name} is working.`;
-    case "input":
-      return `${name} needs input`;
     case "review":
       return `${name} is ready for review.`;
     case "context-stop":
@@ -206,12 +195,6 @@ const describe = (status: SubagentStatus, showContext = true): string => {
     case "opening":
     case "running":
       return summary;
-    case "input":
-      return [
-        `${summarizeState(status)}: ${status.question}`,
-        ...(showContext && status.context !== undefined ? [summary] : []),
-        ...status.replies,
-      ].join("\n");
     case "context-stop":
       return [
         `${summary} Assign a fresh worker using PLAN.md and the workspace.`,
@@ -252,8 +235,6 @@ const statusDetails = (status: SubagentStatus): readonly string[] => {
     case "opening":
     case "running":
       return [];
-    case "input":
-      return [status.question, ...status.replies];
     case "review":
     case "context-stop":
     case "failed":
@@ -277,10 +258,6 @@ export const registerSubagents = (
       const data = parsed.data;
       let status = "Ready for review";
       let state: CardState = "success";
-      if (data.state === "input") {
-        status = "Needs input";
-        state = "pending";
-      }
       if (data.state === "failed") {
         status = "Failed";
         state = "failure";
@@ -293,16 +270,10 @@ export const registerSubagents = (
       if (expanded) {
         rows = [
           { text: `Assigned prompt: ${data.assignment}` },
-          ...data.conversations.flatMap(({ question, reply }) => [
-            { text: `Subagent asked: ${question}` },
-            { text: `Parent replied: ${reply}` },
-          ]),
           ...data.replies.map((reply) => ({
             text: `Subagent replied: ${reply}`,
           })),
         ];
-        if (data.state === "input")
-          rows.push({ text: `Subagent asked: ${data.question}` });
         if (data.state === "failed")
           rows.push({ text: data.error, tone: "error" });
       } else if (data.state === "failed") {

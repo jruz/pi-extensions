@@ -26,7 +26,7 @@ WHEN the parent agent sends feedback during the subagent’s streaming turn, THE
 
 WHEN the parent agent sends feedback after the subagent’s turn settles below the context limit, THE delegation tool SHALL start another turn in the same subagent session.
 
-WHEN the subagent’s turn settles or requests input, THE delegation tool SHALL wake the parent agent with the subagent’s replies.
+WHEN the subagent’s turn settles, THE delegation tool SHALL wake the parent agent with the subagent’s replies.
 
 THE delegation tool SHALL keep model-facing outcome content separate from rendered card details.
 
@@ -42,10 +42,6 @@ WHEN the subagent’s turn settles successfully, THE collapsed notice card SHALL
 
 WHEN the user expands a Ready for review notice card, THE card SHALL show the replies.
 
-WHEN the subagent explicitly requests input, THE collapsed notice card SHALL show Needs input and an expansion hint.
-
-WHEN the user expands a Needs input notice card, THE card SHALL show the exact question.
-
 WHEN the subagent’s turn fails, THE notice card SHALL show Failed and the error.
 
 WHEN a card omits details, THE card SHALL show an expansion hint.
@@ -58,9 +54,9 @@ THE subagent card SHALL NOT render worker tool calls, tool output, or reasoning 
 
 THE worker transcript SHALL retain its original messages and tool calls.
 
-WHEN the subagent needs a decision, THE worker SHALL use an explicit worker-only request-input tool that does not open blocking UI.
+WHEN the subagent needs a decision, THE worker SHALL ask through an ordinary reply.
 
-WHEN the parent agent answers an input request, THE delegation tool SHALL continue the same worker session with the parent agent’s reply.
+WHEN the parent agent answers a settled worker’s question through `steer`, THE delegation tool SHALL continue the same worker session.
 
 THE delegation tool SHALL report turn settlement as ready for review, not as task acceptance.
 
@@ -94,7 +90,7 @@ WHEN the parent spawns a reviewer, THE assignment SHALL include acceptance crite
 
 WHEN the parent spawns a reviewer, THE assignment SHALL include an inline diff or an explicitly scoped saved diff path.
 
-THE reviewer SHALL have read, request_input, codemode, and background tools.
+THE reviewer SHALL have read, codemode, and background tools.
 
 THE reviewer SHALL load codemode and background extensions with session-owned job cleanup.
 
@@ -153,7 +149,7 @@ The subagent ID identifies the session within the parent session. The parent age
 
 A plan phase can provide scope and acceptance criteria.
 
-The worker moves from absent to opening to running. A turn settles as ready for review, needs input, failed, or stopped at the context limit.
+The worker moves from absent to opening to running. A turn settles as ready for review, failed, or stopped at the context limit.
 
 Feedback starts another turn. Closing the worker removes it from the roster.
 

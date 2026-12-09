@@ -61,12 +61,6 @@ it.each([
       (context) => {
         const serialized = JSON.stringify(context.messages);
         requests.push(serialized);
-        expect(serialized).toContain(
-          "Use codemode to batch independent tool calls with Promise.allSettled",
-        );
-        expect(serialized).toContain(
-          "Run independent finite checks via background start_batch",
-        );
         const names = toolNames(context.messages);
         declarations.push(names);
         if (requests.length === 1) {
@@ -137,6 +131,58 @@ it.each([
 const roles: readonly SubagentRole[] = ["worker", "reviewer"];
 
 it.each(roles)(
+  "returns an ordinary %s question and preserves its conversation when resumed without request_input",
+  async (role) => {
+    const directory = await workspace();
+    const requests: string[] = [];
+    const assignment = "Implement the feature using the agreed API";
+    const question = "Which API should this use?";
+    const reply = "Use the public SDK API";
+    const modelRuntime = await createWorkerToolsFixture(
+      directory,
+      (context) => {
+        const names = toolNames(context.messages);
+        expect(names).not.toContain("request_input");
+        const serialized = JSON.stringify(context.messages);
+        requests.push(serialized);
+        if (requests.length === 1) return fauxAssistantMessage(question);
+        const userMessages = context.messages.filter(
+          (message) => message.role === "user",
+        );
+        const assistantMessages = context.messages.filter(
+          (message) => message.role === "assistant",
+        );
+        const users = JSON.stringify(userMessages);
+        const assistants = JSON.stringify(assistantMessages);
+        expect(users).toContain(assignment);
+        expect(users).toContain(reply);
+        expect(assistants).toContain(question);
+        return fauxAssistantMessage("Implemented with the public SDK API");
+      },
+    );
+    const opened = await openWorker(directory, role, () =>
+      Promise.resolve(modelRuntime),
+    );
+    assert(opened.success);
+    const worker = opened.data;
+    const transcript = worker.transcript;
+    try {
+      const first = await worker.prompt(assignment);
+      expect(first).toEqual({ replies: [question] });
+      expect(requests).toHaveLength(1);
+      const resumed = await worker.prompt(reply);
+      expect(resumed).toEqual({
+        replies: ["Implemented with the public SDK API"],
+      });
+      expect(worker.transcript).toBe(transcript);
+      expect(requests).toHaveLength(2);
+    } finally {
+      await worker.close();
+    }
+  },
+);
+
+it.each(roles)(
   "closes a waiting %s and kills its owned background process before returning",
   async (role) => {
     const directory = await workspace();
@@ -187,7 +233,7 @@ it("keeps direct shell and write tools unavailable to reviewers and their codemo
     const serialized = JSON.stringify(context.messages);
     requests.push(serialized);
     const names = toolNames(context.messages).sort();
-    expect(names).toEqual(["background", "codemode", "read", "request_input"]);
+    expect(names).toEqual(["background", "codemode", "read"]);
     if (requests.length === 1)
       return fauxAssistantMessage([
         fauxToolCall("bash", { command: "touch forbidden" }),

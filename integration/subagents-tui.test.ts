@@ -52,7 +52,7 @@ it("renders subagent notices and keeps the transcript across correction and clos
         expect(workingCard).not.toContain("AGENT_SCRIPTED_TOOL_OUTPUT");
         await expect
           .poll(() => capture(false), { timeout: 6000 })
-          .toContain("Subagent #1 (worker) · Needs input");
+          .toContain("Subagent #1 (worker) · Ready for review");
         const questionCard = await capture(false);
         expect(questionCard).not.toContain("Which API should this use?");
         expect(questionCard).toContain("… expand to view details");
@@ -64,7 +64,7 @@ it("renders subagent notices and keeps the transcript across correction and clos
           .toContain("Assigned prompt: Draft the work");
         const expandedQuestion = await capture(false);
         expect(expandedQuestion).toContain(
-          "Subagent asked: Which API should this use?",
+          "Subagent replied: Which API should this use?",
         );
         expect(expandedQuestion).not.toContain("Transcript:");
         expect(expandedQuestion).not.toContain("First draft");
@@ -82,8 +82,7 @@ it("renders subagent notices and keeps the transcript across correction and clos
         const notices = pane.match(
           /Subagent #1 \(worker\) · Ready for review/gu,
         );
-        expect(notices).toHaveLength(1);
-        expect(pane).toContain("Subagent #1 (worker) · Needs input");
+        expect(notices).toHaveLength(2);
         expect(pane).not.toContain("Which API should this use?");
         expect(pane).toMatch(
           /Subagents · Done\n *\n +Subagent #1 \(worker\) is ready for review\. Context: \d+% remaining\.\n +… expand to view details/u,
@@ -100,10 +99,7 @@ it("renders subagent notices and keeps the transcript across correction and clos
           .poll(() => capture(false))
           .toContain("Assigned prompt: Draft the work");
         const expanded = await capture(false);
-        expect(expanded).toContain(
-          "Subagent asked: Which API should this use?",
-        );
-        expect(expanded).toContain("Parent replied: Make the correction");
+        expect(expanded).toContain("Message: Make the correction");
         expect(expanded).toContain("Subagent replied: Corrected draft");
         expect(expanded).toMatch(/^\s+Corrected draft\s*$/mu);
         expect(expanded).not.toContain("AGENT_SCRIPTED_TOOL_OUTPUT");
@@ -115,7 +111,7 @@ it("renders subagent notices and keeps the transcript across correction and clos
         expect(parent).toMatch(
           /"text":"Subagent #1 \(worker\) is ready for review\. Context: \d+% remaining\. Review the workspace diff and transcript before accepting the work or sending feedback\.\\nCorrected draft/u,
         );
-        expect(parent).toContain("needs input: Which API should this use?");
+        expect(parent).toContain("Which API should this use?");
         const paths = parent.match(
           /Transcript: \/[^\s"\\]+\/subagent-sessions\//gu,
         );
@@ -153,8 +149,7 @@ it("renders subagent notices and keeps the transcript across correction and clos
         expect(reviewerTranscript).toContain('"thinkingLevel":"high"');
         expect(reviewerTranscript).toMatch(/tool.*not found|unknown tool/iu);
         expect(reviewerTranscript).not.toContain('"text":"REVIEWER_BASH_RAN"');
-        expect(pane).not.toContain("request_input");
-        expect(expanded).not.toContain("request_input");
+        expect(transcript).not.toContain('"name":"request_input"');
       },
     );
   } finally {

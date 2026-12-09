@@ -4,7 +4,6 @@ import type { SubagentRole } from "./config.ts";
 
 export type WorkerId = number;
 
-type Conversation = Readonly<{ question: string; reply: string }>;
 type Settled = Readonly<{
   replies: readonly string[];
   role: SubagentRole;
@@ -14,25 +13,15 @@ type WorkerOutcome = Settled &
   (
     | Readonly<{
         assignment: string;
-        conversations: readonly Conversation[];
         id: WorkerId;
         state: "review" | "context-stop";
         transcript: string;
       }>
     | Readonly<{
         assignment: string;
-        conversations: readonly Conversation[];
         error: string;
         id: WorkerId;
         state: "failed";
-        transcript: string;
-      }>
-    | Readonly<{
-        assignment: string;
-        conversations: readonly Conversation[];
-        id: WorkerId;
-        question: string;
-        state: "input";
         transcript: string;
       }>
   );
@@ -41,7 +30,6 @@ type Outcome = WorkerOutcome & Readonly<{ revision: number }>;
 
 type Running = Readonly<{
   assignment: string;
-  conversations: readonly Conversation[];
   id: WorkerId;
   state: "running";
   context?: ContextBudget;
@@ -108,12 +96,8 @@ export const createSubagentRuntime = (
     worker: Worker,
     message: string,
     action: "Started" | "Reply sent",
-    nextConversations?: readonly Conversation[],
   ): Reply => {
     const previous = slots.get(id);
-    const conversations =
-      nextConversations ??
-      (previous?.state === "active" ? previous.status.conversations : []);
     const assignment =
       previous?.state === "active" ? previous.status.assignment : message;
     if (previous === undefined) throw new Error("Subagent slot missing");
@@ -122,7 +106,6 @@ export const createSubagentRuntime = (
       previous.state === "active" ? previous.status.revision + 1 : 1;
     const running: Running = {
       assignment,
-      conversations,
       id,
       revision,
       role,
@@ -145,12 +128,11 @@ export const createSubagentRuntime = (
     worker
       .prompt(message)
       .then(
-        ({ contextStop, error, question, replies }) => {
+        ({ contextStop, error, replies }) => {
           if (contextStop !== undefined) {
             settle({
               assignment,
               context: contextStop,
-              conversations,
               id,
               replies,
               role,
@@ -162,7 +144,6 @@ export const createSubagentRuntime = (
           if (error !== undefined) {
             settle({
               assignment,
-              conversations,
               error,
               id,
               replies,
@@ -172,33 +153,18 @@ export const createSubagentRuntime = (
             });
             return;
           }
-          settle(
-            question === undefined
-              ? {
-                  assignment,
-                  conversations,
-                  id,
-                  replies,
-                  role,
-                  state: "review",
-                  transcript: worker.transcript,
-                }
-              : {
-                  assignment,
-                  conversations,
-                  id,
-                  question,
-                  replies,
-                  role,
-                  state: "input",
-                  transcript: worker.transcript,
-                },
-          );
+          settle({
+            assignment,
+            id,
+            replies,
+            role,
+            state: "review",
+            transcript: worker.transcript,
+          });
         },
         (error: unknown) => {
           settle({
             assignment,
-            conversations,
             error: String(error),
             id,
             replies: [],
@@ -284,13 +250,6 @@ export const createSubagentRuntime = (
         return { error: { code: "not-streaming" }, success: false };
       if (slot.status.state === "context-stop")
         return { error: { code: "context-stopped" }, success: false };
-      if (slot.status.state === "input") {
-        const conversations = [
-          ...slot.status.conversations,
-          { question: slot.status.question, reply: feedback },
-        ];
-        return run(id, slot.worker, feedback, "Reply sent", conversations);
-      }
       if (slot.status.state !== "running")
         return run(id, slot.worker, feedback, "Reply sent");
       if (!slot.worker.isStreaming())

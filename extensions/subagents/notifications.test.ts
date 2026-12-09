@@ -131,12 +131,12 @@ afterEach(async () => {
   await Promise.all(pending);
 });
 
-it("consumes pending input and corrected results through status before close without a trailing review turn", async () => {
+it("consumes ordinary questions and corrected results through status before close without a trailing review turn", async () => {
   const runtime = await setup();
   runtime.faux.setResponses([
     call("spawn", { message: "Implement the correction" }),
     async () => {
-      await runtime.settle(0, { question: "Which API?", replies: [] });
+      await runtime.settle(0, { replies: ["Which API?"] });
       return call("status", {});
     },
     call("steer", { id: 1, message: "Use the public SDK" }),
@@ -170,7 +170,7 @@ it("consumes pending input and corrected results through status before close wit
         notices: [
           {
             customType: "subagents:review",
-            details: { state: "input" },
+            details: { replies: ["Which API?"], state: "review" },
             revision: "1",
             source: "1",
           },

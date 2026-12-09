@@ -88,9 +88,6 @@ export default function subagentsFixture(pi: ExtensionAPI) {
   });
   const status = fauxToolCall("subagents", { action: "status" });
   const close = fauxToolCall("subagents", { action: "close", id: 1 });
-  const question = fauxToolCall("request_input", {
-    question: "Which API should this use?",
-  });
   const scriptedOutput = fauxToolCall("bash", {
     command: "printf 'AGENT_SCRIPTED_TOOL_OUTPUT'",
   });
@@ -107,7 +104,7 @@ export default function subagentsFixture(pi: ExtensionAPI) {
   worker.setResponses([
     async () => {
       await setTimeout(800);
-      return fauxAssistantMessage([question]);
+      return fauxAssistantMessage("Which API should this use?");
     },
     fauxAssistantMessage([scriptedOutput]),
     fauxAssistantMessage("Corrected draft"),

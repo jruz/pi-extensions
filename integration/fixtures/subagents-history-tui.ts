@@ -21,7 +21,6 @@ export default function historyFixture(pi: ExtensionAPI) {
           customType: "subagents:review",
           details: {
             assignment: "Historical assignment",
-            conversations: [],
             id: 1,
             replies: ["Historical reply"],
             role: "worker",

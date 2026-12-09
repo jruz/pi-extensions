@@ -1,11 +1,9 @@
 import { join } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
-import { Type } from "typebox";
 import {
   createAgentSession,
   createCodemodeExtension,
   DefaultResourceLoader,
-  defineTool,
   getAgentDir,
   ModelRuntime,
   SessionManager,
@@ -44,7 +42,6 @@ export type OpenResult =
 
 export type WorkerTurn = Readonly<{
   error?: string;
-  question?: string;
   contextStop?: ContextBudget;
   replies: readonly string[];
 }>;
@@ -52,17 +49,6 @@ export type WorkerTurn = Readonly<{
 const instructions = [
   "You are a coding subagent reporting to the parent agent.",
   "Stay within the assigned scope. Do not commit, push, or edit PLAN.md.",
-  "Verify your work against the assignment before stopping.",
-  "Report changed files, checks and their results, and any unfinished work or blockers.",
-  "If you need a decision or information from the parent agent, call request_input with the exact question. Do not ask through ordinary text.",
-  "After the parent agent replies, continue the same assignment and do not ask the user directly.",
-].join("\n");
-
-const toolInstructions = [
-  "Run independent finite checks via background start_batch. For a single finite job, set notify_on_exit: true.",
-  "Use codemode to batch independent tool calls with Promise.allSettled and return relevant results.",
-  "Wait for automatic background completion notices. Do not poll job status while waiting.",
-  "Finish or stop outstanding finite checks before calling request_input so their reports are handled before yielding to the parent.",
 ].join("\n");
 
 const createWorker = async (
@@ -74,15 +60,10 @@ const createWorker = async (
   role: SubagentRole,
   rolePrompt: string,
 ): Promise<Worker> => {
-  let question: string | undefined;
   const lifecycle = createWorkerLifecycle();
   const resourceLoader = new DefaultResourceLoader({
     agentDir,
-    appendSystemPromptOverride: (base) => [
-      ...base,
-      rolePrompt,
-      toolInstructions,
-    ],
+    appendSystemPromptOverride: (base) => [...base, rolePrompt],
     cwd,
     extensionFactories: [
       lifecycle.extension,
@@ -108,24 +89,8 @@ const createWorker = async (
   if (transcript === undefined)
     throw new Error("Subagent transcript path unavailable");
 
-  const requestInput = defineTool({
-    description:
-      "Pause this turn and ask the parent agent for the exact information or decision needed. Use only when blocked on a user decision.",
-    execute: (_toolCallId, params) => {
-      question = params.question;
-      return Promise.resolve({
-        content: [{ text: params.question, type: "text" as const }],
-        details: {},
-        terminate: true,
-      });
-    },
-    label: "Request input",
-    name: "request_input",
-    parameters: Type.Object({ question: Type.String({ minLength: 1 }) }),
-  });
   const { session } = await createAgentSession({
     agentDir,
-    customTools: [requestInput],
     cwd,
     model,
     modelRuntime,
@@ -135,16 +100,8 @@ const createWorker = async (
     thinkingLevel,
     tools:
       role === "reviewer"
-        ? ["read", "request_input", "background", "codemode"]
-        : [
-            "read",
-            "bash",
-            "edit",
-            "write",
-            "request_input",
-            "background",
-            "codemode",
-          ],
+        ? ["read", "background", "codemode"]
+        : ["read", "bash", "edit", "write", "background", "codemode"],
   });
   await session.bindExtensions({
     onError: ({ extensionPath, event, error }) => {
@@ -204,8 +161,7 @@ const createWorker = async (
         const after = stopped();
         if (after !== undefined) return { contextStop: after, replies };
         const entries = manager.getBranch();
-        if (!lastTurnFailed(entries))
-          return question === undefined ? { replies } : { question, replies };
+        if (!lastTurnFailed(entries)) return { replies };
         const last = session.messages.findLast(
           ({ role }) => role === "assistant",
         );
@@ -220,7 +176,6 @@ const createWorker = async (
         };
       } finally {
         unsubscribe();
-        question = undefined;
         if (stopped() !== undefined || lifecycle.errors().length > 0)
           await close();
       }
