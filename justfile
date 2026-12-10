@@ -19,6 +19,9 @@ test:
         ts::test \
         bun::test
 
+extensions-test:
+    just ts::vitest-run extensions
+
 background-test NODE:
     "{{ NODE }}" scripts/background-test.ts
 

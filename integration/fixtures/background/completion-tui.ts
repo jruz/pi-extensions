@@ -4,10 +4,25 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { setTimeout } from "node:timers/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Type } from "typebox";
+import { z } from "zod";
+
+const pendingSchema = z
+  .object({ count: z.number().int().nonnegative() })
+  .readonly();
 
 export default function completionFixture(pi: ExtensionAPI) {
+  const gates = new Map<string, string>();
+  pi.on("session_shutdown", async () => {
+    const removals = [...gates.values()].map((directory) =>
+      rm(directory, { recursive: true }),
+    );
+    await Promise.all(removals);
+    gates.clear();
+  });
   const faux = fauxProvider({ models: [{ id: "probe" }], provider: "probe" });
   const start = fauxToolCall("background", {
     action: "start",
@@ -34,19 +49,27 @@ export default function completionFixture(pi: ExtensionAPI) {
     },
     fauxAssistantMessage("Both cards rendered"),
   ]);
-  pi.on("before_agent_start", (event) => {
+  pi.on("before_agent_start", async (event) => {
     if (
       event.messageType === "user" &&
       event.prompt === "Show busy batch notice"
     ) {
+      const root = tmpdir();
+      const prefix = join(root, "pi-busy-notice-");
+      const directory = await mkdtemp(prefix);
+      const hold = fauxToolCall("notice_hold", {});
+      gates.set(hold.id, directory);
+      const gate = join(directory, "closed");
+      await writeFile(gate, "");
+      const quotedGate = `'${gate.replaceAll("'", "'\\''")}'`;
+      const wait = `while test -e ${quotedGate}; do sleep 0.01; done`;
       const start = fauxToolCall("background", {
         action: "start_batch",
         commands: [
-          { command: "sleep 0.5; printf 'finished normally\\n'" },
-          { command: "printf 'also finished\\n'" },
+          { command: `${wait}; printf 'finished normally\\n'` },
+          { command: `${wait}; printf 'also finished\\n'` },
         ],
       });
-      const hold = fauxToolCall("notice_hold", {});
       faux.setResponses([
         fauxAssistantMessage(start),
         fauxAssistantMessage(hold),
@@ -63,7 +86,14 @@ export default function completionFixture(pi: ExtensionAPI) {
           );
           const completed = ctx.messages.some(
             (message) =>
-              message.role === "toolResult" && message.toolCallId === hold.id,
+              message.role === "toolResult" &&
+              message.toolCallId === hold.id &&
+              !message.isError &&
+              message.content.some(
+                (part) =>
+                  part.type === "text" &&
+                  part.text === "Hold tool completed normally",
+              ),
           );
           if (!notice || !completed)
             throw new Error("Completion notice missed the active run");
@@ -121,8 +151,21 @@ export default function completionFixture(pi: ExtensionAPI) {
   });
   pi.registerTool({
     description: "Keep the current agent run active for a completion notice",
-    execute: async () => {
-      await setTimeout(3000);
+    execute: async (toolCallId) => {
+      const directory = gates.get(toolCallId);
+      if (directory === undefined) throw new Error("Missing busy notice gate");
+      const completion = Promise.withResolvers<undefined>();
+      const unsubscribe = pi.events.on("background:pending", (data) => {
+        if (pendingSchema.parse(data).count === 0)
+          completion.resolve(undefined);
+      });
+      try {
+        const gate = join(directory, "closed");
+        await rm(gate);
+        await completion.promise;
+      } finally {
+        unsubscribe();
+      }
       return {
         content: [{ text: "Hold tool completed normally", type: "text" }],
         details: undefined,

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ZodError } from "zod";
 import { createRuntime, type MessengerRuntime } from "./runtime.ts";
 import { createTransport } from "./transport.ts";
@@ -95,6 +95,7 @@ const originalMessage = async (test: Fixture): Promise<string> => {
 };
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   const pending = cleanups.splice(0);
   const actions = pending.map((cleanup) => cleanup());
   await Promise.all(actions);
@@ -434,14 +435,73 @@ describe("ephemeral messenger", () => {
     expect(test.right.delivered).toHaveLength(1);
   });
 
+  it("withholds a draft when a message arrives during recipient lookup", async () => {
+    const test = await setup();
+    const lookupStarted = Promise.withResolvers<undefined>();
+    const resumeLookup = Promise.withResolvers<undefined>();
+    const identity = test.right.transport.identity;
+    vi.spyOn(test.right.transport, "identity").mockImplementationOnce(
+      async (id) => {
+        lookupStarted.resolve(undefined);
+        await resumeLookup.promise;
+        return identity(id);
+      },
+    );
+    const draft = sendMessage(test.right, test.left, "outdated draft");
+    await lookupStarted.promise;
+    const incoming = await sendMessage(
+      test.left,
+      test.right,
+      "new instruction",
+    );
+    expect(incoming.type).toBe("sent");
+    resumeLookup.resolve(undefined);
+    const withheld = await draft;
+    expect(withheld.type).toBe("withheld");
+    expect(withheld.text).toContain("new instruction");
+    const leftHistory = test.left.runtime.history(20, 0);
+    const rightHistory = test.right.runtime.history(20, 0);
+    expect(leftHistory).toContain("Showing 1 of 1");
+    expect(rightHistory).toContain("Showing 1 of 1");
+    expect(leftHistory).not.toContain("outdated draft");
+    expect(rightHistory).not.toContain("outdated draft");
+    readCheckpoint(test.right, withheld.text);
+    const revised = await sendMessage(test.right, test.left, "revised answer");
+    expect(revised.type).toBe("sent");
+    const updatedHistory = test.left.runtime.history(20, 0);
+    expect(updatedHistory).toContain("revised answer");
+  });
+
   it("allows simultaneous bidirectional sends without a transport deadlock", async () => {
     const test = await setup();
+    const leftReady = Promise.withResolvers<undefined>();
+    const rightReady = Promise.withResolvers<undefined>();
+    const leftSend = test.left.transport.send;
+    const rightSend = test.right.transport.send;
+    vi.spyOn(test.left.transport, "send").mockImplementationOnce(
+      async (recipient, message) => {
+        leftReady.resolve(undefined);
+        await rightReady.promise;
+        return leftSend(recipient, message);
+      },
+    );
+    vi.spyOn(test.right.transport, "send").mockImplementationOnce(
+      async (recipient, message) => {
+        rightReady.resolve(undefined);
+        await leftReady.promise;
+        return rightSend(recipient, message);
+      },
+    );
     const left = sendMessage(test.left, test.right, "left");
     const right = sendMessage(test.right, test.left, "right");
-    await Promise.all([left, right]);
+    const outcomes = await Promise.all([left, right]);
+    const sent = outcomes.map((outcome) => outcome.type);
+    expect(sent).toEqual(["sent", "sent"]);
     const leftHistory = test.left.runtime.history(1, 1);
     expect(leftHistory).toContain("Showing 1 of 2; offset=1");
     const rightHistory = test.right.runtime.history(20, 0);
     expect(rightHistory).toContain("Showing 2 of 2");
+    expect(rightHistory).toContain("\nleft\n");
+    expect(rightHistory).toContain("\nright\n");
   });
 });

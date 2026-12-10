@@ -96,7 +96,7 @@ it.each(["close", "extension-error", "failed-turn"])(
 );
 
 it.each(["abort", "shutdown", "dispose", "extension-error", "all"])(
-  "surfaces %s shutdown failures once and retains the rejected close promise",
+  "surfaces %s shutdown failures to concurrent and repeated callers without repeating cleanup",
   async (scenario) => {
     const { session, worker } = await open(() => fauxAssistantMessage("Done"));
     const failure = new Error(`${scenario} failed`);
@@ -129,8 +129,9 @@ it.each(["abort", "shutdown", "dispose", "extension-error", "all"])(
     });
     const first = worker.close();
     const second = worker.close();
-    expect(first).toBe(second);
-    const outcomes = await Promise.allSettled([first, second]);
+    const concurrent = await Promise.allSettled([first, second]);
+    const repeated = await Promise.allSettled([worker.close()]);
+    const outcomes = [...concurrent, ...repeated];
     outcomes.forEach((outcome) => {
       assert(outcome.status === "rejected");
       const reason: unknown = outcome.reason;
@@ -138,8 +139,6 @@ it.each(["abort", "shutdown", "dispose", "extension-error", "all"])(
       expect(reason.message).toContain(failure.message);
       expect(reason.errors).toHaveLength(scenario === "all" ? 3 : 1);
     });
-    const repeated = worker.close();
-    expect(repeated).toBe(first);
     expect(aborted).toHaveBeenCalledTimes(1);
     expect(disposed).toHaveBeenCalledTimes(1);
   },

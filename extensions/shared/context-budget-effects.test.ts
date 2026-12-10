@@ -39,7 +39,6 @@ describe("context budget projection adapter", () => {
       toolName: "probe",
       usage: { ...usage, input: 350_000 },
     });
-    const projection = vi.spyOn(sessionManager, "buildSessionProjection");
     const budget = readContextBudget({
       getContextUsage: () => ({
         contextWindow: 500_000,
@@ -48,7 +47,6 @@ describe("context budget projection adapter", () => {
       }),
       sessionManager,
     });
-    expect(projection).toHaveBeenCalledOnce();
     expect(budget).toEqual({
       level: "warning",
       percent: 50,

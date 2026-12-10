@@ -525,7 +525,11 @@ it("deduplicates transient lifecycle warnings and exposes them in tool text", as
   test.jobs.status.mockResolvedValue({ ...job, output: "building" });
   await test.tick();
   await test.tick(2000);
+  const samples = test.jobs.list.mock.calls.length;
+  expect(samples).toBeGreaterThan(1);
   expect(test.notify).toHaveBeenCalledTimes(1);
+  expect(test.notify.mock.lastCall?.[0]).toContain("probe unavailable");
+  expect(test.notify.mock.lastCall?.[1]).toBe("error");
   const listed = await test.run({ action: "list" });
   const status = await test.run({ action: "status", id });
   const listedContent = JSON.stringify(listed.content);
@@ -536,8 +540,11 @@ it("deduplicates transient lifecycle warnings and exposes them in tool text", as
     { command: "build", id, state: "running" },
   ]);
   await test.tick(1000);
+  expect(test.notify).toHaveBeenCalledTimes(1);
   test.jobs.list.mockResolvedValue([job]);
   await test.tick(1000);
+  expect(test.notify).toHaveBeenCalledTimes(2);
+  await test.tick(2000);
   expect(test.notify).toHaveBeenCalledTimes(2);
 });
 

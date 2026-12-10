@@ -70,7 +70,7 @@ it("gives completion notices the same colored padding as background tool results
   });
 }, 16_000);
 
-it("steers a busy run with a batch completion notice", async () => {
+it("steers a busy run with a batch completion notice while its tool completes normally", async () => {
   await withPiTmux(options, async ({ capture, submit }) => {
     await expect
       .poll(() => capture(false), { timeout: 4000 })
@@ -81,6 +81,8 @@ it("steers a busy run with a batch completion notice", async () => {
       .toContain(
         "Batch notice arrived during active run; hold tool completed normally",
       );
+    const screen = await capture(false);
+    expect(screen).toContain("Hold tool completed normally");
   });
 }, 16_000);
 

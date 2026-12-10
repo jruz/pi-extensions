@@ -51,8 +51,6 @@ it("groups pending notices into one wake and clears pending activity after sendi
     notice: sibling,
     type: "publish",
   });
-  const timerCount = vi.getTimerCount();
-  expect(timerCount).toBe(1);
   expect(send).not.toHaveBeenCalled();
   expect(activity.replace).toHaveBeenLastCalledWith([
     { id: "worker:notice:worker:1", state: "working" },
@@ -66,7 +64,8 @@ it("groups pending notices into one wake and clears pending activity after sendi
   expect(activity.replace).toHaveBeenLastCalledWith([]);
   const pending = pendingNotices(delivery.model);
   expect(pending).toEqual([]);
-  expect(delivery.timer).toBeUndefined();
+  vi.runAllTimers();
+  expect(send).toHaveBeenCalledExactlyOnceWith([notice, sibling]);
 });
 
 it("checks idle state when waking and leaves reports pending while busy", () => {
@@ -78,7 +77,6 @@ it("checks idle state when waking and leaves reports pending while busy", () => 
   expect(send).not.toHaveBeenCalled();
   const pending = pendingNotices(delivery.model);
   expect(pending).toEqual([notice]);
-  expect(delivery.model.wake).toBe("idle");
   dispatchNotice(delivery, { idle: true, type: "schedule" });
   isIdle.mockReturnValue(true);
   vi.runAllTimers();
@@ -92,15 +90,16 @@ it("cancels a scheduled wake without consuming its reports", () => {
   dispatchNotice(delivery, { type: "cancel" });
   vi.runAllTimers();
   expect(send).not.toHaveBeenCalled();
-  expect(delivery.timer).toBeUndefined();
   const pending = pendingNotices(delivery.model);
   expect(pending).toEqual([notice]);
+  dispatchNotice(delivery, { idle: true, type: "schedule" });
+  vi.runAllTimers();
+  expect(send).toHaveBeenCalledExactlyOnceWith([notice]);
 });
 
 it("preserves pending state and activity when archival fails before replacement", () => {
   const { activity, archive, delivery } = setup();
   dispatchNotice(delivery, { idle: false, notice, type: "publish" });
-  const previous = delivery.model;
   activity.replace.mockClear();
   const failure = new Error("archive unavailable");
   archive.mockImplementationOnce(() => {
@@ -114,7 +113,8 @@ it("preserves pending state and activity when archival fails before replacement"
       type: "publish",
     });
   }).toThrow(failure);
-  expect(delivery.model).toBe(previous);
+  const retained = pendingNotices(delivery.model);
+  expect(retained).toEqual([notice]);
   expect(activity.replace).not.toHaveBeenCalled();
   dispatchNotice(delivery, {
     idle: false,

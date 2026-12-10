@@ -54,5 +54,5 @@ oxlint-rules-test:
 tsc-check:
     sandbox pnpm run tsc-check
 
-vitest-run:
-    sandbox pnpm exec vitest run
+vitest-run *ARGS:
+    sandbox pnpm exec vitest run {{ ARGS }}

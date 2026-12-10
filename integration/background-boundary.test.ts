@@ -11,6 +11,22 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
+import { z } from "zod";
+
+const lintDiagnosticSchema = z
+  .object({
+    code: z.string(),
+    filename: z.string(),
+    severity: z.string(),
+  })
+  .readonly();
+
+const lintReportSchema = z
+  .object({
+    diagnostics: z.array(lintDiagnosticSchema).readonly(),
+    number_of_files: z.number().int(),
+  })
+  .readonly();
 
 type BoundaryCase = Readonly<{ code: string; name: string; status: number }>;
 
@@ -42,27 +58,49 @@ const checkLint = (
     const directory = join(workspace, relativeDirectory);
     mkdirSync(directory, { recursive: true });
     const oxlint = resolve("node_modules/oxlint/bin/oxlint");
-    imports.forEach((testCase, index) => {
+    const fixtures = imports.map((testCase, index) => {
       const filename = `case-${index}.ts`;
       const path = join(directory, filename);
       const relativePath = join(relativeDirectory, filename);
       writeFileSync(path, testCase.code);
+      return { ...testCase, relativePath };
+    });
+    [0, 1].forEach((status) => {
+      const group = fixtures.filter((fixture) => fixture.status === status);
+      if (group.length === 0) return;
+      const paths = group.map((fixture) => fixture.relativePath);
       const result = spawnSync(
         process.execPath,
-        [oxlint, "--config", config, relativePath],
+        [oxlint, "--config", config, "--format", "json", ...paths],
         { cwd: workspace, encoding: "utf8", timeout: 10000 },
       );
-      assert.equal(result.error, undefined);
-      assert.equal(
-        result.status,
-        testCase.status,
-        `${testCase.name}: ${result.stdout}${result.stderr}`,
-      );
-      if (testCase.status === 1) {
-        expectedDiagnostics.forEach((diagnostic) => {
-          assert.match(result.stdout, diagnostic);
+      const context = `${paths.join(", ")}: ${result.stdout}${result.stderr}`;
+      assert.equal(result.error, undefined, context);
+      assert.equal(result.status, status, context);
+      const input: unknown = JSON.parse(result.stdout);
+      const report = lintReportSchema.parse(input);
+      assert.equal(report.number_of_files, group.length, context);
+      report.diagnostics.forEach((diagnostic) => {
+        const expectedFile = paths.includes(diagnostic.filename);
+        assert.ok(expectedFile, context);
+      });
+      group.forEach((fixture) => {
+        const diagnostics = report.diagnostics.filter(
+          (diagnostic) => diagnostic.filename === fixture.relativePath,
+        );
+        const fixtureContext = `${fixture.name}: ${context}`;
+        if (status === 0) {
+          assert.deepEqual(diagnostics, [], fixtureContext);
+          return;
+        }
+        expectedDiagnostics.forEach((expected) => {
+          const reported = diagnostics.some(
+            (diagnostic) =>
+              diagnostic.severity === "error" && expected.test(diagnostic.code),
+          );
+          assert.ok(reported, fixtureContext);
         });
-      }
+      });
     });
   } finally {
     rmSync(workspace, { recursive: true });

@@ -21,6 +21,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
+import { z } from "zod";
 import type { NoticeCards } from "./notice-delivery.types.ts";
 import {
   acknowledgeCardNotice,
@@ -615,14 +616,19 @@ it("renders saved reports without the original channel and keeps current sibling
   await original.session.prompt("persist history");
   const sessionFile = original.session.sessionManager.getSessionFile();
   if (sessionFile === undefined) throw new Error("missing saved session");
-  const currentCards = vi.fn<NoticeCards>(() => [
-    {
-      rows: [{ text: "Current sibling rendering" }],
-      state: "success" as const,
-      status: "Current",
-      title: "Sibling",
-    },
-  ]);
+  const siblingDetails = z.object({ id: z.number() }).readonly();
+  const currentCards: NoticeCards = (details, expanded) => {
+    const { id } = siblingDetails.parse(details);
+    const view = expanded ? "expanded" : "collapsed";
+    return [
+      {
+        rows: [{ text: `Current sibling ${id}: ${view}` }],
+        state: "success",
+        status: "Current",
+        title: "Sibling",
+      },
+    ];
+  };
   const resumed = await setup(
     [
       (pi) => {
@@ -655,8 +661,11 @@ it("renders saved reports without the original channel and keeps current sibling
         throw new Error("missing saved report component");
       const lines = component.render(100).join("\n");
       const output = stripVTControlCharacters(lines);
-      const siblings = output.match(/Current sibling rendering/gu);
+      const siblings = output.match(/Current sibling /gu);
       expect(siblings).toHaveLength(2);
+      const view = expanded ? "expanded" : "collapsed";
+      expect(output).toContain(`Current sibling 1: ${view}`);
+      expect(output).toContain(`Current sibling 2: ${view}`);
       expect(output).toContain("removed:notice");
       expect(output).toContain("last archived line");
       const expectedDetail = expanded
@@ -665,16 +674,6 @@ it("renders saved reports without the original channel and keeps current sibling
       expect(output).toContain(expectedDetail);
     });
   });
-  expect(currentCards.mock.calls).toEqual([
-    [{ id: 1 }, false],
-    [{ id: 2 }, false],
-    [{ id: 1 }, false],
-    [{ id: 2 }, false],
-    [{ id: 1 }, true],
-    [{ id: 2 }, true],
-    [{ id: 1 }, true],
-    [{ id: 2 }, true],
-  ]);
 });
 
 it.each(["worker:notice", "background:notice"])(
