@@ -18,6 +18,7 @@ const features: readonly Feature[] = [
   {
     adapters: [
       "channels.ts",
+      "session.ts",
       "rendering.ts",
       "effects.ts",
       "auth.ts",

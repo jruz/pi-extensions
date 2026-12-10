@@ -58,6 +58,7 @@ const startSubscribers = (credential: () => string) => {
       onSnapshot: (snapshot) => {
         received.push(snapshot);
       },
+      reportError: vi.fn<(error: unknown) => void>(),
       reportFailure,
       resolveSource: () => {
         const token = credential();
@@ -112,6 +113,27 @@ const httpFailure = (
 };
 
 describe("local usage subscriptions with a shared store", () => {
+  it("routes asynchronous callback failures to its injected reporter", async () => {
+    const failure = new Error("snapshot callback failed");
+    const reportError = vi.fn<(error: unknown) => void>();
+    const unsubscribe = subscribeUsage({
+      onSnapshot: (snapshot) => {
+        if (snapshot.status === "error") throw failure;
+      },
+      reportError,
+      reportFailure,
+      resolveSource: () => Promise.resolve(undefined),
+      schema,
+    });
+    cleanups.push(unsubscribe);
+
+    await vi.waitFor(() => {
+      expect(reportError).toHaveBeenCalledExactlyOnceWith(failure);
+    });
+    const timerCount = vi.getTimerCount();
+    expect(timerCount).toBe(0);
+  });
+
   it("shares success TTL and one attempt per repeated transient retry window", async () => {
     quotaResponse(1);
     const transportFailure = new TypeError("synthetic secret in exception");

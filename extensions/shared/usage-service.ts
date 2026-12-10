@@ -20,6 +20,7 @@ type UsageSubscription<T> = Readonly<{
   resolveSource: () => Promise<UsageSource<T> | undefined>;
   onSnapshot: (snapshot: UsageState<T>) => void;
   reportFailure: (operation: string, message: string) => void;
+  reportError: (error: unknown) => void;
 }>;
 
 const displayState = <T>(usage: CachedUsage<T>): UsageState<T> | undefined => {
@@ -32,6 +33,7 @@ const displayState = <T>(usage: CachedUsage<T>): UsageState<T> | undefined => {
 
 export const subscribeUsage = <T>({
   onSnapshot,
+  reportError,
   reportFailure,
   resolveSource,
   schema,
@@ -96,12 +98,7 @@ export const subscribeUsage = <T>({
   };
 
   const run = (): void => {
-    poll().catch(() => {
-      process.emitWarning(
-        "usage subscription callback failed",
-        "StatuslineError",
-      );
-    });
+    poll().catch(reportError);
   };
   publish({ status: "loading" });
   run();

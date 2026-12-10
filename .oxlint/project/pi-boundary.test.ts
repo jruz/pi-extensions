@@ -450,6 +450,7 @@ it("enforces all feature adapters including root composition facades", () => {
     {
       adapters: [
         "channels.ts",
+        "session.ts",
         "rendering.ts",
         "effects.ts",
         "auth.ts",

@@ -10,6 +10,7 @@ import type { UsageSource } from "../shared/usage-cache.ts";
 import { requestUsage } from "../shared/usage-service-request.ts";
 import { subscribeUsage } from "../shared/usage-service.ts";
 import { resolveUsageOAuth, usageAuthHeaders } from "./auth.ts";
+import { statusWarningReporter } from "./effects.ts";
 
 import {
   CODEX_PROVIDER,
@@ -22,7 +23,6 @@ import type {
   FooterUsageSnapshot,
   FooterUsageProvider,
 } from "./usage.types.ts";
-export { CODEX_PROVIDER } from "./usage-values.ts";
 export type { RateWindow, UsageLimits } from "./usage-values.ts";
 export type {
   FooterUsageSnapshot,
@@ -68,16 +68,16 @@ export const footerUsageProvider = (
 };
 
 const reportUsageFailure =
-  (cwd: string, module: string) =>
+  (cwd: string, reportWarning: (message: string) => void, module: string) =>
   (operation: string, message: string): void => {
     const log = resolve(PI_LOG_DIRECTORY, "pi-status-line.log");
     const line = `timestamp=${new Date().toISOString()} cwd=${JSON.stringify(cwd)} module=${module} operation=${operation} error=${JSON.stringify(message)}\n`;
     mkdir(PI_LOG_DIRECTORY, { recursive: true })
       .then(() => appendFile(log, line))
-      .catch(() => {
-        process.emitWarning(
-          "statusline usage error logging failed",
-          "StatuslineError",
+      .catch((error: unknown) => {
+        const reason = error instanceof Error ? error.message : String(error);
+        reportWarning(
+          `statusline usage error logging failed: ${reason}; diagnostic: ${line.trimEnd()}`,
         );
       });
   };
@@ -87,14 +87,20 @@ export const subscribeFooterUsage = (
   provider: FooterUsageProvider,
   onSnapshot: (snapshot: FooterUsageSnapshot) => void,
 ): (() => void) => {
-  const { cwd, modelRegistry } = ctx;
+  const { modelRegistry, cwd } = ctx;
+  const reportWarning = statusWarningReporter(ctx);
+  const reportError = (error: unknown): void => {
+    const reason = error instanceof Error ? error.message : String(error);
+    reportWarning(`usage subscription callback failed: ${reason}`);
+  };
   switch (provider) {
     case DEEPSEEK_PROVIDER:
       return subscribeUsage({
         onSnapshot: (usage) => {
           onSnapshot({ kind: "balance", usage });
         },
-        reportFailure: reportUsageFailure(cwd, "balance"),
+        reportError,
+        reportFailure: reportUsageFailure(cwd, reportWarning, "balance"),
         resolveSource: () => deepseekBalanceSource(modelRegistry),
         schema: balanceSchema,
       });
@@ -103,7 +109,8 @@ export const subscribeFooterUsage = (
         onSnapshot: (usage) => {
           onSnapshot({ kind: "quota", usage });
         },
-        reportFailure: reportUsageFailure(cwd, "claude-usage"),
+        reportError,
+        reportFailure: reportUsageFailure(cwd, reportWarning, "claude-usage"),
         resolveSource: () => claudeUsageSource(modelRegistry),
         schema: usageLimitsSchema,
       });
@@ -112,7 +119,8 @@ export const subscribeFooterUsage = (
         onSnapshot: (usage) => {
           onSnapshot({ kind: "quota", usage });
         },
-        reportFailure: reportUsageFailure(cwd, "usage"),
+        reportError,
+        reportFailure: reportUsageFailure(cwd, reportWarning, "usage"),
         resolveSource: () => codexUsageSource(modelRegistry),
         schema: codexUsageLimitsSchema,
       });

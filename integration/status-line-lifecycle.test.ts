@@ -39,6 +39,11 @@ import {
 } from "vitest";
 import { writeBaseUrl } from "../extensions/deepseek/config.ts";
 import statusLine from "../extensions/status-line.ts";
+import { subscribeFooterUsage } from "../extensions/status-line/usage.ts";
+import {
+  reportStatusError,
+  statusWarningReporter,
+} from "../extensions/status-line/effects.ts";
 import { usageCachePaths } from "../extensions/shared/usage-cache.ts";
 
 const home = await vi.hoisted(async () => {
@@ -51,12 +56,48 @@ const home = await vi.hoisted(async () => {
   return { current: directory, root: directory };
 });
 
+const planIO = vi.hoisted(() => ({
+  log: vi.fn<(line: string) => Promise<void>>(),
+  reads: new Map<string, () => Promise<string>>(),
+}));
+
+vi.mock("node:fs/promises", async (original) => {
+  const actual = await original<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    appendFile: (...args: Parameters<typeof actual.appendFile>) => {
+      const [path, content] = args;
+      if (
+        typeof path === "string" &&
+        path.endsWith("/pi-status-line.log") &&
+        typeof content === "string"
+      )
+        return planIO.log(content);
+      return actual.appendFile(...args);
+    },
+    readFile: (...args: Parameters<typeof actual.readFile>) => {
+      const [path] = args;
+      const read =
+        typeof path === "string" ? planIO.reads.get(path) : undefined;
+      if (read !== undefined) return read();
+      return actual.readFile(...args);
+    },
+  };
+});
+
+vi.mock("../extensions/shared/log-path.ts", () => ({
+  PI_LOG_DIRECTORY: home.root,
+}));
+
 vi.mock("node:os", async (original) => {
   const actual = await original<typeof import("node:os")>();
   return { ...actual, homedir: () => home.current };
 });
 
 beforeEach(async () => {
+  planIO.reads.clear();
+  planIO.log.mockReset();
+  planIO.log.mockResolvedValue(undefined);
   const prefix = join(home.root, "case-");
   home.current = await mkdtemp(prefix);
 });
@@ -253,6 +294,7 @@ const setup = async (provider = "faux", options: SetupOptions = {}) => {
     codexAuth,
     codexRefresh,
     deepseekModel,
+    directory,
     errors,
     events,
     fauxNextModel,
@@ -311,7 +353,342 @@ const expectBalance = (footers: Footer[], amount: string): void => {
   expect(plain).toContain(`Balance: ${amount}`);
 };
 
+const cacheMessage = (
+  cached: number,
+  input: number,
+  stopReason: AssistantMessage["stopReason"] = "stop",
+): AssistantMessage => ({
+  api: "openai-codex-responses",
+  content: [],
+  model: "footer-test",
+  provider: "openai-codex",
+  role: "assistant",
+  stopReason,
+  timestamp: Date.now(),
+  usage: {
+    cacheRead: cached,
+    cacheWrite: 0,
+    cost: { cacheRead: 0, cacheWrite: 0, input: 0, output: 0, total: 0 },
+    input,
+    output: 0,
+    totalTokens: cached + input,
+  },
+});
+
+const refreshPlan = (runtime: Awaited<ReturnType<typeof setup>>) =>
+  runtime.runner.emitToolResult({
+    content: [],
+    details: undefined,
+    input: { content: "updated plan", path: "PLAN.md" },
+    isError: false,
+    toolCallId: "plan-refresh",
+    toolName: "write",
+    type: "tool_result",
+  });
+
+const plainFooter = (runtime: Awaited<ReturnType<typeof setup>>): string => {
+  const footer = renderFooter(runtime.footers);
+  return stripVTControlCharacters(footer);
+};
+
+const expectFooter = (
+  runtime: Awaited<ReturnType<typeof setup>>,
+  pattern: RegExp,
+): void => {
+  const footer = plainFooter(runtime);
+  expect(footer).toMatch(pattern);
+};
+
+const reportingModes: readonly ExtensionMode[] = ["tui", "print", "rpc"];
+
 describe("status line lifecycle", () => {
+  describe.each(reportingModes)("%s diagnostic reporting", (mode) => {
+    it.each([false, true])(
+      "preserves a delayed usage log failure (invalidated: %s)",
+      async (invalidate) => {
+        const runtime = await setup();
+        await runtime.start("print");
+        const notify = vi.fn<ExtensionUIContext["notify"]>();
+        runtime.runner.setUIContext(
+          { ...runtime.runner.getUIContext(), notify },
+          mode,
+        );
+        const ctx = runtime.runner.createContext();
+        vi.spyOn(ctx.modelRegistry, "getProviderAuthStatus").mockReturnValue({
+          configured: true,
+          source: "runtime",
+        });
+        const warning = vi
+          .spyOn(process, "emitWarning")
+          .mockImplementation(() => undefined);
+        const stderr = vi.spyOn(process.stderr, "write");
+        const logging = Promise.withResolvers<undefined>();
+        planIO.log.mockReturnValueOnce(logging.promise);
+        const onSnapshot = vi.fn<Parameters<typeof subscribeFooterUsage>[2]>();
+        const unsubscribe = subscribeFooterUsage(
+          ctx,
+          "openai-codex",
+          onSnapshot,
+        );
+        await vi.waitFor(() => {
+          expect(planIO.log).toHaveBeenCalledOnce();
+        });
+        unsubscribe();
+        await runtime.stop();
+        if (invalidate) runtime.runner.invalidate();
+        logging.reject(new Error("synthetic usage disk failure"));
+        await vi.advanceTimersByTimeAsync(0);
+        const reports = mode === "tui" ? notify.mock.calls : warning.mock.calls;
+        expect(reports).toHaveLength(1);
+        expect(reports[0]?.[0]).toContain("usage credentials unavailable");
+        expect(reports[0]?.[0]).toContain("synthetic usage disk failure");
+        expect(reports[0]?.[1]).toBe(
+          mode === "tui" ? "error" : "StatuslineError",
+        );
+        expect(notify).toHaveBeenCalledTimes(mode === "tui" ? 1 : 0);
+        expect(warning).toHaveBeenCalledTimes(mode === "tui" ? 0 : 1);
+        expect(stderr).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([false, true])(
+      "preserves a delayed plan logging failure (invalidated: %s)",
+      async (invalidate) => {
+        const runtime = await setup();
+        await runtime.start("print");
+        const notify = vi.fn<ExtensionUIContext["notify"]>();
+        runtime.runner.setUIContext(
+          { ...runtime.runner.getUIContext(), notify },
+          mode,
+        );
+        const ctx = runtime.runner.createContext();
+        const warning = vi
+          .spyOn(process, "emitWarning")
+          .mockImplementation(() => undefined);
+        const stderr = vi.spyOn(process.stderr, "write");
+        const logging = Promise.withResolvers<undefined>();
+        planIO.log.mockReturnValueOnce(logging.promise);
+        const reportWarning = statusWarningReporter(ctx);
+        const reporting = reportStatusError(
+          reportWarning,
+          "plan",
+          "read",
+          "synthetic original plan failure",
+        );
+        await vi.waitFor(() => {
+          expect(planIO.log).toHaveBeenCalledOnce();
+        });
+        await runtime.stop();
+        if (invalidate) runtime.runner.invalidate();
+        logging.reject(new Error("synthetic plan disk failure"));
+        await reporting;
+        const reports = mode === "tui" ? notify.mock.calls : warning.mock.calls;
+        expect(reports).toHaveLength(1);
+        expect(reports[0]?.[0]).toContain("synthetic original plan failure");
+        expect(reports[0]?.[0]).toContain("synthetic plan disk failure");
+        expect(reports[0]?.[1]).toBe(
+          mode === "tui" ? "error" : "StatuslineError",
+        );
+        expect(notify).toHaveBeenCalledTimes(mode === "tui" ? 1 : 0);
+        expect(warning).toHaveBeenCalledTimes(mode === "tui" ? 0 : 1);
+        expect(stderr).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  it.each(["success", "error"])(
+    "keeps the newest PLAN.md result when an older %s read finishes last",
+    async (outcome) => {
+      const runtime = await setup();
+      const older = Promise.withResolvers<string>();
+      const newer = Promise.withResolvers<string>();
+      const read = vi
+        .fn<() => Promise<string>>()
+        .mockReturnValueOnce(older.promise)
+        .mockReturnValueOnce(newer.promise);
+      const planPath = join(runtime.directory, "PLAN.md");
+      planIO.reads.set(planPath, read);
+      await runtime.start("tui");
+      await refreshPlan(runtime);
+      expect(read).toHaveBeenCalledTimes(2);
+      newer.resolve("- [x] first\n- [x] second\n");
+      await vi.waitFor(() => {
+        expectFooter(runtime, /PLAN\.md:.*100% \(2\/2\)/u);
+      });
+      const renders = runtime.requestRender.mock.calls.length;
+      if (outcome === "success") older.resolve("- [ ] stale\n");
+      else older.reject(new Error("synthetic stale plan read"));
+      await vi.advanceTimersByTimeAsync(0);
+      expectFooter(runtime, /PLAN\.md:.*100% \(2\/2\)/u);
+      expect(runtime.requestRender).toHaveBeenCalledTimes(renders);
+      expect(planIO.log).not.toHaveBeenCalled();
+      expect(runtime.errors).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["shutdown", "dispose", "replacement"])(
+    "ignores a pending PLAN.md read after footer %s",
+    async (action) => {
+      const runtime = await setup();
+      const pending = Promise.withResolvers<string>();
+      const read = vi
+        .fn<() => Promise<string>>()
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValue("- [x] replacement\n");
+      const planPath = join(runtime.directory, "PLAN.md");
+      planIO.reads.set(planPath, read);
+      await runtime.start("tui");
+      await vi.advanceTimersByTimeAsync(0);
+      const footer = runtime.footers.at(-1);
+      if (footer === undefined) throw new Error("test: no pending footer");
+      if (action === "shutdown") await runtime.stop();
+      if (action === "dispose") footer.dispose?.();
+      if (action === "replacement") await runtime.start("tui");
+      const expectedPlan =
+        action === "replacement"
+          ? /PLAN\.md:.*100% \(1\/1\)/u
+          : /PLAN\.md:.*\.\.\./u;
+      await vi.waitFor(() => {
+        expectFooter(runtime, expectedPlan);
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const before = plainFooter(runtime);
+      const renders = runtime.requestRender.mock.calls.length;
+      pending.resolve("- [ ] stale\n");
+      await vi.advanceTimersByTimeAsync(0);
+      const after = plainFooter(runtime);
+      expect(after).toBe(before);
+      expect(runtime.requestRender).toHaveBeenCalledTimes(renders);
+      expect(planIO.log).not.toHaveBeenCalled();
+      expect(runtime.errors).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not replace a newer PLAN.md success when stale error logging completes", async () => {
+    const runtime = await setup();
+    const logging = Promise.withResolvers<undefined>();
+    planIO.log.mockReturnValueOnce(logging.promise);
+    const read = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(new Error("synthetic old plan read"))
+      .mockResolvedValue("- [x] current\n");
+    const planPath = join(runtime.directory, "PLAN.md");
+    planIO.reads.set(planPath, read);
+    await runtime.start("tui");
+    await vi.waitFor(() => {
+      expect(planIO.log).toHaveBeenCalledOnce();
+    });
+    expect(planIO.log.mock.calls[0]?.[0]).toContain("synthetic old plan read");
+    await refreshPlan(runtime);
+    await vi.waitFor(() => {
+      expectFooter(runtime, /PLAN\.md:.*100% \(1\/1\)/u);
+    });
+    const renders = runtime.requestRender.mock.calls.length;
+    logging.resolve(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expectFooter(runtime, /PLAN\.md:.*100% \(1\/1\)/u);
+    expect(runtime.requestRender).toHaveBeenCalledTimes(renders);
+    expect(runtime.errors).not.toHaveBeenCalled();
+  });
+
+  it("restores the latest valid branch prompt cache and refreshes PLAN.md on session_tree", async () => {
+    const runtime = await setup("openai-codex");
+    const root = runtime.sessionManager.appendMessage({
+      content: "branch root",
+      role: "user",
+      timestamp: Date.now(),
+    });
+    const first = cacheMessage(2500, 7500);
+    const latest = cacheMessage(7500, 2500);
+    const failed = cacheMessage(10000, 0, "error");
+    const other = cacheMessage(8000, 2000);
+    runtime.sessionManager.appendMessage(first);
+    runtime.sessionManager.appendMessage(latest);
+    const restoredLeaf = runtime.sessionManager.appendMessage(failed);
+    runtime.sessionManager.branch(root);
+    const otherLeaf = runtime.sessionManager.appendMessage(other);
+    const read = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValueOnce("- [ ] first\n- [ ] second\n")
+      .mockResolvedValueOnce("- [x] first\n- [ ] second\n")
+      .mockResolvedValueOnce("- [x] first\n- [x] second\n");
+    const planPath = join(runtime.directory, "PLAN.md");
+    planIO.reads.set(planPath, read);
+    await runtime.start("tui");
+    await vi.waitFor(() => {
+      expectFooter(runtime, /PLAN\.md:.*0% \(0\/2\)/u);
+    });
+    expectFooter(runtime, /Cache:.*80% \(8k\)/u);
+    runtime.sessionManager.branch(restoredLeaf);
+    await runtime.runner.emit({
+      newLeafId: restoredLeaf,
+      oldLeafId: otherLeaf,
+      type: "session_tree",
+    });
+    await vi.waitFor(() => {
+      expectFooter(runtime, /PLAN\.md:.*50% \(1\/2\)/u);
+    });
+    expectFooter(runtime, /Cache:.*75% \(8k\)/u);
+    runtime.sessionManager.branch(root);
+    await runtime.runner.emit({
+      newLeafId: root,
+      oldLeafId: restoredLeaf,
+      type: "session_tree",
+    });
+    await vi.waitFor(() => {
+      expectFooter(runtime, /PLAN\.md:.*100% \(2\/2\)/u);
+    });
+    expectFooter(runtime, /Cache: +────────── +0% +Thinking:/u);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(runtime.errors).not.toHaveBeenCalled();
+  });
+
+  it("logs a context failure first observed during direct footer rendering once without a redraw loop", async () => {
+    const runtime = await setup();
+    const planPath = join(runtime.directory, "PLAN.md");
+    planIO.reads.set(planPath, () => Promise.resolve("- [ ] current\n"));
+    await runtime.start("tui");
+    await vi.waitFor(() => {
+      expectFooter(runtime, /PLAN\.md:.*0% \(0\/1\)/u);
+      expect(fetchMock).toHaveBeenCalledOnce();
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(planIO.log).not.toHaveBeenCalled();
+    const renders = runtime.requestRender.mock.calls.length;
+    const failure = new Error("synthetic render-only context failure");
+    const contextUsage = vi
+      .spyOn(runtime.session, "getContextUsage")
+      .mockImplementation(() => {
+        throw failure;
+      });
+
+    const first = plainFooter(runtime);
+    expect(first).toMatch(/^Context:.*err.*Model:/u);
+    expect(contextUsage).toHaveBeenCalledOnce();
+    expect(planIO.log).not.toHaveBeenCalled();
+    expect(runtime.requestRender).toHaveBeenCalledTimes(renders);
+
+    const repeated = plainFooter(runtime);
+    expect(repeated).toBe(first);
+    expect(contextUsage).toHaveBeenCalledTimes(2);
+    expect(planIO.log).not.toHaveBeenCalled();
+    expect(runtime.requestRender).toHaveBeenCalledTimes(renders);
+    await vi.waitFor(() => {
+      expect(planIO.log).toHaveBeenCalledOnce();
+    });
+    const diagnostic = planIO.log.mock.calls[0]?.[0];
+    expect(diagnostic).toContain("module=context operation=read");
+    expect(diagnostic).toContain("synthetic render-only context failure");
+
+    const afterLogging = plainFooter(runtime);
+    expect(afterLogging).toBe(first);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(contextUsage).toHaveBeenCalledTimes(3);
+    expect(planIO.log).toHaveBeenCalledOnce();
+    expect(runtime.requestRender).toHaveBeenCalledTimes(renders);
+    expect(runtime.errors).not.toHaveBeenCalled();
+  });
+
   it("shows zero context usage without a token count", async () => {
     const runtime = await setup();
     await runtime.start("tui");
