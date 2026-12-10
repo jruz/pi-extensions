@@ -13,7 +13,7 @@ export const requestError = (error: unknown): string => {
   return "woodpecker: request failed; check connectivity, configuration and API permissions";
 };
 
-export const retryDelay = (header: string | null, attempt: number): number => {
+const retryDelay = (header: string | null, attempt: number): number => {
   const backoff = 1000 * 2 ** attempt * (1 + Math.random() * 0.25);
   if (header === null) return backoff;
   const delay = /^\d+$/.test(header)

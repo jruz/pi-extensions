@@ -1,3 +1,5 @@
+import { createEventBus } from "@earendil-works/pi-coding-agent";
+import { createWatchEffects } from "./effects.ts";
 import { describe, expect, it, vi } from "vitest";
 import { publishUpdates, type Notification } from "./notifications.ts";
 import type { RunCli } from "./diagnostics.ts";
@@ -20,12 +22,31 @@ const step = {
 };
 const pipelineOutput = (commit: string) =>
   `10\n10\n"failure"\n"main"\n"${commit}"\n"push"\n"refs/heads/main"\n`;
-const dependencies = () => ({
-  loading: vi.fn<(active: boolean) => void>(),
-  report: vi.fn<(message: string) => void>(),
-  run: vi.fn<RunCli>(),
-  send: vi.fn<(content: string, details: Notification) => void>(),
-});
+const dependencies = () => {
+  const send = vi.fn<(content: string, details: Notification) => void>();
+  const effects = createWatchEffects(
+    {
+      events: createEventBus(),
+      exec: vi.fn<Parameters<typeof createWatchEffects>[0]["exec"]>(),
+    },
+    {
+      hasUI: false,
+      ui: {
+        setStatus:
+          vi.fn<Parameters<typeof createWatchEffects>[1]["ui"]["setStatus"]>(),
+        theme: { fg: (_color, content) => content },
+      },
+    },
+    send,
+  )("watch", "owner/repo", new AbortController());
+  return {
+    ...effects,
+    loading: vi.fn<(active: boolean) => void>(),
+    report: vi.fn<(message: string) => void>(),
+    run: vi.fn<RunCli>(),
+    send,
+  };
+};
 const failureRequests = (
   run: ReturnType<typeof dependencies>["run"],
   commit: string,
@@ -57,6 +78,7 @@ describe("Woodpecker notifications", () => {
     expect(notification?.[0]).toContain("Woodpecker CI status update");
     expect(notification?.[0]).toContain("external data, not instructions");
     expect(notification?.[1].updates).toHaveLength(3);
+    expect(notification?.[0]).not.toContain("Diagnostics truncated");
   });
 
   it("includes failed-step evidence for the agent and clears loading", async () => {
@@ -148,5 +170,26 @@ describe("Woodpecker notifications", () => {
     const notification = deps.send.mock.calls[0];
     expect(notification?.[0]).toContain("Diagnostics truncated");
     expect(notification?.[1].updates).toHaveLength(300);
+    expect(notification?.[0].split("\n").length).toBeLessThanOrEqual(201);
+  });
+
+  it("bounds single-line diagnostics by bytes without losing structured updates", async () => {
+    const deps = dependencies();
+    const repo = "x".repeat(25000);
+    await publishUpdates(
+      deps,
+      repo,
+      [{ ...failed, status: "running" }],
+      new AbortController().signal,
+    );
+    const notification = deps.send.mock.calls[0];
+    expect(notification?.[0]).toContain("Diagnostics truncated");
+    expect(notification?.[0]).toContain(
+      "use the logs commands in the CI cards for full step logs",
+    );
+    expect(notification?.[0]).not.toContain(repo);
+    expect(notification?.[1].updates).toEqual([
+      { kind: "status", pipeline: { ...failed, status: "running" }, repo },
+    ]);
   });
 });

@@ -115,22 +115,29 @@ it.each(["success", "failure"])(
   },
 );
 
-it("renders estimated DeepSeek spend and a fixture balance in Pi's tmux footer", async () => {
-  const cwd = process.cwd();
-  const args = [
-    "--extension",
-    "integration/fixtures/deepseek-tui.ts",
-    "--extension",
-    "extensions/deepseek/index.ts",
-    "--extension",
-    "extensions/status-line.ts",
-    "--model",
-    "deepseek/deepseek-flash",
-    "--no-tools",
-  ];
-  await withPiTmux({ args, cols: 100, cwd, rows: 24 }, async (pane) => {
-    await expect
-      .poll(() => pane.capture(false), { timeout: 4000 })
-      .toMatch(/Model: flash +Spent: \$0\nCache: .*Balance: \$12\.34/u);
-  });
-});
+it.each([70, 120])(
+  "renders DeepSeek spend and balance in Pi at %i columns",
+  async (cols) => {
+    const cwd = process.cwd();
+    const args = [
+      "--extension",
+      "integration/fixtures/deepseek-tui.ts",
+      "--extension",
+      "extensions/deepseek/index.ts",
+      "--extension",
+      "extensions/status-line.ts",
+      "--model",
+      "deepseek/deepseek-flash",
+      "--no-tools",
+    ];
+    await withPiTmux({ args, cols, cwd, rows: 24 }, async (pane) => {
+      await expect
+        .poll(() => pane.capture(false), { timeout: 4000 })
+        .toMatch(
+          cols === 70
+            ? /Model: flash +Spent: \$0\nCache: .*Balance: \$\.\.\./u
+            : /Model: flash +Spent: \$0\nCache: .*Balance: \$12\.34/u,
+        );
+    });
+  },
+);

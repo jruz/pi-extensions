@@ -8,10 +8,10 @@ import { registerCardPreview, registerCardTool } from "./shared/tool-card.ts";
 import { Type } from "typebox";
 import {
   monitoringPreviewSchema,
-  monitoringSample,
   monitoringPreviewCard,
 } from "./chat-preview/monitoring.ts";
-import { statePreviewSchema } from "./chat-preview/states.ts";
+import { statePreviewSchema, statePreviewCard } from "./chat-preview/states.ts";
+import { samplePreview } from "./chat-preview/samples.ts";
 import { PI_LOG_DIRECTORY } from "./shared/log-path.ts";
 import { createCliRunner } from "./woodpecker/cli.ts";
 import {
@@ -20,7 +20,6 @@ import {
   formatDiagnostics,
 } from "./woodpecker/diagnostics.ts";
 import { updateCard } from "./woodpecker/presentation.ts";
-import type { PipelineUpdate } from "./woodpecker/notifications.ts";
 
 const reportFailure = () => {
   try {
@@ -41,27 +40,7 @@ export default (pi: ExtensionAPI) => {
   ]);
   registerCardPreview(pi, "chat-preview-state", (data) => {
     const state = statePreviewSchema.parse(data);
-    const update: PipelineUpdate = {
-      kind: "status",
-      pipeline: {
-        branch: "main",
-        commit: "a1b2c3d",
-        id: 42,
-        number: 42,
-        status: state,
-      },
-      repo: "owner/repo",
-    };
-    const card = updateCard(update);
-    return [
-      {
-        ...card,
-        rows: [
-          ...card.rows,
-          { text: "Sample data · layout preview", tone: "muted" },
-        ],
-      },
-    ];
+    return [statePreviewCard(state)];
   });
   registerCardPreview(pi, "chat-preview-monitoring", (data) => {
     const preview = monitoringPreviewSchema.parse(data);
@@ -80,10 +59,7 @@ export default (pi: ExtensionAPI) => {
           );
         try {
           if (state !== "failure") {
-            const preview =
-              state === "monitoring-error"
-                ? { data: monitoringSample, type: "chat-preview-monitoring" }
-                : { data: state, type: "chat-preview-state" };
+            const preview = samplePreview(state);
             pi.appendEntry(preview.type, preview.data);
             const result: AgentToolResult<Record<string, never>> = {
               content: [

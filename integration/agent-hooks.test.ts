@@ -261,6 +261,55 @@ it("reports a stop timeout without requesting another model turn", async () => {
   }
 });
 
+it.each([
+  ["invalid json", "hook returned invalid JSON"],
+  ['{"block":"yes"}', "hook returned an invalid response"],
+])(
+  "logs malformed tool decisions and leaves the tool unblocked: %s",
+  async (output, message) => {
+    const runtime = await setup("exit 0");
+    const hook = join(hooks, "on_tool");
+    await writeFile(
+      hook,
+      `#!/bin/sh\nIFS= read -r request\nprintf '%s' '${output}'\n`,
+      {
+        mode: 0o700,
+      },
+    );
+    try {
+      const result = await runtime.runner.emitToolCall({
+        input: { command: "echo ok" },
+        toolCallId: "protocol-probe",
+        toolName: "bash",
+        type: "tool_call",
+      });
+      expect(result).toEqual({ block: false });
+      const logPath = join(hooks, "pi-agent-hooks.log");
+      const log = await readFile(logPath, "utf8");
+      expect(log).toContain(message);
+      expect(runtime.errors).not.toHaveBeenCalled();
+    } finally {
+      await rm(hook);
+    }
+  },
+);
+
+it("does not report a stop result from a closed session", async () => {
+  const runtime = await setup(
+    `printf '%s' '{"decision":"block","reason":"old session checks"}'`,
+  );
+  const pending = runtime.runner.emit({
+    aborted: false,
+    type: "agent_settled",
+  });
+  await runtime.runner.emit({ reason: "quit", type: "session_shutdown" });
+  await pending;
+  expect(runtime.notify).not.toHaveBeenCalled();
+  expect(runtime.sendUserMessage).not.toHaveBeenCalled();
+  expect(runtime.sendMessage).not.toHaveBeenCalled();
+  expect(runtime.errors).not.toHaveBeenCalled();
+});
+
 it("does not run a stop hook after cancellation", async () => {
   const runtime = await setup("exit 1");
   await runtime.runner.emit({ aborted: true, type: "agent_settled" });

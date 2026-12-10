@@ -1,4 +1,3 @@
-import { truncateHead } from "@earendil-works/pi-coding-agent";
 import { z } from "zod";
 import { formatPipeline, pipelineSchema, type Pipeline } from "./client.ts";
 import {
@@ -49,6 +48,7 @@ type Dependencies = Readonly<{
   run: RunCli;
   report: (message: string) => void;
   loading: (active: boolean) => void;
+  limit: (content: string) => string;
   send: (content: string, details: Notification) => void;
 }>;
 
@@ -99,10 +99,7 @@ export const publishUpdates = async (
     const updates = await Promise.all(requests);
     signal.throwIfAborted();
     const content = updates.map(formatUpdate).join("\n\n");
-    const limited = truncateHead(content, { maxBytes: 24000, maxLines: 200 });
-    const text = limited.truncated
-      ? `${limited.content}\n[Diagnostics truncated; use the logs commands in the CI cards for full step logs.]`
-      : content;
+    const text = dependencies.limit(content);
     dependencies.send(text, { updates });
   } finally {
     if (hasFailure) dependencies.loading(false);

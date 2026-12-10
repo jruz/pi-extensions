@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatPeers, formatReceived, type AgentRecord } from "./protocol.ts";
+import { formatPeers, formatDelivery, type AgentRecord } from "./protocol.ts";
 
 const peer = (id: string, status: AgentRecord["status"]): AgentRecord => ({
   id,
@@ -26,16 +26,21 @@ describe("messenger peers", () => {
   });
 
   it("formats replies using the sender path carried by the message", () => {
-    const text = formatReceived({
-      id: "11111111-1111-4111-8111-111111111111",
-      message: "ACK",
-      priority: "normal",
-      recipientId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-      replyTo: "22222222-2222-4222-8222-222222222222",
-      senderId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-      senderProjectPath: "/project/A",
-      sentAt: 0,
-    });
+    const text = formatDelivery(
+      [
+        {
+          id: "11111111-1111-4111-8111-111111111111",
+          message: "ACK",
+          priority: "normal",
+          recipientId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          replyTo: "22222222-2222-4222-8222-222222222222",
+          senderId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          senderProjectPath: "/project/A",
+          sentAt: 0,
+        },
+      ],
+      false,
+    );
     expect(text).toContain("project: /project/A");
     expect(text).toContain("reply-to: 22222222-2222-4222-8222-222222222222");
   });

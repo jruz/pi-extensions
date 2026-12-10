@@ -75,7 +75,7 @@ export const formatSent = (
 ): string =>
   `to: ${recipient.id}\nproject: ${recipient.projectPath}\npriority: ${priority}\nmessage:\n${message}`;
 
-export const formatReceived = (message: MessageRecord): string => {
+const formatReceived = (message: MessageRecord): string => {
   const marker = messageMarker(message.id);
   const reply =
     message.replyTo === undefined ? "" : `\nreply-to: ${message.replyTo}`;

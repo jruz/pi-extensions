@@ -7,7 +7,13 @@
     "scripts/*.ts!",
     "!scripts/**/*.test.ts!",
     "scripts/**/*.test.ts",
-    "scripts/lib/output.ts"
+    "scripts/lib/output.ts!"
   ],
-  "project": ["**/*.ts"]
+  "project": [
+    "extensions/**/*.ts!",
+    "lib/**/*.ts!",
+    "scripts/**/*.ts!",
+    ".oxlint/**/*.ts",
+    "integration/**/*.ts"
+  ]
 }

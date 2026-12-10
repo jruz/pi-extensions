@@ -1,3 +1,4 @@
+import { checkpointPages } from "../extensions/messenger/checkpoint.ts";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -9,8 +10,10 @@ import {
   type ToolCall,
 } from "@earendil-works/pi-ai";
 import {
-  createAgentSession,
-  DefaultResourceLoader,
+  createAgentSessionFromServices,
+  createAgentSessionRuntime,
+  createAgentSessionServices,
+  type CreateAgentSessionRuntimeFactory,
   ModelRuntime,
   SessionManager,
   SettingsManager,
@@ -99,18 +102,6 @@ const start = async (extensionFactories: ExtensionFactory[]) => {
     compaction: { enabled: false },
     retry: { enabled: false },
   });
-  const resources = new DefaultResourceLoader({
-    agentDir: directory,
-    cwd: directory,
-    extensionFactories,
-    noContextFiles: true,
-    noExtensions: true,
-    noPromptTemplates: true,
-    noSkills: true,
-    noThemes: true,
-    settingsManager,
-  });
-  await resources.reload();
   const modelRuntime = await ModelRuntime.create({
     credentials: new InMemoryCredentialStore(),
     modelsPath: null,
@@ -119,28 +110,52 @@ const start = async (extensionFactories: ExtensionFactory[]) => {
   });
   const faux = fauxProvider({ models: [{ id: "exposure-test" }] });
   modelRuntime.registerNativeProvider(faux.provider);
-  const { session } = await createAgentSession({
+  const factory: CreateAgentSessionRuntimeFactory = async (options) => {
+    const services = await createAgentSessionServices({
+      agentDir: directory,
+      cwd: options.cwd,
+      modelRuntime,
+      resourceLoaderOptions: {
+        extensionFactories,
+        noContextFiles: true,
+        noExtensions: true,
+        noPromptTemplates: true,
+        noSkills: true,
+        noThemes: true,
+      },
+      settingsManager,
+    });
+    const result = await createAgentSessionFromServices({
+      services,
+      sessionManager: options.sessionManager,
+      ...(options.sessionStartEvent === undefined
+        ? {}
+        : { sessionStartEvent: options.sessionStartEvent }),
+      model: faux.getModel(),
+    });
+    return { ...result, diagnostics: [], services };
+  };
+  const runtime = await createAgentSessionRuntime(factory, {
     agentDir: directory,
     cwd: directory,
-    model: faux.getModel(),
-    modelRuntime,
-    resourceLoader: resources,
     sessionManager: SessionManager.inMemory(directory),
-    settingsManager,
   });
-  const runner = session.extensionRunner;
   const errors = vi.fn<(error: ExtensionError) => void>();
-  await session.bindExtensions({
-    mode: "tui",
-    onError: errors,
-    uiContext: runner.getUIContext(),
-  });
+  const rebind = async () => {
+    const session = runtime.session;
+    await session.bindExtensions({
+      mode: "tui",
+      onError: errors,
+      uiContext: session.extensionRunner.getUIContext(),
+    });
+  };
+  runtime.setRebindSession(rebind);
+  await rebind();
   cleanups.push(async () => {
-    await runner.emit({ reason: "quit", type: "session_shutdown" });
-    session.dispose();
+    await runtime.dispose();
     await rm(directory, { force: true, recursive: true });
   });
-  return { errors, faux, session };
+  return { errors, faux, runtime, session: runtime.session };
 };
 
 const toolResults = (session: AgentSession, name: string) =>
@@ -186,6 +201,7 @@ const startPeer = async () => {
   });
   const runtime = createRuntime({
     agent,
+    checkpointPages,
     deliver: (text) => {
       delivered.push(text);
     },
@@ -228,6 +244,91 @@ describe("tool exposure", () => {
       expect(runtime.errors).not.toHaveBeenCalled();
     },
   );
+
+  it("isolates concurrent direct drafts and releases only the reviewed retry", async () => {
+    const peer = await startPeer();
+    const { session, faux, errors } = await start([messenger]);
+    const sessionId = session.sessionManager.getSessionId();
+    const draft = (message: string) =>
+      fauxToolCall("messenger", {
+        action: "send",
+        message,
+        to: peer.agent.id,
+      });
+    const reviewedCall = draft("reviewed concurrent answer");
+    const reviewedConcurrentAnswer = fauxAssistantMessage(reviewedCall);
+    faux.setResponses([
+      async () => {
+        await peer.runtime.send(
+          sessionId,
+          "concurrent update",
+          "normal",
+          undefined,
+        );
+        return fauxAssistantMessage([
+          draft("left draft"),
+          draft("right draft"),
+        ]);
+      },
+      reviewedConcurrentAnswer,
+      fauxAssistantMessage("done"),
+    ]);
+    await session.prompt("send concurrent drafts");
+    const results = toolResults(session, "messenger");
+    expect(results).toHaveLength(3);
+    const texts = results.map((message) =>
+      message.content
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+        .join("\n"),
+    );
+    expect(texts[0]).toContain("Message NOT sent.");
+    expect(texts[1]).toBe(texts[0]);
+    expect(texts[2]).toContain("reviewed concurrent answer");
+    await peer.runtime.poll();
+    expect(peer.delivered).toHaveLength(1);
+    expect(peer.delivered[0]).toContain("reviewed concurrent answer");
+    expect(peer.delivered[0]).not.toContain("left draft");
+    expect(peer.delivered[0]).not.toContain("right draft");
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it("drops unread deliveries on real session replacement", async () => {
+    const peer = await startPeer();
+    const {
+      session: previous,
+      runtime,
+      faux,
+      errors,
+    } = await start([messenger]);
+    const previousId = previous.sessionManager.getSessionId();
+    await peer.runtime.send(
+      previousId,
+      "old-session-only",
+      "normal",
+      undefined,
+    );
+    await runtime.newSession();
+    const session = runtime.session;
+    const replacementId = session.sessionManager.getSessionId();
+    expect(replacementId).not.toBe(previousId);
+    faux.setResponses([
+      callTool("messenger", {
+        action: "send",
+        message: "new-session-only",
+        to: peer.agent.id,
+      }),
+      fauxAssistantMessage("done"),
+    ]);
+    await session.prompt("send from replacement");
+    const results = toolResults(session, "messenger");
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ isError: false });
+    await peer.runtime.poll();
+    expect(peer.delivered).toHaveLength(1);
+    expect(peer.delivered[0]).toContain("new-session-only");
+    expect(peer.delivered[0]).not.toContain("old-session-only");
+    expect(errors).not.toHaveBeenCalled();
+  });
 
   it("rejects nested messenger sends before the runtime sees them", async () => {
     const send = { action: "send", message: "hi", to: randomUUID() };

@@ -1,8 +1,6 @@
 import { describe, expect, test } from "vitest";
-import {
-  createHookStatus,
-  type HookStatusContext,
-} from "./agent-hooks-status.ts";
+import { createHookStatus } from "./agent-hooks-status.ts";
+import type { HookStatusContext } from "./agent-hooks-status.types.ts";
 
 type ScheduledTimer = Readonly<{
   callback: () => void;

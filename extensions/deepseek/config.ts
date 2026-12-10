@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { z } from "zod";
 
-export const DEEPSEEK_PROVIDER = "deepseek";
+export { DEEPSEEK_PROVIDER } from "./constants.ts";
 const BASE_URL = "https://api.deepseek.com";
 
 const BaseUrlSchema = z.url({ protocol: /^https?$/ }).refine((value) => {

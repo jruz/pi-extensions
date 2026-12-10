@@ -21,7 +21,7 @@ export const apiPipelineSchema = pipelineSchema
   .extend({ event: z.string(), ref: z.string() })
   .readonly();
 
-export const matchingPipelines = (
+const matchingPipelines = (
   pipelines: readonly Pipeline[],
   target: WatchTarget,
 ): readonly Pipeline[] =>
@@ -31,7 +31,7 @@ export const matchingPipelines = (
       : pipeline.commit === target.value,
   );
 
-export const createPipelineReader =
+const createPipelineReader =
   (request: (path: string, signal: AbortSignal) => Promise<unknown>) =>
   async (id: number, target: WatchTarget, signal: AbortSignal) => {
     const data = await request(

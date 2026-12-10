@@ -12,7 +12,7 @@ import type {
 } from "./runtime.types.ts";
 import type { OpenResult, Worker, WorkerTurn } from "./worker.types.ts";
 
-export type { SubagentRuntime, SubagentStatus } from "./runtime.types.ts";
+export type { SubagentRuntime } from "./runtime.types.ts";
 
 export const createSubagentRuntime = (
   open: (role: SubagentRole) => Promise<OpenResult>,

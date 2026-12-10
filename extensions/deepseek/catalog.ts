@@ -1,7 +1,9 @@
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import { z } from "zod";
-import type { DeepSeekAccount } from "./account.ts";
-import { DEEPSEEK_RATES, type ModelRates } from "./pricing.ts";
+import type { ModelDefinition } from "./models.types.ts";
+import type { DeepSeekAccount } from "./account.types.ts";
+import { findModelDefinition, KNOWN_MODEL_IDS } from "./models.ts";
+export { KNOWN_MODEL_IDS } from "./models.ts";
 
 const CONTEXT_WINDOW = 1_000_000;
 const MAX_OUTPUT_TOKENS = 384_000;
@@ -19,45 +21,6 @@ const ModelIdSchema = z.string().min(1);
 const ModelEntrySchema = z.object({ id: ModelIdSchema }).readonly();
 const ModelEntriesSchema = z.array(ModelEntrySchema).min(1).readonly();
 const ModelsResponseSchema = z.object({ data: ModelEntriesSchema }).readonly();
-
-type ModelDefinition = Readonly<{
-  cost: ModelRates;
-  id: string;
-  input: readonly ("image" | "text")[];
-  name: string;
-}>;
-
-const MODEL_DEFINITIONS: readonly ModelDefinition[] = [
-  {
-    cost: DEEPSEEK_RATES.flash,
-    id: "deepseek-flash",
-    input: ["image", "text"],
-    name: "DeepSeek Flash",
-  },
-  {
-    cost: DEEPSEEK_RATES.pro,
-    id: "deepseek-v4-pro",
-    input: ["text"],
-    name: "DeepSeek V4 Pro",
-  },
-];
-
-const prettifyModelId = (id: string): string =>
-  id
-    .replace(/^deepseek-/i, "DeepSeek ")
-    .replace(/-/g, " ")
-    .replace(/\b([a-z])/g, (letter) => letter.toUpperCase());
-
-const unknownModelDefinition = (id: string): ModelDefinition => ({
-  cost: DEEPSEEK_RATES.flash,
-  id,
-  input: ["text"],
-  name: prettifyModelId(id),
-});
-
-const findModelDefinition = (id: string): ModelDefinition =>
-  MODEL_DEFINITIONS.find((definition) => definition.id === id) ??
-  unknownModelDefinition(id);
 
 const toModelConfig = (
   definition: ModelDefinition,
@@ -88,10 +51,6 @@ export const buildModels = (
     const definition = findModelDefinition(id);
     return toModelConfig(definition, baseUrl);
   });
-
-export const KNOWN_MODEL_IDS: readonly string[] = MODEL_DEFINITIONS.map(
-  (definition) => definition.id,
-);
 
 export const discoverModelIds = async (
   { apiKey, baseUrl }: DeepSeekAccount,

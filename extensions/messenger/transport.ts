@@ -228,5 +228,3 @@ export const createTransport = (
     },
   };
 };
-
-export type MessengerTransport = ReturnType<typeof createTransport>;

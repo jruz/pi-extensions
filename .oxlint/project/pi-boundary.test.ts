@@ -99,13 +99,17 @@ it("enforces the registered Pi boundary across dependency syntax and paths", () 
         ...[".", "../subagents", "./nested/.."].flatMap((source) =>
           imports(source).map((code) => invalid(code, "adapter")),
         ),
-        ...["tool-card", "notice-delivery", "context-budget-effects"].flatMap(
-          (name) =>
-            [`${name}.ts`, `${name}.js`, name].flatMap((target) =>
-              imports(`../shared/${target}`).map((code) =>
-                invalid(code, "adapter"),
-              ),
+        ...[
+          "tool-card",
+          "tool-card-rendering",
+          "notice-delivery",
+          "context-budget-effects",
+        ].flatMap((name) =>
+          [`${name}.ts`, `${name}.js`, name].flatMap((target) =>
+            imports(`../shared/${target}`).map((code) =>
+              invalid(code, "adapter"),
             ),
+          ),
         ),
         invalid(
           'import type { Value } from "../../subagents/worker-effects.js";',
@@ -212,7 +216,7 @@ it("enforces the registered Pi boundary across dependency syntax and paths", () 
         ),
         valid("const module = { name: 'local' }; consume(module);"),
         valid("const require = client.load; consume(require);"),
-        valid('import sdk from "@earendil-works/pi-ai";', "../other.ts"),
+
         {
           code: 'import sdk from "@earendil-works/pi-ai";',
           filename: "C:\\app\\extensions\\subagents\\effects.ts",
@@ -293,12 +297,30 @@ it("enforces background channels, effects, and SDK-free ownership", () => {
   }).not.toThrow();
 });
 
-it("classifies only explicitly enabled features and shared adapters", () => {
+it("requires explicit adapters and treats unlisted extension paths as core", () => {
   const shared = "/app/extensions/shared/";
   const rule = registeredRule();
   expect(() => {
     tester.run("pi-boundary", rule, {
       invalid: [
+        ...[
+          "woodpecker/model.ts",
+          "messenger/model.ts",
+          "future/model.ts",
+          "future/effects.ts",
+          "status-line/model.ts",
+          "other.ts",
+          "nested/clear.ts",
+          "clear.ts.extra.ts",
+        ].flatMap((name) =>
+          packages.flatMap((source) =>
+            imports(source).map((code) => ({
+              code,
+              errors: [{ messageId: "sdk" }],
+              filename: `/app/extensions/${name}`,
+            })),
+          ),
+        ),
         ...[
           "model.ts",
           "notice-state.ts",
@@ -317,6 +339,7 @@ it("classifies only explicitly enabled features and shared adapters", () => {
         ),
         ...[
           "tool-card.ts",
+          "tool-card-rendering.ts",
           "notice-delivery.ts",
           "context-budget-effects.ts",
         ].flatMap((name) =>
@@ -335,6 +358,7 @@ it("classifies only explicitly enabled features and shared adapters", () => {
       valid: [
         ...[
           "tool-card.ts",
+          "tool-card-rendering.ts",
           "notice-delivery.ts",
           "context-budget-effects.ts",
           "model.test.ts",
@@ -343,17 +367,193 @@ it("classifies only explicitly enabled features and shared adapters", () => {
             imports(source).map((code) => ({ code, filename: shared + name })),
           ),
         ),
-        ...[
-          "woodpecker",
-          "messenger",
-          "activity-status",
-          "status-line",
-        ].flatMap((feature) =>
+        ...["future/model.ts", "future/effects.ts", "other.ts"].map((name) => ({
+          code: 'import { join } from "node:path"; export const path = join("a", "b");',
+          filename: `/app/extensions/${name}`,
+        })),
+      ],
+    });
+  }).not.toThrow();
+});
+
+it("keeps activity and preview policy separate from explicitly declared rendering adapters", () => {
+  const rule = registeredRule();
+  const core = [
+    "activity-status/model.ts",
+    "activity-status/model.types.ts",
+    "activity-status/index.types.ts",
+    "chat-preview/states.ts",
+    "chat-preview/monitoring.ts",
+    "chat-preview/samples.ts",
+  ];
+  const adapters = [
+    "activity-status/channels.ts",
+    "activity-status/rendering.ts",
+    "activity-status/source.ts",
+    "chat-preview.ts",
+    "clear.ts",
+    "tool-visibility.ts",
+  ];
+  expect(() => {
+    tester.run("pi-boundary", rule, {
+      invalid: [
+        ...[...core, "activity-status/index.ts"].flatMap((name) =>
           packages.flatMap((source) =>
             imports(source).map((code) => ({
               code,
-              filename: `/app/extensions/${feature}/model.ts`,
+              errors: [{ messageId: "sdk" }],
+              filename: `/app/extensions/${name}`,
             })),
+          ),
+        ),
+        ...core.flatMap((name) =>
+          [...adapters, "activity-status/index.ts"].flatMap((target) =>
+            imports(`../${target}`).map((code) => ({
+              code,
+              errors: [{ messageId: "adapter" }],
+              filename: `/app/extensions/${name}`,
+            })),
+          ),
+        ),
+      ],
+      valid: [
+        ...adapters.flatMap((name) =>
+          packages.flatMap((source) =>
+            imports(source).map((code) => ({
+              code,
+              filename: `/app/extensions/${name}`,
+            })),
+          ),
+        ),
+        ...["./channels.ts", "./model.ts"].flatMap((source) =>
+          imports(source).map((code) => ({
+            code,
+            filename: "/app/extensions/activity-status/index.ts",
+          })),
+        ),
+        {
+          code: 'export type { ToolCard } from "../shared/tool-card.types.ts";',
+          filename: "/app/extensions/chat-preview/monitoring.ts",
+        },
+      ],
+    });
+  }).not.toThrow();
+});
+
+it("enforces all feature adapters including root composition facades", () => {
+  const features = [
+    {
+      adapters: ["channels.ts", "effects.ts", "checkpoint.ts", "transport.ts"],
+      directory: "messenger",
+      facades: ["messenger/index.ts"],
+    },
+    {
+      adapters: [
+        "channels.ts",
+        "rendering.ts",
+        "effects.ts",
+        "auth.ts",
+        "usage.ts",
+      ],
+      directory: "status-line",
+      facades: ["status-line.ts"],
+    },
+    {
+      adapters: ["provider.ts", "usage.ts"],
+      directory: "claude",
+      facades: ["claude.ts"],
+    },
+    {
+      adapters: [
+        "channels.ts",
+        "account.ts",
+        "balance.ts",
+        "catalog.ts",
+        "command.ts",
+        "config.ts",
+      ],
+      directory: "deepseek",
+      facades: ["deepseek/index.ts"],
+    },
+    {
+      adapters: ["channels.ts", "storage.ts"],
+      directory: "codex-account-swap",
+      facades: ["codex-account-swap.ts"],
+    },
+    {
+      adapters: ["channels.ts", "effects.ts"],
+      directory: "woodpecker",
+      facades: ["woodpecker/index.ts"],
+    },
+    {
+      adapters: ["channels.ts", "process.ts"],
+      directory: "agent-hooks",
+      facades: ["agent-hooks.ts"],
+    },
+    {
+      adapters: ["channels.ts", "effects.ts"],
+      directory: "context-handoff",
+      facades: ["context-handoff.ts"],
+    },
+  ];
+  const rule = registeredRule();
+  const adapters = features.flatMap(({ adapters, directory }) =>
+    adapters.map((name) => `${directory}/${name}`),
+  );
+  const facades = features.flatMap((feature) => feature.facades);
+  expect(() => {
+    tester.run("pi-boundary", rule, {
+      invalid: [
+        ...features.flatMap(({ directory }) =>
+          ["core.ts", "core.types.ts", "nested/effects.ts"].flatMap((name) =>
+            packages.flatMap((source) =>
+              imports(source).map((code) => ({
+                code,
+                errors: [{ messageId: "sdk" }],
+                filename: `/app/extensions/${directory}/${name}`,
+              })),
+            ),
+          ),
+        ),
+        ...facades.flatMap((name) =>
+          packages.flatMap((source) =>
+            imports(source).map((code) => ({
+              code,
+              errors: [{ messageId: "sdk" }],
+              filename: `/app/extensions/${name}`,
+            })),
+          ),
+        ),
+        ...features.flatMap(({ directory }) =>
+          [...adapters, ...facades].flatMap((name) =>
+            imports(`../${name}`).map((code) => ({
+              code,
+              errors: [{ messageId: "adapter" }],
+              filename: `/app/extensions/${directory}/core.ts`,
+            })),
+          ),
+        ),
+      ],
+      valid: [
+        ...adapters.flatMap((name) =>
+          packages.flatMap((source) =>
+            imports(source).map((code) => ({
+              code,
+              filename: `/app/extensions/${name}`,
+            })),
+          ),
+        ),
+        ...features.flatMap(({ adapters, directory, facades }) =>
+          facades.flatMap((name) =>
+            adapters.flatMap((adapter) => {
+              const source = name.includes("/")
+                ? `./${adapter}`
+                : `./${directory}/${adapter}`;
+              return imports(source).map((code) => ({
+                code,
+                filename: `/app/extensions/${name}`,
+              }));
+            }),
           ),
         ),
       ],
@@ -416,6 +616,7 @@ it("rejects transitive dependencies through barrels, unclassified features, and 
     run(false);
     [
       "./tool-card.ts",
+      "./tool-card-rendering.ts",
       "../subagents/effects.ts",
       "../subagents/worker.ts",
       ...packages,

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { pipelineSchema } from "../woodpecker/client.ts";
 import { monitoringCard } from "../woodpecker/presentation.ts";
-import type { ToolCard } from "../shared/tool-card.ts";
+import type { ToolCard } from "../shared/tool-card.types.ts";
 
 export const monitoringPreviewSchema = z
   .object({

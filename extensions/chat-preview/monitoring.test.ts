@@ -8,7 +8,7 @@ import {
 import {
   renderNoticeCards,
   type ToolCardTheme as CardTheme,
-} from "../shared/tool-card.ts";
+} from "../shared/tool-card-rendering.ts";
 
 const renderMonitoringPreview = (
   preview: MonitoringPreview,

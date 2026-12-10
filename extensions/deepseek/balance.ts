@@ -1,4 +1,3 @@
-import { z } from "zod";
 import {
   type UsageFetchResult,
   type UsageSource,
@@ -7,31 +6,14 @@ import {
   requestUsage,
   usageFailureMessage,
 } from "../shared/usage-service-request.ts";
-import type { DeepSeekAccount } from "./account.ts";
-import { DEEPSEEK_PROVIDER } from "./config.ts";
+import type { DeepSeekAccount } from "./account.types.ts";
+import { DEEPSEEK_PROVIDER } from "./constants.ts";
+
+import { balanceSchema, type Balance } from "./balance-values.ts";
+export { balanceSchema, formatBalance } from "./balance-values.ts";
+export type { Balance } from "./balance-values.ts";
 
 const BALANCE_TIMEOUT_MS = 8000;
-
-const BalanceInfoSchema = z
-  .object({
-    currency: z.string().min(1),
-    granted_balance: z.string(),
-    topped_up_balance: z.string(),
-    total_balance: z.string(),
-  })
-  .loose()
-  .readonly();
-
-export const balanceSchema = z
-  .object({
-    balance_infos: z.array(BalanceInfoSchema).readonly(),
-    is_available: z.boolean(),
-  })
-  .loose()
-  .readonly();
-
-export type Balance = z.infer<typeof balanceSchema>;
-type BalanceInfo = z.infer<typeof BalanceInfoSchema>;
 
 const requestBalance = async (
   { apiKey, baseUrl }: DeepSeekAccount,
@@ -60,12 +42,3 @@ export const balanceSource = (
   fetch: (signal) => requestBalance(account, signal),
   identity: [DEEPSEEK_PROVIDER, account.baseUrl, account.apiKey],
 });
-
-const formatBalanceInfo = (info: BalanceInfo): string =>
-  `  ${info.currency}: total ${info.total_balance} (granted ${info.granted_balance} + topped-up ${info.topped_up_balance})`;
-
-export const formatBalance = (balance: Balance): string =>
-  [
-    `DeepSeek balance — available: ${balance.is_available ? "yes" : "NO"}`,
-    ...balance.balance_infos.map(formatBalanceInfo),
-  ].join("\n");

@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
-import { createSubagentRuntime, type SubagentStatus } from "./runtime.ts";
-import type { OpenResult, Worker, WorkerTurn } from "./worker.ts";
+import { createSubagentRuntime } from "./runtime.ts";
+import type { SubagentStatus } from "./runtime.types.ts";
+import type { OpenResult, Worker, WorkerTurn } from "./worker.types.ts";
 
 const setupWorker = () => {
   const first = Promise.withResolvers<WorkerTurn>();

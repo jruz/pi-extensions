@@ -1,8 +1,8 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { DiagnosticExecutor } from "./watch.types.ts";
 import { extractEvidence, type RunCli } from "./diagnostics.ts";
 
 export const createCliRunner =
-  (exec: ExtensionAPI["exec"], signal: AbortSignal | undefined): RunCli =>
+  (exec: DiagnosticExecutor, signal: AbortSignal | undefined): RunCli =>
   async (args) => {
     const options =
       signal === undefined ? { timeout: 30000 } : { signal, timeout: 30000 };

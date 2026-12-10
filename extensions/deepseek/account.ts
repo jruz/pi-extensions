@@ -1,7 +1,8 @@
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { DEEPSEEK_PROVIDER, resolveBaseUrl } from "./config.ts";
 
-export type DeepSeekAccount = Readonly<{ apiKey: string; baseUrl: string }>;
+import type { DeepSeekAccount } from "./account.types.ts";
+export type { DeepSeekAccount } from "./account.types.ts";
 
 export const missingKeyMessage =
   "No DeepSeek API key — use /login or set DEEPSEEK_API_KEY.";

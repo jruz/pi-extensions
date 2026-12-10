@@ -34,6 +34,22 @@ it("renders Woodpecker preview and status cards in Pi without CI requests", asyn
         / ● Woodpecker CI · Running *\n *\n {3}owner\/repo · branch main · #42 · a1b2c3d/u,
       );
       expect(transcript).toContain("○ Woodpecker CI · No active watches");
+      expect(transcript).toContain("Sample data · layout preview");
+      await submit("Show pending preview");
+      await expect
+        .poll(() => capture(false), { timeout: 5000 })
+        .toContain("Pending preview rendered");
+      const pending = await capture(false);
+      expect(pending).toContain("Woodpecker CI · Pending");
+      await submit("Show monitoring preview");
+      await expect
+        .poll(() => capture(false), { timeout: 5000 })
+        .toContain("Monitoring preview rendered");
+      const monitoring = await capture(false);
+      expect(monitoring).toContain("Woodpecker CI · Monitoring stopped");
+      expect(monitoring).toContain("Sample data");
+      expect(monitoring).toContain("Request timed out");
+      expect(monitoring).not.toContain("Extension error");
     },
   );
 }, 16_000);

@@ -1,6 +1,5 @@
 import { describe, expect, test } from "vitest";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { resolvePiLogDirectory } from "./shared/log-path.ts";
 import {
   formatDisplayPath,
   formatDuration,
@@ -16,21 +15,7 @@ import {
   renderColoredBar,
   renderPlanLine,
 } from "./status-line.ts";
-import { parseUsageLimits } from "./status-line/usage.ts";
-
-describe("Pi log path", () => {
-  test("uses XDG_STATE_HOME when configured", () => {
-    const directory = resolvePiLogDirectory("/state", "/home/user");
-    expect(directory).toBe("/state/pi/log");
-  });
-
-  test("falls back to the user state directory", () => {
-    const unsetDirectory = resolvePiLogDirectory(undefined, "/home/user");
-    const relativeDirectory = resolvePiLogDirectory("state", "/home/user");
-    expect(unsetDirectory).toBe("/home/user/.local/state/pi/log");
-    expect(relativeDirectory).toBe("/home/user/.local/state/pi/log");
-  });
-});
+import { codexUsageResponseSchema } from "./status-line/usage-values.ts";
 
 describe("status line formatting", () => {
   test("renders unavailable progress", () => {
@@ -256,7 +241,7 @@ describe("status line formatting", () => {
         },
       },
     };
-    const limits = parseUsageLimits(payload);
+    const limits = codexUsageResponseSchema.parse(payload);
     const expected = {
       fiveHour: {
         remainingPercent: 80,
@@ -271,9 +256,11 @@ describe("status line formatting", () => {
     };
     const invalidPayload = { rate_limit: "invalid" };
     const unavailablePayload = { rate_limit: null };
-    const parseInvalidPayload = () => parseUsageLimits(invalidPayload);
+    const parseInvalidPayload = () =>
+      codexUsageResponseSchema.parse(invalidPayload);
     const duration = formatDuration(1_700_000_000, 1_699_996_400_000);
-    const unavailableLimits = parseUsageLimits(unavailablePayload);
+    const unavailableLimits =
+      codexUsageResponseSchema.parse(unavailablePayload);
     expect(limits).toEqual(expected);
     expect(unavailableLimits).toEqual({
       fiveHour: {

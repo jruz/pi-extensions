@@ -1,36 +1,11 @@
-type HookStatusColor = "error" | "success" | "warning";
+import type {
+  HookStatusContext,
+  HookStatus,
+  Schedule,
+  Cancel,
+} from "./agent-hooks-status.types.ts";
 
-type HookStatusTheme = Readonly<{
-  fg: (color: HookStatusColor, text: string) => string;
-}>;
-
-export type HookStatusContext = Readonly<{
-  ui: Readonly<{
-    theme: HookStatusTheme;
-    setStatus: (key: string, value: string) => void;
-  }>;
-}>;
-
-export type HookStatus = Readonly<{
-  startSession: (ctx: HookStatusContext) => void;
-  stopSession: () => void;
-  currentGeneration: () => number;
-  isSessionActive: (generation: number) => boolean;
-  showPending: (
-    ctx: HookStatusContext,
-    generation: number,
-    name: string,
-  ) => void;
-  showResult: (
-    ctx: HookStatusContext,
-    generation: number,
-    name: string,
-    status: "success" | "failure",
-  ) => void;
-}>;
-
-type Schedule<Timer> = (callback: () => void, duration: number) => Timer;
-type Cancel<Timer> = (timer: Timer) => void;
+export type { HookStatus } from "./agent-hooks-status.types.ts";
 
 const HOOK_STATUS_KEY = "agent-hooks";
 const HOOK_STATUS_DURATION_MS = 3000;

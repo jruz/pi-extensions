@@ -3,7 +3,7 @@ import {
   type CardRow,
   type CardState,
   type ToolCard,
-} from "../shared/tool-card.ts";
+} from "../shared/tool-card.types.ts";
 import {
   formatPipelineLocation,
   pipelineSchema,

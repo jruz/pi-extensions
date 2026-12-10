@@ -7,6 +7,7 @@
       "files": ["extensions/**/*.ts"],
       "rules": {
         "project/tool-card-boundary": "error",
+        "project/pi-boundary": "error",
         "no-restricted-imports": [
           "error",
           {
@@ -24,16 +25,6 @@
             ]
           }
         ]
-      }
-    },
-    {
-      "files": [
-        "extensions/subagents/**/*.ts",
-        "extensions/shared/**/*.ts",
-        "extensions/background/**/*.ts"
-      ],
-      "rules": {
-        "project/pi-boundary": "error"
       }
     },
     {

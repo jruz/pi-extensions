@@ -1,3 +1,4 @@
+import { checkpointPages } from "./checkpoint.ts";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -27,6 +28,7 @@ const createPeer = async (directory: string, id: string, errors: unknown[]) => {
   const transport = createTransport(directory, (error) => errors.push(error));
   const runtime = createRuntime({
     agent,
+    checkpointPages,
     deliver: (text, mode) => {
       if (activity.failDelivery) throw new Error("test: injection failed");
       delivered.push({ mode, text });
@@ -435,41 +437,78 @@ describe("ephemeral messenger", () => {
     expect(test.right.delivered).toHaveLength(1);
   });
 
-  it("withholds a draft when a message arrives during recipient lookup", async () => {
+  const lookupInterleavings = Array.from({ length: 50 }, (_, iteration) => ({
+    iteration,
+  }));
+  it.each(lookupInterleavings)(
+    "withholds a draft arriving during recipient lookup ($iteration)",
+    async () => {
+      const test = await setup();
+      const lookupStarted = Promise.withResolvers<undefined>();
+      const resumeLookup = Promise.withResolvers<undefined>();
+      const identity = test.right.transport.identity;
+      vi.spyOn(test.right.transport, "identity").mockImplementationOnce(
+        async (id) => {
+          lookupStarted.resolve(undefined);
+          await resumeLookup.promise;
+          return identity(id);
+        },
+      );
+      const draft = sendMessage(test.right, test.left, "outdated draft");
+      await lookupStarted.promise;
+      const incoming = await sendMessage(
+        test.left,
+        test.right,
+        "new instruction",
+      );
+      expect(incoming.type).toBe("sent");
+      resumeLookup.resolve(undefined);
+      const withheld = await draft;
+      expect(withheld.type).toBe("withheld");
+      expect(withheld.text).toContain("new instruction");
+      const leftHistory = test.left.runtime.history(20, 0);
+      const rightHistory = test.right.runtime.history(20, 0);
+      expect(leftHistory).toContain("Showing 1 of 1");
+      expect(rightHistory).toContain("Showing 1 of 1");
+      expect(leftHistory).not.toContain("outdated draft");
+      expect(rightHistory).not.toContain("outdated draft");
+      readCheckpoint(test.right, withheld.text);
+      const revised = await sendMessage(
+        test.right,
+        test.left,
+        "revised answer",
+      );
+      expect(revised.type).toBe("sent");
+      const updatedHistory = test.left.runtime.history(20, 0);
+      expect(updatedHistory).toContain("revised answer");
+    },
+  );
+
+  it("rejects an overlapping send after its runtime is replaced", async () => {
     const test = await setup();
     const lookupStarted = Promise.withResolvers<undefined>();
     const resumeLookup = Promise.withResolvers<undefined>();
     const identity = test.right.transport.identity;
     vi.spyOn(test.right.transport, "identity").mockImplementationOnce(
       async (id) => {
+        const target = await identity(id);
         lookupStarted.resolve(undefined);
         await resumeLookup.promise;
-        return identity(id);
+        return target;
       },
     );
-    const draft = sendMessage(test.right, test.left, "outdated draft");
+    const pending = sendMessage(test.right, test.left, "stale draft");
     await lookupStarted.promise;
-    const incoming = await sendMessage(
-      test.left,
-      test.right,
-      "new instruction",
-    );
-    expect(incoming.type).toBe("sent");
+    await test.right.runtime.stop();
+    const replacement = await test.start(test.right.agent.id);
     resumeLookup.resolve(undefined);
-    const withheld = await draft;
-    expect(withheld.type).toBe("withheld");
-    expect(withheld.text).toContain("new instruction");
-    const leftHistory = test.left.runtime.history(20, 0);
-    const rightHistory = test.right.runtime.history(20, 0);
-    expect(leftHistory).toContain("Showing 1 of 1");
-    expect(rightHistory).toContain("Showing 1 of 1");
-    expect(leftHistory).not.toContain("outdated draft");
-    expect(rightHistory).not.toContain("outdated draft");
-    readCheckpoint(test.right, withheld.text);
-    const revised = await sendMessage(test.right, test.left, "revised answer");
-    expect(revised.type).toBe("sent");
-    const updatedHistory = test.left.runtime.history(20, 0);
-    expect(updatedHistory).toContain("revised answer");
+    await expect(pending).rejects.toThrow("session stopped");
+    const replacementHistory = replacement.runtime.history(20, 0);
+    const recipientHistory = test.left.runtime.history(20, 0);
+    expect(replacementHistory).toContain("Showing 0 of 0");
+    expect(recipientHistory).not.toContain("stale draft");
+    const fresh = await sendMessage(replacement, test.left, "fresh draft");
+    expect(fresh.type).toBe("sent");
   });
 
   it("allows simultaneous bidirectional sends without a transport deadlock", async () => {

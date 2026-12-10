@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { formatDuration } from "../shared/duration.ts";
 import { backgroundCompletion, backgroundResult } from "./presentation.ts";
 import {
-  formatDuration,
   renderNoticeCards,
   renderToolCards,
   type ToolCardTheme as BackgroundCardTheme,
-} from "../shared/tool-card.ts";
+} from "../shared/tool-card-rendering.ts";
 
 const renderBackgroundResult = (
   ...[details, text, view, theme]: [
@@ -62,8 +62,8 @@ describe("background cards", () => {
       const text = cards
         .flatMap((card) => card.rows.map((row) => row.text))
         .join("\n");
-      const compatibilityDuration = formatDuration(elapsedSeconds);
-      expect(compatibilityDuration).toBe(duration);
+      const formattedDuration = formatDuration(elapsedSeconds);
+      expect(formattedDuration).toBe(duration);
       expect(text).toContain(`Exited (0) (${duration})`);
     },
   );

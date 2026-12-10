@@ -1,55 +1,16 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { z } from "zod";
-import {
-  type UsageFetchResult,
-  type UsageSource,
-} from "../shared/usage-cache.ts";
+import type { UsageSource } from "../shared/usage-cache.ts";
 import { requestUsage } from "../shared/usage-service-request.ts";
 import { resolveUsageOAuth, usageAuthHeaders } from "../status-line/auth.ts";
-
-export const CLAUDE_PROVIDER = "anthropic";
-const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
-const USAGE_TIMEOUT_MS = 10_000;
-const windowSchema = z
-  .object({
-    resets_at: z.iso.datetime({ offset: true }).nullish(),
-    utilization: z.number().min(0).nullish(),
-  })
-  .readonly();
-const usageSchema = z
-  .object({
-    five_hour: windowSchema.nullable(),
-    seven_day: windowSchema.nullable(),
-  })
-  .partial()
-  .readonly();
-
-const toWindow = (window: z.infer<typeof windowSchema> | null | undefined) => ({
-  remainingPercent:
-    window?.utilization == null
-      ? undefined
-      : Math.max(0, 100 - window.utilization),
-  resetsAt:
-    window?.resets_at == null ? undefined : Date.parse(window.resets_at) / 1000,
-  windowMinutes: undefined,
-});
-
-type ClaudeLimits = Readonly<{
-  fiveHour: ReturnType<typeof toWindow>;
-  weekly: ReturnType<typeof toWindow>;
-}>;
-
-const unavailableLimits = (): UsageFetchResult<ClaudeLimits> => ({
-  data: { fiveHour: toWindow(undefined), weekly: toWindow(undefined) },
-  success: true,
-});
-
-const limitsResponseSchema = usageSchema.transform(
-  ({ five_hour, seven_day }) => ({
-    fiveHour: toWindow(five_hour),
-    weekly: toWindow(seven_day),
-  }),
-);
+import {
+  CLAUDE_PROVIDER,
+  USAGE_URL,
+  USAGE_TIMEOUT_MS,
+  limitsResponseSchema,
+  unavailableLimits,
+  type ClaudeLimits,
+} from "./usage-values.ts";
+export { CLAUDE_PROVIDER } from "./usage-values.ts";
 
 const fetchOAuthUsage = (headers: Headers, signal: AbortSignal) =>
   requestUsage({

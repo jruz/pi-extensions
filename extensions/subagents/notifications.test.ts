@@ -17,7 +17,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, it } from "vitest";
 import { registerSubagents } from "./index.ts";
-import type { Worker, WorkerTurn } from "./worker.ts";
+import type { Worker, WorkerTurn } from "./worker.types.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 10));

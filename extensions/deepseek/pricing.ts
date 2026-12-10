@@ -1,11 +1,5 @@
-import type { Usage } from "@earendil-works/pi-ai";
-
-export type ModelRates = Readonly<{
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheWrite: number;
-}>;
+import type { ModelRates, PricedUsage } from "./pricing.types.ts";
+export type { ModelRates } from "./pricing.types.ts";
 
 export const DEEPSEEK_RATES: Readonly<Record<"flash" | "pro", ModelRates>> = {
   flash: { cacheRead: 0.003, cacheWrite: 0, input: 0.15, output: 0.6 },
@@ -27,5 +21,5 @@ export const isPeakHour = (timestamp: number): boolean => {
   return PEAK_HOURS_UTC.some(([start, end]) => hour >= start && hour < end);
 };
 
-export const spendForUsage = (usage: Usage, timestamp: number): number =>
+export const spendForUsage = (usage: PricedUsage, timestamp: number): number =>
   usage.cost.total * (isPeakHour(timestamp) ? PEAK_MULTIPLIER : 1);

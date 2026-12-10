@@ -1,5 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { checkpointPages } from "./checkpoint.ts";
+import type {
+  RuntimeOptions,
+  ContextTexts,
+  Delivery,
+  SendOutcome,
+} from "./runtime.types.ts";
+export type {
+  RuntimeOptions,
+  ContextTexts,
+  SendOutcome,
+} from "./runtime.types.ts";
 import {
   conversationIdSchema,
   formatCheckpoint,
@@ -16,32 +26,6 @@ import {
   type MessagePriority,
   type MessageRecord,
 } from "./protocol.ts";
-import type { MessengerTransport } from "./transport.ts";
-
-export type RuntimeOptions = Readonly<{
-  transport: MessengerTransport;
-  agent: AgentRecord;
-  isIdle: () => boolean;
-  deliver: (
-    content: string,
-    mode: "steer" | "followUp",
-  ) => void | Promise<void>;
-}>;
-
-export type SendOutcome =
-  | Readonly<{ type: "sent"; text: string }>
-  | Readonly<{ type: "withheld"; text: string }>;
-
-export type ContextTexts = Readonly<{
-  user: readonly string[];
-  tool: readonly string[];
-}>;
-
-type Delivery = Readonly<{
-  ids: readonly MessageId[];
-  text: string;
-  source: "user" | "tool";
-}>;
 
 const chronological = (entries: readonly InboxEntry[]): readonly InboxEntry[] =>
   entries.toSorted((left, right) => left.message.sentAt - right.message.sentAt);
@@ -149,7 +133,7 @@ export const createRuntime = (options: RuntimeOptions) => {
     const batch = chronological(unread);
     if (batch.length === 0) return undefined;
     const content = batchContent(batch);
-    const pages = checkpointPages(content);
+    const pages = options.checkpointPages(content);
     const prepared = pages.map((page, index) => {
       const part =
         pages.length === 1

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createTransport } from "./transport.ts";
+import type { MessengerTransport } from "./transport.types.ts";
 import type { AgentRecord } from "./protocol.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -41,7 +42,9 @@ const setup = async () => {
   const prefix = join(temporaryRoot, "msg-");
   const directory = await mkdtemp(prefix);
   const errors: unknown[] = [];
-  const transport = createTransport(directory, (error) => errors.push(error));
+  const transport: MessengerTransport = createTransport(directory, (error) =>
+    errors.push(error),
+  );
   const agent: AgentRecord = {
     id: randomUUID(),
     instanceId: randomUUID(),

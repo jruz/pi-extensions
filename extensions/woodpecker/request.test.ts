@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { requestError, requestJson, retryDelay } from "./request.ts";
+import { requestError, requestJson } from "./request.ts";
 
 vi.mock("node:timers/promises", () => ({
   setTimeout: vi.fn<typeof sleep>().mockResolvedValue(undefined),
@@ -135,23 +135,48 @@ describe("Woodpecker request retries", () => {
 });
 
 describe("retry delays and diagnostics", () => {
-  it("adds jitter", () => {
+  it("adds jitter", async () => {
     vi.mocked(Math.random).mockReturnValue(0.5);
-    const delay = retryDelay(null, 0);
-    expect(delay).toBe(1125);
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    const response = Response.json([]);
+    fetchMock.mockResolvedValueOnce(response);
+    const signal = new AbortController().signal;
+    await request(signal);
+    const delays = vi.mocked(sleep).mock.calls.map(([delay]) => delay);
+    expect(delays).toEqual([1125]);
+    expect(report).toHaveBeenCalledWith(
+      "woodpecker: HTTP 503; retry 1/4 in 1125ms",
+    );
   });
 
-  it("accepts HTTP dates", () => {
+  it("accepts HTTP dates", async () => {
     const now = Date.parse("2026-01-01T00:00:00Z");
     vi.spyOn(Date, "now").mockReturnValue(now);
-    const delay = retryDelay("Thu, 01 Jan 2026 00:00:30 GMT", 0);
-    expect(delay).toBe(30000);
+    const limited = new Response(null, {
+      headers: { "Retry-After": "Thu, 01 Jan 2026 00:00:30 GMT" },
+      status: 429,
+    });
+    fetchMock.mockResolvedValueOnce(limited);
+    const response = Response.json([]);
+    fetchMock.mockResolvedValueOnce(response);
+    const signal = new AbortController().signal;
+    await request(signal);
+    const delays = vi.mocked(sleep).mock.calls.map(([delay]) => delay);
+    expect(delays).toEqual([30000]);
   });
 
-  it("rejects malformed Retry-After", () => {
-    expect(() => retryDelay("invalid", 0)).toThrow(
-      "woodpecker: invalid Retry-After",
-    );
+  it("rejects malformed Retry-After", async () => {
+    const limited = new Response(null, {
+      headers: { "Retry-After": "invalid" },
+      status: 429,
+    });
+    fetchMock.mockResolvedValueOnce(limited);
+    const signal = new AbortController().signal;
+    const result = request(signal);
+    await expect(result).rejects.toThrow("woodpecker: invalid Retry-After");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+    expect(report).not.toHaveBeenCalled();
   });
 
   it("exposes only safe diagnostic messages", () => {

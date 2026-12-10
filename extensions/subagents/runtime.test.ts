@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createSubagentRuntime } from "./runtime.ts";
-import type { OpenResult, Worker, WorkerTurn } from "./worker.ts";
+import type { OpenResult, Worker, WorkerTurn } from "./worker.types.ts";
 
 const transcript = "/sessions/subagent.jsonl";
 

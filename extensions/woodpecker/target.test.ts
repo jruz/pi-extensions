@@ -1,10 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ZodError } from "zod";
 import {
   changedPipelines,
-  createPipelineReader,
+  createClient,
   formatPipeline,
-  matchingPipelines,
   apiPipelineSchema,
 } from "./client.ts";
 import { formatWatchBaseline } from "./baseline.ts";
@@ -30,6 +29,19 @@ const tag = {
   status: "running",
 };
 const target = watchTargetSchema.parse({ commit });
+const fetchMock = vi.fn<typeof fetch>();
+
+beforeEach(() => {
+  vi.stubEnv("WOODPECKER_SERVER", "https://ci.example.test");
+  vi.stubEnv("WOODPECKER_TOKEN", "test-token");
+  vi.stubGlobal("fetch", fetchMock);
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  vi.resetAllMocks();
+});
 
 describe("commit watching", () => {
   it("requires exactly one branch or full commit SHA", () => {
@@ -68,56 +80,72 @@ describe("commit watching", () => {
   });
 
   it("requests repository-wide pipelines then validates and filters exact commits", async () => {
-    const request =
-      vi.fn<(path: string, signal: AbortSignal) => Promise<unknown>>();
-    const unrelated = { ...push, commit: "a".repeat(40), id: 71 };
-    request.mockResolvedValueOnce([tag, unrelated, push]);
-    const read = createPipelineReader(request);
+    const unrelated = {
+      ...push,
+      branch: "other",
+      commit: "a".repeat(40),
+      id: 71,
+    };
+    const commitResponse = Response.json([tag, unrelated, push]);
+    fetchMock.mockResolvedValueOnce(commitResponse);
+    const report = vi.fn<(message: string) => void>();
+    const { pipelines: read } = createClient(report);
     const signal = new AbortController().signal;
     const commitPipelines = await read(9, target, signal);
     expect(commitPipelines).toEqual([tag, push]);
-    expect(request).toHaveBeenCalledWith(
-      "/api/repos/9/pipelines?perPage=20",
-      signal,
+    const commitUrl = new URL(
+      "https://ci.example.test/api/repos/9/pipelines?perPage=20",
     );
-    request.mockResolvedValueOnce([push]);
+    expect(fetchMock.mock.calls[0]?.[0]).toEqual(commitUrl);
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({
+      headers: { Authorization: "Bearer test-token" },
+      redirect: "error",
+    });
+    expect(fetchMock.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+    const branchResponse = Response.json([tag, unrelated, push]);
+    fetchMock.mockResolvedValueOnce(branchResponse);
     const branchPipelines = await read(
       9,
       { kind: "branch", value: "main" },
       signal,
     );
     expect(branchPipelines).toEqual([push]);
-    expect(request).toHaveBeenLastCalledWith(
-      "/api/repos/9/pipelines?perPage=20&branch=main",
-      signal,
+    const branchUrl = new URL(
+      "https://ci.example.test/api/repos/9/pipelines?perPage=20&branch=main",
     );
-    request.mockResolvedValueOnce([{ ...tag, ref: undefined }]);
+    expect(fetchMock.mock.calls[1]?.[0]).toEqual(branchUrl);
+    expect(fetchMock.mock.calls[1]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+    const malformedResponse = Response.json([{ ...tag, ref: undefined }]);
+    fetchMock.mockResolvedValueOnce(malformedResponse);
     const malformedRequest = read(9, target, signal);
     await expect(malformedRequest).rejects.toThrow(ZodError);
-    request.mockRejectedValueOnce(new Error("request failed"));
+    const forbiddenResponse = new Response(null, { status: 403 });
+    fetchMock.mockResolvedValueOnce(forbiddenResponse);
     const failedRequest = read(9, target, signal);
-    await expect(failedRequest).rejects.toThrow("request failed");
+    await expect(failedRequest).rejects.toThrow("woodpecker: HTTP 403");
   });
 
-  it("captures push and tag pipelines but excludes unrelated commits", () => {
-    const unrelated = { ...push, commit: "a".repeat(40), id: 71 };
-    const commitPipelines = matchingPipelines([tag, unrelated, push], target);
-    const branchPipelines = matchingPipelines([tag, push], {
-      kind: "branch",
-      value: "main",
-    });
-    expect(commitPipelines).toEqual([tag, push]);
-    expect(branchPipelines).toEqual([push]);
-  });
-
-  it("discovers a delayed tag after a successful push and tracks its failure", () => {
-    const baseline = matchingPipelines([push], target);
-    const current = matchingPipelines([tag, push], target);
+  it("discovers a delayed tag after a successful push and tracks its failure", async () => {
+    const report = vi.fn<(message: string) => void>();
+    const { pipelines: read } = createClient(report);
+    const signal = new AbortController().signal;
+    const baselineResponse = Response.json([push]);
+    fetchMock.mockResolvedValueOnce(baselineResponse);
+    const baseline = await read(9, target, signal);
+    const currentResponse = Response.json([tag, push]);
+    fetchMock.mockResolvedValueOnce(currentResponse);
+    const current = await read(9, target, signal);
     const discovered = changedPipelines(baseline, current);
     expect(discovered).toEqual([tag]);
     const failed = { ...tag, status: "failure" };
-    const failures = changedPipelines(current, [failed, push]);
-    const unchanged = changedPipelines([failed, push], [failed, push]);
+    const failedResponse = Response.json([failed, push]);
+    fetchMock.mockResolvedValueOnce(failedResponse);
+    const final = await read(9, target, signal);
+    const failures = changedPipelines(current, final);
+    const unchangedResponse = Response.json([failed, push]);
+    fetchMock.mockResolvedValueOnce(unchangedResponse);
+    const next = await read(9, target, signal);
+    const unchanged = changedPipelines(final, next);
     expect(failures).toEqual([failed]);
     expect(unchanged).toEqual([]);
   });

@@ -1,10 +1,10 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { DiagnosticExecutor } from "./watch.types.ts";
 import { describe, expect, it, vi } from "vitest";
 import { createCliRunner } from "./cli.ts";
 
 describe("Woodpecker diagnostic CLI requests", () => {
   it("passes arguments, cancellation and a timeout without invoking a shell", async () => {
-    const exec = vi.fn<ExtensionAPI["exec"]>();
+    const exec = vi.fn<DiagnosticExecutor>();
     exec.mockResolvedValue({
       code: 0,
       killed: false,
@@ -23,7 +23,7 @@ describe("Woodpecker diagnostic CLI requests", () => {
   });
 
   it("does not claim a cancelled request succeeded", async () => {
-    const exec = vi.fn<ExtensionAPI["exec"]>();
+    const exec = vi.fn<DiagnosticExecutor>();
     exec.mockResolvedValue({ code: 0, killed: true, stderr: "", stdout: "" });
     const run = createCliRunner(exec, undefined);
     const request = run(["pipeline", "ps", "owner/repo", "10"]);
@@ -31,7 +31,7 @@ describe("Woodpecker diagnostic CLI requests", () => {
   });
 
   it("reports nonzero exits with sanitized error evidence", async () => {
-    const exec = vi.fn<ExtensionAPI["exec"]>();
+    const exec = vi.fn<DiagnosticExecutor>();
     exec.mockResolvedValue({
       code: 1,
       killed: false,
