@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { posix } from "node:path";
 import { parseSync, Visitor, type Node } from "oxc-parser";
 import { classify, isSdk, moduleCandidates } from "./pi-boundary.config.ts";
 
@@ -124,7 +125,7 @@ export const reachesBoundary = (
 ): boolean => {
   if (isSdk(source) || source === "module" || source === "node:module")
     return true;
-  if (!source.startsWith(".")) return false;
+  if (!source.startsWith(".") && !posix.isAbsolute(source)) return false;
   const candidates = moduleCandidates(filename, source);
   if (
     candidates.some((candidate) => {

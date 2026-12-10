@@ -91,6 +91,7 @@ it("enforces the registered Pi boundary across dependency syntax and paths", () 
               `./${target}`,
               `../subagents/${target}`,
               `./nested/../${target}`,
+              `${root}${target}`,
             ].flatMap((source) =>
               imports(source).map((code) => invalid(code, "adapter")),
             ),
@@ -592,10 +593,13 @@ it("rejects transitive dependencies through barrels, unclassified features, and 
   };
   const run = (unsafe: boolean) => {
     const cases = ["subagents", "shared", "background"].flatMap((feature) =>
-      imports("../shared/helper.js").map((code) => ({
-        code,
-        filename: join(extensions, feature, "model.ts"),
-      })),
+      ["../shared/helper.js", helper.replace(/\.ts$/, ".js")].flatMap(
+        (source) =>
+          imports(source).map((code) => ({
+            code,
+            filename: join(extensions, feature, "model.ts"),
+          })),
+      ),
     );
     const rule = registeredRule();
     tester.run(
@@ -647,6 +651,11 @@ it("rejects transitive dependencies through barrels, unclassified features, and 
       writeHelper(code);
       run(true);
     });
+    writeHelper(`export * from ${JSON.stringify(relay)};`);
+    writeFixture(relay, 'export type { Value } from "@earendil-works/pi-ai";');
+    run(true);
+    writeFixture(relay, "export const value = 1;");
+    run(false);
     writeHelper('export * from "../future/relay.ts";');
     writeFixture(relay, 'export type { Value } from "../shared/helper.ts";');
     run(false);
