@@ -24,8 +24,10 @@ export const runHook = async (
 
   const chunks: Buffer[] = [];
   child.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
-  if (input !== undefined) child.stdin.write(input);
-  child.stdin.end();
+  child.stdin.on("error", (error: Error) => {
+    const diagnostic = Buffer.from(`hook stdin: ${error.message}\n`);
+    recordDiagnostic(diagnostic);
+  });
 
   const result = await new Promise<HookResult>((resolve) => {
     let settled = false;
@@ -69,6 +71,8 @@ export const runHook = async (
             };
       finish({ failure, status: "failure" });
     });
+    if (input !== undefined) child.stdin.write(input);
+    child.stdin.end();
   });
   return result;
 };
