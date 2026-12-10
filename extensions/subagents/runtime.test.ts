@@ -17,11 +17,13 @@ const setup = () => {
     .fn<() => Promise<OpenResult>>()
     .mockResolvedValue({ data: worker, success: true });
   const notice = vi.fn<Parameters<typeof createSubagentRuntime>[1]>();
+  const report = vi.fn<Parameters<typeof createSubagentRuntime>[2]>();
   return {
     notice,
     open,
     pending,
-    runtime: createSubagentRuntime(open, notice),
+    report,
+    runtime: createSubagentRuntime(open, notice, report),
     worker,
   };
 };
@@ -95,7 +97,8 @@ it("returns typed startup failures and removes the opening slot", async () => {
   } as const;
   const open = vi.fn<() => Promise<OpenResult>>().mockResolvedValue(failure);
   const notice = vi.fn<Parameters<typeof createSubagentRuntime>[1]>();
-  const runtime = createSubagentRuntime(open, notice);
+  const report = vi.fn<Parameters<typeof createSubagentRuntime>[2]>();
+  const runtime = createSubagentRuntime(open, notice, report);
   const result = await runtime.start("Review", "reviewer");
   expect(result).toEqual(failure);
   const status = runtime.status();
@@ -174,6 +177,37 @@ it("reports a failed turn and ignores completion after close", async () => {
   expect(status).toEqual([]);
 });
 
+it.each([new Error("notice failed"), new TypeError("invalid notice")])(
+  "reports notification failures unchanged and retains settled state: %s",
+  async (error) => {
+    const { notice, pending, report, runtime } = setup();
+    notice.mockImplementation(() => {
+      throw error;
+    });
+    try {
+      await runtime.start("Run the task", "worker");
+      pending.resolve({ replies: ["Finished"] });
+      await expect.poll(() => report.mock.calls.length).toBe(1);
+      expect(report).toHaveBeenCalledExactlyOnceWith(error);
+      expect(report.mock.calls[0]?.[0]).toBe(error);
+      const status = runtime.status();
+      expect(status).toMatchObject([
+        {
+          assignment: "Run the task",
+          id: 1,
+          replies: ["Finished"],
+          revision: 1,
+          state: "review",
+          transcript,
+        },
+      ]);
+      expect(notice).toHaveBeenCalledOnce();
+    } finally {
+      await runtime.closeAll();
+    }
+  },
+);
+
 it("retains replies produced before a failed turn", async () => {
   const { notice, pending, runtime } = setup();
   await runtime.start("Run the task", "worker");
@@ -195,7 +229,8 @@ it("retains replies produced before a failed turn", async () => {
 it("disposes a worker that finishes opening after shutdown", async () => {
   const { worker, notice } = setup();
   const opening = Promise.withResolvers<OpenResult>();
-  const runtime = createSubagentRuntime(() => opening.promise, notice);
+  const report = vi.fn<Parameters<typeof createSubagentRuntime>[2]>();
+  const runtime = createSubagentRuntime(() => opening.promise, notice, report);
   const start = runtime.start("Implement a task", "worker");
   const status = runtime.status();
   expect(status).toEqual([{ id: 1, role: "worker", state: "opening" }]);
@@ -218,7 +253,8 @@ it("joins cleanup of a worker that opened after shutdown", async () => {
     startedCleanup.resolve(undefined);
     return cleanup.promise;
   });
-  const runtime = createSubagentRuntime(() => opening.promise, notice);
+  const report = vi.fn<Parameters<typeof createSubagentRuntime>[2]>();
+  const runtime = createSubagentRuntime(() => opening.promise, notice, report);
   const start = runtime.start("Implement a task", "worker");
   await runtime.closeAll();
   opening.resolve({ data: worker, success: true });
@@ -245,7 +281,13 @@ it("targets workers independently and counts running turns", async () => {
     .mockResolvedValueOnce({ data: first.worker, success: true })
     .mockResolvedValueOnce({ data: second.worker, success: true });
   const onActiveChange = vi.fn<(count: number) => void>();
-  const runtime = createSubagentRuntime(open, first.notice, onActiveChange);
+  const report = vi.fn<Parameters<typeof createSubagentRuntime>[2]>();
+  const runtime = createSubagentRuntime(
+    open,
+    first.notice,
+    report,
+    onActiveChange,
+  );
   const one = runtime.start("First", "worker");
   const two = runtime.start("Second", "worker");
   await Promise.all([one, two]);
@@ -290,7 +332,8 @@ it("closes every worker and preserves asynchronous cleanup failures", async () =
     .fn<() => Promise<OpenResult>>()
     .mockResolvedValueOnce({ data: first.worker, success: true })
     .mockResolvedValueOnce({ data: second.worker, success: true });
-  const runtime = createSubagentRuntime(open, first.notice);
+  const report = vi.fn<Parameters<typeof createSubagentRuntime>[2]>();
+  const runtime = createSubagentRuntime(open, first.notice, report);
   await runtime.start("First", "worker");
   await runtime.start("Second", "worker");
   const closing = runtime.closeAll();

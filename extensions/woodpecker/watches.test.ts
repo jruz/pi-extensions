@@ -29,6 +29,7 @@ const setup = () => {
     close: vi.fn<WatchEffects["close"]>(),
     limit: (content: string) => content,
     loading: vi.fn<WatchEffects["loading"]>(),
+    reportFailure: vi.fn<WatchEffects["reportFailure"]>(),
     run: vi.fn<WatchEffects["run"]>(),
     send: vi.fn<WatchEffects["send"]>(),
     start: vi.fn<WatchEffects["start"]>(),
@@ -131,6 +132,115 @@ describe("Woodpecker subscriptions", () => {
     watches.close();
   });
 
+  it("cleans up and allows resubscription when poll error logging throws", async () => {
+    const {
+      client,
+      createEffects,
+      effects,
+      monitoringStopped,
+      report,
+      watch,
+      watches,
+    } = setup();
+    const unhandledRejection =
+      vi.fn<(reason: unknown, promise: Promise<unknown>) => void>();
+    process.on("unhandledRejection", unhandledRejection);
+    try {
+      await watch();
+      const controller = createEffects.mock.calls[0]?.[2];
+      const pollError = new Error("woodpecker: HTTP 503");
+      const loggingError = new Error(
+        "woodpecker: request failed and diagnostic log could not be written",
+        { cause: new Error("ENOSPC") },
+      );
+      client.pipelines.mockRejectedValueOnce(pollError);
+      report.mockImplementation(() => {
+        throw loggingError;
+      });
+
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(watches.status().details.entries).toEqual([]);
+      expect(controller?.signal.aborted).toBe(true);
+      expect(effects.close).toHaveBeenCalledTimes(1);
+      const timerCount = vi.getTimerCount();
+      expect(timerCount).toBe(0);
+      expect(report).toHaveBeenCalledExactlyOnceWith(pollError.message);
+      const reason = `${pollError.message}; diagnostic logging failed: ${loggingError.message}`;
+      expect(monitoringStopped).toHaveBeenCalledExactlyOnceWith(
+        `Woodpecker CI monitoring stopped for owner/repo branch main: ${reason}. Subscribe again to resume.`,
+        { args: target, reason },
+      );
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(client.pipelines).toHaveBeenCalledTimes(2);
+      expect((await watch()).details).toEqual({ pipeline });
+      expect(watches.status().details.entries).toEqual([
+        { ...target, pipelines: [pipeline] },
+      ]);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(client.pipelines).toHaveBeenCalledTimes(4);
+      expect(unhandledRejection).not.toHaveBeenCalled();
+    } finally {
+      watches.close();
+      process.off("unhandledRejection", unhandledRejection);
+    }
+  });
+
+  it("releases a failed watch even when UI cleanup throws", async () => {
+    const {
+      client,
+      createEffects,
+      effects,
+      monitoringStopped,
+      report,
+      watch,
+      watches,
+    } = setup();
+    const pollError = new Error("woodpecker: HTTP 503");
+    const cleanupError = new Error("UI cleanup failed");
+    expect((await watch()).details).toEqual({ pipeline });
+    const controller = createEffects.mock.calls[0]?.[2];
+    client.pipelines.mockRejectedValueOnce(pollError);
+    effects.close.mockImplementationOnce(() => {
+      throw cleanupError;
+    });
+
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(watches.status().details.entries).toEqual([]);
+    expect(controller?.signal.aborted).toBe(true);
+    expect(effects.close).toHaveBeenCalledOnce();
+    const timerCount = vi.getTimerCount();
+    expect(timerCount).toBe(0);
+    expect(effects.reportFailure).toHaveBeenCalledExactlyOnceWith(cleanupError);
+    expect(report).toHaveBeenCalledExactlyOnceWith(pollError.message);
+    expect(monitoringStopped).toHaveBeenCalledExactlyOnceWith(
+      `Woodpecker CI monitoring stopped for owner/repo branch main: ${pollError.message}. Subscribe again to resume.`,
+      { args: target, reason: pollError.message },
+    );
+    expect((await watch()).details).toEqual({ pipeline });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(client.pipelines).toHaveBeenCalledTimes(4);
+    watches.close();
+  });
+
+  it("routes a failed stop notice through the injected reporter", async () => {
+    const { client, effects, monitoringStopped, watch, watches } = setup();
+    await watch();
+    const failure = new Error("notice delivery failed");
+    monitoringStopped.mockImplementation(() => {
+      throw failure;
+    });
+    client.pipelines.mockRejectedValueOnce(new Error("woodpecker: HTTP 503"));
+
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(effects.reportFailure).toHaveBeenCalledExactlyOnceWith(failure);
+    expect(watches.status().details.entries).toEqual([]);
+    expect(effects.close).toHaveBeenCalledOnce();
+    const timerCount = vi.getTimerCount();
+    expect(timerCount).toBe(0);
+  });
+
   it("reports startup failures without activating a subscription", async () => {
     const { client, effects, report, watch, watches } = setup();
     const failure = new Error("private upstream details");
@@ -142,6 +252,50 @@ describe("Woodpecker subscriptions", () => {
     expect(watches.status().details.entries).toEqual([]);
     await watch();
     watches.close();
+  });
+
+  it("shuts down every watch when one UI cleanup throws", async () => {
+    const { client, createEffects, effects, watch, watches } = setup();
+    const cleanupError = new Error("UI cleanup failed");
+    await watch();
+    await watches.watch(
+      { ...target, branch: "other" },
+      undefined,
+      createEffects,
+    );
+    effects.close.mockImplementationOnce(() => {
+      throw cleanupError;
+    });
+
+    expect(watches.close).toThrow(cleanupError);
+
+    expect(watches.status().details.entries).toEqual([]);
+    const aborted = createEffects.mock.calls.map(
+      ([, , { signal }]) => signal.aborted,
+    );
+    expect(aborted).toEqual([true, true]);
+    expect(effects.close).toHaveBeenCalledTimes(2);
+    const timerCount = vi.getTimerCount();
+    expect(timerCount).toBe(0);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(client.pipelines).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not rearm polling when the watch closes during notification", async () => {
+    const { client, effects, watch, watches } = setup();
+    await watch();
+    client.pipelines.mockResolvedValueOnce([
+      { ...pipeline, status: "success" },
+    ]);
+    effects.send.mockImplementationOnce(() => {
+      watches.close();
+    });
+
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(effects.send).toHaveBeenCalledOnce();
+    const timerCount = vi.getTimerCount();
+    expect(timerCount).toBe(0);
   });
 
   it("does not deliver an in-flight poll after the subscription closes", async () => {

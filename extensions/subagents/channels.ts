@@ -70,6 +70,7 @@ export const registerSubagents = (pi: ExtensionAPI, open: OpenSubagent) => {
         return "success" in opened ? opened : { data: opened, success: true };
       },
       effects.notify,
+      effects.report,
       (count) => {
         const workers = runtime.status();
         effects.count(count, workers);

@@ -62,6 +62,7 @@ export const createWatchEffects =
     ctx: Readonly<{
       hasUI: boolean;
       ui: Readonly<{
+        notify: ExtensionContext["ui"]["notify"];
         setStatus: ExtensionContext["ui"]["setStatus"];
         theme: Pick<ExtensionContext["ui"]["theme"], "fg">;
       }>;
@@ -86,6 +87,15 @@ export const createWatchEffects =
           ? ctx.ui.theme.fg("muted", `Loading CI failure logs for ${repo}…`)
           : undefined;
         ctx.ui.setStatus(loadingKey, label);
+      },
+      reportFailure: (error) => {
+        const reason = error instanceof Error ? error.message : String(error);
+        const message = `woodpecker: monitor cleanup or notification failed: ${reason}`;
+        if (ctx.hasUI) {
+          ctx.ui.notify(message, "error");
+          return;
+        }
+        process.emitWarning(message);
       },
       run,
       send: notify,

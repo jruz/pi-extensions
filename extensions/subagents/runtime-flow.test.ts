@@ -27,7 +27,8 @@ it("installs each transition before callbacks resume the worker", async () => {
     .mockResolvedValue({ data: worker, success: true });
   const notify = vi.fn<Parameters<typeof createSubagentRuntime>[1]>();
   const counts = vi.fn<(count: number) => void>();
-  const runtime = createSubagentRuntime(open, notify, counts);
+  const report = vi.fn<Parameters<typeof createSubagentRuntime>[2]>();
+  const runtime = createSubagentRuntime(open, notify, report, counts);
   const resumed =
     Promise.withResolvers<Awaited<ReturnType<typeof runtime.steer>>>();
   const snapshots: (readonly SubagentStatus[])[] = [];
@@ -82,7 +83,8 @@ it("keeps worker IDs monotonic after startup failure and removal", async () => {
     .mockResolvedValueOnce(failure)
     .mockResolvedValue({ data: worker, success: true });
   const notify = vi.fn<Parameters<typeof createSubagentRuntime>[1]>();
-  const runtime = createSubagentRuntime(open, notify);
+  const report = vi.fn<Parameters<typeof createSubagentRuntime>[2]>();
+  const runtime = createSubagentRuntime(open, notify, report);
   try {
     const failed = await runtime.start("First", "worker");
     expect(failed).toEqual(failure);
@@ -110,7 +112,8 @@ it("settles independent workers in completion order without replacing their peer
     .mockResolvedValueOnce({ data: second.worker, success: true });
   const notify = vi.fn<Parameters<typeof createSubagentRuntime>[1]>();
   const counts = vi.fn<(count: number) => void>();
-  const runtime = createSubagentRuntime(open, notify, counts);
+  const report = vi.fn<Parameters<typeof createSubagentRuntime>[2]>();
+  const runtime = createSubagentRuntime(open, notify, report, counts);
   try {
     await runtime.start("First assignment", "worker");
     await runtime.start("Second assignment", "reviewer");

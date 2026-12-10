@@ -89,9 +89,11 @@ it.each([
       },
     );
     const notify = vi.fn<Parameters<typeof createSubagentRuntime>[1]>();
+    const report = vi.fn<Parameters<typeof createSubagentRuntime>[2]>();
     const runtime = createSubagentRuntime(
       () => openWorker(directory, role, () => Promise.resolve(modelRuntime)),
       notify,
+      report,
     );
     try {
       await runtime.start("Run checks", role);

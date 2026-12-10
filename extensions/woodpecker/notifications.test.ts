@@ -32,6 +32,8 @@ const dependencies = () => {
     {
       hasUI: false,
       ui: {
+        notify:
+          vi.fn<Parameters<typeof createWatchEffects>[1]["ui"]["notify"]>(),
         setStatus:
           vi.fn<Parameters<typeof createWatchEffects>[1]["ui"]["setStatus"]>(),
         theme: { fg: (_color, content) => content },

@@ -20,6 +20,23 @@ const result = (text: string) => ({
   details: {},
 });
 
+const runStopSteps = (steps: readonly (() => void)[]) => {
+  const failures = steps.flatMap((step): readonly unknown[] => {
+    try {
+      step();
+      return [];
+    } catch (error) {
+      return [error];
+    }
+  });
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1)
+    throw new AggregateError(
+      failures,
+      `woodpecker: watch stop failed: ${failures.map(String).join("; ")}`,
+    );
+};
+
 export const createWatches = (dependencies: WatchDependencies) => {
   const reportError = dependencies.report;
   const readTarget = (input: unknown): WatchTarget => {
@@ -37,11 +54,13 @@ export const createWatches = (dependencies: WatchDependencies) => {
   const snapshots = new Map<string, readonly Pipeline[]>();
   const pending = new Map<string, AbortController>();
   const stop = (key: string) => {
-    pending.get(key)?.abort();
+    const starting = pending.get(key);
+    const subscription = subscriptions.get(key);
     pending.delete(key);
-    subscriptions.get(key)?.stop();
     subscriptions.delete(key);
     snapshots.delete(key);
+    starting?.abort();
+    subscription?.stop();
   };
 
   const watch = async (
@@ -76,6 +95,25 @@ export const createWatches = (dependencies: WatchDependencies) => {
       pending.delete(key);
       snapshots.set(key, initial);
       const timers = new Set<ReturnType<typeof setTimeout>>();
+      const notifyMonitoringStopped = (error: unknown) => {
+        const reason = (() => {
+          const diagnostic = requestError(error);
+          try {
+            reportError(diagnostic);
+            return diagnostic;
+          } catch (loggingError) {
+            const message =
+              loggingError instanceof Error
+                ? loggingError.message
+                : String(loggingError);
+            return `${diagnostic}; diagnostic logging failed: ${message}`;
+          }
+        })();
+        dependencies.monitoringStopped(
+          `Woodpecker CI monitoring stopped for ${repo} ${label}: ${reason}. Subscribe again to resume.`,
+          { args: { branch, commit, repo }, reason },
+        );
+      };
       const poll = async (): Promise<void> => {
         try {
           const current = await client.pipelines(
@@ -99,22 +137,21 @@ export const createWatches = (dependencies: WatchDependencies) => {
           schedule();
         } catch (error) {
           if (controller.signal.aborted) return;
-          const reason = requestError(error);
-          reportError(reason);
-          stop(key);
-          dependencies.monitoringStopped(
-            `Woodpecker CI monitoring stopped for ${repo} ${label}: ${reason}. Subscribe again to resume.`,
-            { args: { branch, commit, repo }, reason },
-          );
+          runStopSteps([
+            () => {
+              stop(key);
+            },
+            () => {
+              notifyMonitoringStopped(error);
+            },
+          ]);
         }
       };
       const schedule = () => {
+        if (controller.signal.aborted) return;
         const timer = setTimeout(() => {
           timers.delete(timer);
-          poll().catch((error: unknown) => {
-            const reason = requestError(error);
-            reportError(reason);
-          });
+          poll().catch(effects.reportFailure);
         }, 5000);
         timer.unref();
         timers.add(timer);
@@ -123,10 +160,10 @@ export const createWatches = (dependencies: WatchDependencies) => {
         controller,
         repo,
         stop: () => {
-          effects.close();
           controller.abort();
           timers.forEach(clearTimeout);
           timers.clear();
+          effects.close();
         },
         target,
       });
@@ -176,10 +213,11 @@ export const createWatches = (dependencies: WatchDependencies) => {
   };
 
   const close = () => {
-    const pendingKeys = pending.keys();
-    const subscriptionKeys = subscriptions.keys();
-    Array.from(pendingKeys).forEach(stop);
-    Array.from(subscriptionKeys).forEach(stop);
+    const keys = [...pending.keys(), ...subscriptions.keys()];
+    const steps = keys.map((key) => () => {
+      stop(key);
+    });
+    runStopSteps(steps);
   };
 
   return { close, status, unwatch, watch };

@@ -15,6 +15,7 @@ export type OpenSubagent = (
 ) => Promise<OpenResult | Worker>;
 export type ParentEffects = Readonly<{
   notify: (report: Outcome) => void;
+  report: (error: unknown) => void;
   count: (count: number, workers: readonly SubagentStatus[]) => void;
   publish: ActivitySink;
   acknowledge: (status: SubagentStatus) => void;

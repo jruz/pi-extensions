@@ -85,10 +85,12 @@ it("reports warning in status and stops after the limit turn's tools without ano
     });
     modelRuntime.registerNativeProvider({ ...faux.provider, streamSimple });
     const notify = vi.fn<Parameters<typeof createSubagentRuntime>[1]>();
+    const report = vi.fn<Parameters<typeof createSubagentRuntime>[2]>();
     const runtime = createSubagentRuntime(
       () =>
         openWorker(directory, "worker", () => Promise.resolve(modelRuntime)),
       notify,
+      report,
     );
     try {
       await runtime.start("Start", "worker");

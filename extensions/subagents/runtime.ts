@@ -17,6 +17,7 @@ export type { SubagentRuntime } from "./runtime.types.ts";
 export const createSubagentRuntime = (
   open: (role: SubagentRole) => Promise<OpenResult>,
   notify: (outcome: Outcome) => void,
+  report: (error: unknown) => void,
   onActiveChange?: (count: number) => void,
 ): SubagentRuntime => {
   const resources: Resources = {
@@ -78,9 +79,7 @@ export const createSubagentRuntime = (
           },
         );
       })
-      .catch((error: unknown) => {
-        process.emitWarning(`Subagent notification failed: ${String(error)}`);
-      });
+      .catch(report);
   };
   const execute = (
     effect: Effect,

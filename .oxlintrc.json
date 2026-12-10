@@ -8,6 +8,7 @@
       "rules": {
         "project/tool-card-boundary": "error",
         "project/pi-boundary": "error",
+        "project/diagnostic-output": "error",
         "no-restricted-imports": [
           "error",
           {

@@ -26,6 +26,7 @@ export type Subscription = Readonly<{
 
 type WatchEffects = Readonly<{
   run: RunCli;
+  reportFailure: (error: unknown) => void;
   loading: (active: boolean) => void;
   send: (content: string, details: Notification) => void;
   limit: (content: string) => string;

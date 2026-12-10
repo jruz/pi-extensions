@@ -57,5 +57,13 @@ export const createParentEffects = (
       });
     },
     publish: activity.send,
+    report: (error) => {
+      const message = `Subagent notification failed: ${String(error)}`;
+      if (mode === "tui") {
+        ui.notify(message, "error");
+        return;
+      }
+      process.emitWarning(message);
+    },
   };
 };
