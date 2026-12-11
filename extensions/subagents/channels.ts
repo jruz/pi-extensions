@@ -10,10 +10,8 @@ import {
   errors,
   result,
   runtimeError,
-  statusDetails,
   statusRoster,
   statusRows,
-  statusTone,
   summarize,
   workingCard,
 } from "./presentation.ts";
@@ -29,7 +27,6 @@ const request = z.discriminatedUnion("action", [
     role: subagentRoleSchema.optional(),
   }),
   z.object({ action: z.literal("steer"), id, message }),
-  z.object({ action: z.literal("status") }),
   z.object({ action: z.literal("close"), id }),
 ]);
 
@@ -87,11 +84,25 @@ export const registerSubagents = (pi: ExtensionAPI, open: OpenSubagent) => {
       current?.effects.close();
     }
   });
+  pi.registerCommand("subagents", {
+    description: "Show the current subagent roster",
+    handler: (_args, ctx) => {
+      const current = owner.current;
+      const workers = current === undefined ? [] : current.runtime.status();
+      ctx.ui.notify(
+        workers.length === 0
+          ? "No subagents."
+          : workers.map(summarize).join("\n"),
+        "info",
+      );
+      return Promise.resolve();
+    },
+  });
   registerCardTool(
     pi,
     {
       description:
-        "Spawn independent subagents for scoped coding assignments in the shared workspace. Specify role worker or reviewer; reviewer is opt-in and its assignment must include acceptance criteria and either an inline diff or an explicitly scoped saved diff path. Status lists subagents. Steer and close require the agent ID. Spawn returns before work finishes. Include allowed files, constraints, and acceptance checks. When a subagent settles, inspect its transcript and the workspace diff; settlement is not acceptance. Steer sends feedback to the same session or continues it after settlement. Close stops the subagent and leaves its saved transcript. Do not edit the same files concurrently.",
+        "Spawn independent subagents for scoped coding assignments in the shared workspace. Specify role worker or reviewer; reviewer is opt-in and its assignment must include acceptance criteria and either an inline diff or an explicitly scoped saved diff path. Steer and close require the agent ID. Spawn returns before work finishes. Pi sends settlement automatically; do other independent work or end your turn and do not poll. Include allowed files, constraints, and acceptance checks. When a subagent settles, inspect its transcript and the workspace diff; settlement is not acceptance. Steer sends feedback to the same session or continues it after settlement. Close stops the subagent and leaves its saved transcript. Do not edit the same files concurrently.",
       async execute(_id, params) {
         const input = request.safeParse(params);
         if (!input.success)
@@ -105,18 +116,6 @@ export const registerSubagents = (pi: ExtensionAPI, open: OpenSubagent) => {
         const { runtime, effects } = current;
         const { data } = input;
         switch (data.action) {
-          case "status": {
-            const status = runtime.status();
-            if (status.length === 0) return result("No subagents.");
-            const workers = status.map((worker) => ({
-              details: statusDetails(worker),
-              summary: summarize(worker),
-              tone: statusTone(worker),
-            }));
-            const text = status.map((worker) => describe(worker)).join("\n");
-            status.forEach(effects.acknowledge);
-            return result(text, false, { workers });
-          }
           case "close":
             if (!(await runtime.close(data.id)))
               return result(errors["no-worker"], true);
@@ -165,7 +164,6 @@ export const registerSubagents = (pi: ExtensionAPI, open: OpenSubagent) => {
         {
           action: Type.Union([
             Type.Literal("spawn"),
-            Type.Literal("status"),
             Type.Literal("steer"),
             Type.Literal("close"),
           ]),

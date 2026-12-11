@@ -10,11 +10,11 @@ THE delegation tool SHALL support concurrent subagent sessions.
 
 THE delegation tool SHALL assign each worker an ID unique within the parent session.
 
-WHEN the parent agent queries status, THE delegation tool SHALL list all workers owned by the parent session.
+WHEN the user invokes `/subagents`, THE extension SHALL display the parent session's worker IDs, roles, states, and known context usage without replaying replies or questions.
 
-WHILE the status card is collapsed, THE card SHALL show each worker's state without its replies or questions.
+WHEN the user invokes `/subagents`, THE extension SHALL neither request a model response nor consume pending settlement notices.
 
-WHEN the user expands the status card, THE card SHALL show available replies and questions.
+THE delegation tool SHALL instruct the parent that Pi delivers settlement automatically and that it should do independent work or end its turn instead of polling.
 
 WHEN the parent agent steers or closes a worker, THE delegation tool SHALL target only the specified worker ID.
 
@@ -68,13 +68,13 @@ WHEN the parent agent closes the worker or the parent session shuts down, THE de
 
 ## Context limit
 
-WHEN the parent agent queries status, THE delegation tool SHALL report the latest context usage for each active or settled worker with known usage.
+WHEN the user invokes `/subagents`, THE extension SHALL report the latest context usage for each active or settled worker with known usage.
 
 WHEN the delegation tool reports context usage, THE tool SHALL show `Context: N% remaining` with the remaining share of the context budget rounded to the nearest whole percent and bounded below by zero.
 
 THE delegation tool SHALL use the [status-line context budget](status-line.md#context-budget).
 
-WHILE a worker is at the warning boundary but below the stop boundary, THE delegation tool SHALL show the warning only in status.
+WHILE a worker is at the warning boundary but below the stop boundary, THE extension SHALL show the warning only in the user roster.
 
 WHEN a worker reaches the stop boundary, THE worker SHALL finish that turn's tool calls.
 
@@ -128,7 +128,9 @@ THE architecture checks SHALL run with the project checks.
 
 ## Configuration
 
-THE `subagents` tool SHALL expose `spawn`, `status`, `steer`, and `close`.
+THE `subagents` tool SHALL expose only `spawn`, `steer`, and `close`.
+
+IF the parent calls the legacy `status` action, THEN THE delegation tool SHALL reject the action.
 
 WHEN a subagent is spawned, THE tool SHALL use its role's provider, model, and thinking level in `subagents.json` in Pi’s agent directory.
 

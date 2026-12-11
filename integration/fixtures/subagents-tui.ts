@@ -86,7 +86,6 @@ export default function subagentsFixture(pi: ExtensionAPI) {
     id: 1,
     message: "Make the correction",
   });
-  const status = fauxToolCall("subagents", { action: "status" });
   const close = fauxToolCall("subagents", { action: "close", id: 1 });
   const scriptedOutput = fauxToolCall("bash", {
     command: "printf 'AGENT_SCRIPTED_TOOL_OUTPUT'",
@@ -97,7 +96,6 @@ export default function subagentsFixture(pi: ExtensionAPI) {
     fauxAssistantMessage(steer),
     fauxAssistantMessage("Correction submitted"),
     fauxAssistantMessage("Other worker reviewed"),
-    fauxAssistantMessage(status),
     fauxAssistantMessage(close),
     fauxAssistantMessage("Closed after review"),
   ]);

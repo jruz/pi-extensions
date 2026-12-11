@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { expect, it } from "vitest";
 import { withPiTmux } from "./fixtures/pi-tmux.ts";
 
-it("rounds context remaining up and down and colors the warning and stop states", async () => {
+it("shows context in the user roster without making a model request and preserves context stop", async () => {
   const cwd = resolve(import.meta.dirname, "..");
   await withPiTmux(
     {
@@ -26,26 +26,24 @@ it("rounds context remaining up and down and colors the warning and stop states"
       await submit("Check worker budget");
       await expect
         .poll(() => capture(false), pollOptions)
-        .toContain("Warning fixture settled");
-      const warning = await capture(true);
-      expect(warning).toContain(
-        "Subagent #1 (worker) is ready for review. Context: 92% remaining.",
-      );
-      expect(warning).toContain(
-        "\x1b[38;5;3mSubagent #1 (worker) is ready for review. Context: 49% remaining (warning).",
-      );
+        .toContain("Warning reviewed");
+      await submit("/subagents");
+      await expect
+        .poll(() => capture(false), pollOptions)
+        .toContain("Context: 49% remaining (warning).");
+      const warning = await capture(false);
+      expect(warning).toContain("Requests: 5");
+      expect(warning).not.toContain("Budget fixture settled");
       await submit("Continue worker");
       await expect
         .poll(() => capture(false), pollOptions)
         .toContain("Budget fixture settled");
-      const stop = await capture(true);
-      expect(stop).toContain("\x1b[38;5;1mContext limit reached");
-      expect(stop).toContain(
-        "\x1b[38;5;1mSubagent #1 (worker) is working. Context: 25% remaining.",
-      );
-      expect(stop).toContain(
-        "\x1b[38;5;1mSubagent #1 (worker) stopped at the context limit. Context: 25% remaining.",
-      );
+      await submit("/subagents");
+      await expect
+        .poll(() => capture(false), pollOptions)
+        .toContain("stopped at the context limit. Context: 25% remaining.");
+      const styled = await capture(true);
+      expect(styled).toContain("Context limit reached");
     },
   );
 }, 40_000);

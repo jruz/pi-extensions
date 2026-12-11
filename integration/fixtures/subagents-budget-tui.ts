@@ -1,3 +1,4 @@
+import { setTimeout } from "node:timers/promises";
 import {
   fauxAssistantMessage,
   fauxProvider,
@@ -16,7 +17,6 @@ export default (pi: ExtensionAPI) => {
     action: "spawn",
     message: "Check budget",
   });
-  const status = fauxToolCall("subagents", { action: "status" });
   const warn = fauxToolCall("subagents", {
     action: "steer",
     id: 1,
@@ -29,21 +29,25 @@ export default (pi: ExtensionAPI) => {
   });
   parent.setResponses([
     fauxAssistantMessage(start),
-    fauxAssistantMessage(status),
+    fauxAssistantMessage("Waiting for initial result"),
     fauxAssistantMessage(warn),
-    fauxAssistantMessage(status),
+    fauxAssistantMessage("Waiting for warning"),
     fauxAssistantMessage("Warning reviewed"),
   ]);
   pi.registerProvider(parent.provider);
+  const requests = { count: 0 };
+  pi.on("turn_start", (_event, ctx) => {
+    requests.count += 1;
+    ctx.ui.setStatus("budget-requests", `Requests: ${requests.count}`);
+  });
   pi.on("before_agent_start", (event) => {
-    if (event.messageType !== "user" || event.prompt !== "Continue worker")
-      return;
-    parent.setResponses([
-      fauxAssistantMessage(steer),
-      fauxAssistantMessage(status),
-      fauxAssistantMessage(status),
-      fauxAssistantMessage("Stop shown"),
-    ]);
+    if (event.messageType === "user" && event.prompt === "Continue worker") {
+      parent.setResponses([
+        fauxAssistantMessage(steer),
+        fauxAssistantMessage("Waiting for stop"),
+        fauxAssistantMessage("Budget fixture settled"),
+      ]);
+    }
   });
   const normal: ContextBudget = {
     level: "normal",
@@ -63,57 +67,20 @@ export default (pi: ExtensionAPI) => {
     tokens: 300_000,
     window: 400_000,
   };
-  const state: { context: ContextBudget; settledLabel: string } = {
-    context: normal,
-    settledLabel: "",
-  };
-  const blocked = Promise.withResolvers<undefined>();
-  pi.on("tool_result", (event) => {
-    if (event.toolName !== "subagents") return;
-    if (
-      event.content.some(
-        (part) =>
-          part.type === "text" &&
-          part.text.includes("is working. Context: 25% remaining."),
-      )
-    )
-      blocked.resolve(undefined);
-    if (
-      event.content.some(
-        (part) =>
-          part.type === "text" &&
-          part.text.includes(
-            "stopped at the context limit. Context: 25% remaining.",
-          ),
-      )
-    )
-      state.settledLabel = "Budget fixture settled";
-    if (
-      event.content.some(
-        (part) =>
-          part.type === "text" &&
-          part.text.includes("Context: 49% remaining (warning)."),
-      )
-    )
-      state.settledLabel = "Warning fixture settled";
-  });
-  pi.on("agent_settled", (_event, ctx) => {
-    if (state.settledLabel !== "")
-      ctx.ui.setStatus("budget-fixture", state.settledLabel);
-  });
+  const state: { context: ContextBudget } = { context: normal };
   registerSubagents(pi, () =>
     Promise.resolve({
       close: () => undefined,
       context: () => state.context,
       isStreaming: () => false,
       prompt: async (message) => {
+        await setTimeout(300);
         if (message === "Check budget") return { replies: ["Working"] };
         if (message === "Reach warning") {
           state.context = warned;
           return { replies: ["Warning"] };
         }
         state.context = stopped;
-        await blocked.promise;
         return { contextStop: stopped, replies: [] };
       },
       steer: () => Promise.resolve(),

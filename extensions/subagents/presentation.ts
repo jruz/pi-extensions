@@ -53,7 +53,7 @@ export const errors = {
     "This worker stopped at the context limit. Assign a fresh worker.",
   "no-worker": "Unknown agent ID.",
   "not-streaming":
-    "The agent is between streaming turns. Feedback was not queued. Check status before retrying.",
+    "The agent is between streaming turns. Feedback was not queued. Wait for the settlement notice before retrying.",
 };
 
 const startupError = (error: OpenError): string => {
@@ -147,24 +147,4 @@ export const statusRows = (
   if (expanded) return [row, ...details.map((text) => ({ text }))];
   if (details.length === 0) return [row];
   return [row, expandHint];
-};
-
-export const statusTone = (status: SubagentStatus) => {
-  if (status.state === "context-stop") return "error";
-  if (status.state === "opening") return "text";
-  if (status.context?.level === "stop") return "error";
-  if (status.context?.level === "warning") return "warning";
-  return "text";
-};
-
-export const statusDetails = (status: SubagentStatus): readonly string[] => {
-  switch (status.state) {
-    case "opening":
-    case "running":
-      return [];
-    case "review":
-    case "context-stop":
-    case "failed":
-      return status.replies;
-  }
 };

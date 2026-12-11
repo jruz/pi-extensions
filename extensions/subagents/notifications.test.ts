@@ -131,65 +131,48 @@ afterEach(async () => {
   await Promise.all(pending);
 });
 
-it("consumes ordinary questions and corrected results through status before close without a trailing review turn", async () => {
+it("wakes an idle parent once for each settlement without polling or replay after close", async () => {
   const runtime = await setup();
   runtime.faux.setResponses([
     call("spawn", { message: "Implement the correction" }),
-    async () => {
-      await runtime.settle(0, { replies: ["Which API?"] });
-      return call("status", {});
-    },
+    fauxAssistantMessage("Waiting for the worker."),
     call("steer", { id: 1, message: "Use the public SDK" }),
-    async () => {
-      await runtime.settle(1, { replies: ["Corrected implementation"] });
-      return call("status", {});
-    },
+    fauxAssistantMessage("Waiting for the correction."),
     call("close", { id: 1 }),
-    fauxAssistantMessage("Accepted the corrected implementation."),
+    fauxAssistantMessage("Reviewed and closed."),
   ]);
-  await runtime.session.prompt("Delegate and review the correction");
-  await runtime.quiet(6);
+  await runtime.session.prompt("Delegate and review");
+  expect(runtime.faux.state.callCount).toBe(2);
+  await runtime.settle(0, { replies: ["Which API?"] });
+  await expect.poll(() => runtime.faux.state.callCount).toBe(4);
+  await runtime.session.waitForIdle();
   expect(runtime.prompts).toEqual([
     "Implement the correction",
     "Use the public SDK",
   ]);
+  await runtime.settle(1, { replies: ["Corrected implementation"] });
+  await expect.poll(() => runtime.faux.state.callCount).toBe(6);
+  await runtime.session.waitForIdle();
+  await tick();
+  expect(runtime.faux.state.callCount).toBe(6);
   expect(runtime.closed).toEqual([true]);
+  const messages = JSON.stringify(runtime.session.messages);
+  expect(messages).toContain("Which API?");
+  expect(messages).toContain("Corrected implementation");
+});
+
+it("rejects the legacy status action", async () => {
+  const runtime = await setup();
+  runtime.faux.setResponses([
+    call("status", {}),
+    fauxAssistantMessage("Status is unavailable."),
+  ]);
+  await runtime.session.prompt("Try the legacy action");
   const results = runtime.session.messages.filter(
     (message) => message.role === "toolResult",
   );
-  const successful = results.every((message) => !message.isError);
-  const question = JSON.stringify(results[1]);
-  const corrected = JSON.stringify(results[3]);
-  const history = runtime.history();
-  expect(successful).toBe(true);
-  expect(question).toContain("Which API?");
-  expect(corrected).toContain("Corrected implementation");
-  expect(history).toMatchObject([
-    {
-      data: {
-        notices: [
-          {
-            customType: "subagents:review",
-            details: { replies: ["Which API?"], state: "review" },
-            revision: "1",
-            source: "1",
-          },
-        ],
-      },
-    },
-    {
-      data: {
-        notices: [
-          {
-            customType: "subagents:review",
-            details: { state: "review" },
-            revision: "2",
-            source: "1",
-          },
-        ],
-      },
-    },
-  ]);
+  expect(results).toHaveLength(1);
+  expect(results[0]).toMatchObject({ isError: true });
 });
 
 it("consumes several settled rounds of one worker through feedback and close without replay", async () => {
