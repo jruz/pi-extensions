@@ -12,7 +12,7 @@ const CREDENTIAL_CHECK_MS = 30_000;
 
 export type UsageState<T> =
   | Readonly<{ status: "loading" }>
-  | Readonly<{ status: "success"; value: T }>
+  | Readonly<{ status: "success"; value: T; stale: boolean }>
   | Readonly<{ status: "error" }>;
 
 type UsageSubscription<T> = Readonly<{
@@ -25,7 +25,7 @@ type UsageSubscription<T> = Readonly<{
 
 const displayState = <T>(usage: CachedUsage<T>): UsageState<T> | undefined => {
   if (usage.value !== undefined)
-    return { status: "success", value: usage.value };
+    return { stale: usage.rateLimited, status: "success", value: usage.value };
   if (usage.error !== undefined || usage.rateLimited)
     return { status: "error" };
   return undefined;
@@ -76,7 +76,7 @@ export const subscribeUsage = <T>({
       schema,
       signal,
       source,
-      ttlMs: USAGE_TTL_MS,
+      ttlMs: source.ttlMs === undefined ? USAGE_TTL_MS : source.ttlMs,
     });
     localFailure = undefined;
     const snapshot = displayState(result);

@@ -6,6 +6,8 @@ import {
   CLAUDE_PROVIDER,
   USAGE_URL,
   USAGE_TIMEOUT_MS,
+  USAGE_TTL_MS,
+  USAGE_USER_AGENT,
   limitsResponseSchema,
   unavailableLimits,
   type ClaudeLimits,
@@ -32,9 +34,11 @@ export const claudeUsageSource = async (
     return {
       fetch: () => Promise.resolve(result),
       identity: [CLAUDE_PROVIDER, USAGE_URL, "no-subscription"],
+      ttlMs: USAGE_TTL_MS,
     };
   }
   const headers = usageAuthHeaders(auth.auth, {
+    "User-Agent": USAGE_USER_AGENT,
     "anthropic-beta": "oauth-2025-04-20",
   });
   const token = auth.auth.apiKey;
@@ -43,5 +47,9 @@ export const claudeUsageSource = async (
       ? token
       : JSON.stringify([...headers]);
   const identity = [CLAUDE_PROVIDER, USAGE_URL, credentialIdentity];
-  return { fetch: (signal) => fetchOAuthUsage(headers, signal), identity };
+  return {
+    fetch: (signal) => fetchOAuthUsage(headers, signal),
+    identity,
+    ttlMs: USAGE_TTL_MS,
+  };
 };

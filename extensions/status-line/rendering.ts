@@ -123,7 +123,8 @@ const renderUsage = (
     if (state.status !== "success" || !window) return theme.fg("text", "...");
     const resetsIn =
       window.resetsAt === undefined ? "--" : formatDuration(window.resetsAt);
-    return `${formatPercent(percent).padStart(3)} (${resetsIn})`;
+    const value = `${formatPercent(percent).padStart(3)} (${resetsIn})`;
+    return state.stale ? theme.fg("warning", value) : value;
   })();
   return `${labelAndBar} ${details}`;
 };
@@ -151,7 +152,7 @@ const renderBalance = (
   if (info === undefined)
     return `${label} ${theme.fg("text", "not-available")}`;
   const amount = `${currencyPrefix(info.currency)}${info.total_balance}`;
-  return `${label} ${theme.fg("text", amount)}`;
+  return `${label} ${theme.fg(state.stale ? "warning" : "text", amount)}`;
 };
 
 const renderUsageRows = (

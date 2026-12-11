@@ -30,6 +30,7 @@ export type UsageFetchResult<T> =
 
 export type UsageSource<T> = Readonly<{
   identity: readonly string[];
+  ttlMs?: number;
   fetch: (signal: AbortSignal) => Promise<UsageFetchResult<T>>;
 }>;
 
@@ -52,7 +53,13 @@ type Snapshot<T> = Readonly<{ fetchedAt: number; value: T }>;
 
 const decisionSchema = z.discriminatedUnion("code", [
   z.object({ code: z.literal("unauthorized") }).readonly(),
-  z.object({ code: z.literal("rate-limited"), retryAt: z.number() }).readonly(),
+  z
+    .object({
+      code: z.literal("rate-limited"),
+      failures: z.int().positive().optional(),
+      retryAt: z.number(),
+    })
+    .readonly(),
   z
     .object({
       code: z.literal("backoff"),
@@ -130,11 +137,11 @@ export const rateLimitFailure = (
 ): UsageFetchFailure | undefined => {
   if (response.status !== 429) return undefined;
   const header = response.headers.get("retry-after");
-  if (header === null) return undefined;
-  const trimmed = header.trim();
   const now = Date.now();
-  const retryAt = parseRetryAfter(trimmed, now);
-  if (retryAt === undefined || retryAt <= now) return undefined;
+  const trimmed = header === null ? undefined : header.trim();
+  const parsed =
+    trimmed === undefined ? undefined : parseRetryAfter(trimmed, now);
+  const retryAt = parsed === undefined || parsed <= now ? now : parsed;
   return { code: "rate-limited", retryAt };
 };
 
@@ -308,8 +315,20 @@ const failureDecision = (
   failure: UsageFetchFailure,
   previous: FailureDecision | undefined,
 ): FailureDecision => {
-  if (failure.code === "unauthorized" || failure.code === "rate-limited")
-    return failure;
+  if (failure.code === "unauthorized") return failure;
+  if (failure.code === "rate-limited") {
+    const previousFailures = (() => {
+      if (previous?.code !== "rate-limited") return 0;
+      return previous.failures === undefined ? 1 : previous.failures;
+    })();
+    const failures = previousFailures + 1;
+    const delay = Math.min(900_000, 180_000 * 2 ** (failures - 1));
+    return {
+      code: "rate-limited",
+      failures,
+      retryAt: Math.max(failure.retryAt, Date.now() + delay),
+    };
+  }
   const failures =
     previous?.code === "backoff" ? Math.min(5, previous.failures + 1) : 1;
   const delay = Math.min(

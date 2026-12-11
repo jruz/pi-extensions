@@ -89,6 +89,7 @@ const advance = async (milliseconds: number): Promise<void> => {
 };
 
 const success = (count: number): UsageState<Usage> => ({
+  stale: false,
   status: "success",
   value: { count },
 });
@@ -139,7 +140,7 @@ describe("local usage subscriptions with a shared store", () => {
     const transportFailure = new TypeError("synthetic secret in exception");
     fetchMock.mockRejectedValueOnce(transportFailure);
     httpFailure(503);
-    httpFailure(429);
+    httpFailure(502);
     quotaResponse(2);
     const cohort = startSubscribers(() => "synthetic-token");
     await waitForTimers(subscribers);
@@ -160,7 +161,7 @@ describe("local usage subscriptions with a shared store", () => {
     expect(reportFailure.mock.calls).toEqual([
       ["refresh", "request transport failed"],
       ["refresh", "request failed: HTTP 503"],
-      ["refresh", "request failed: HTTP 429"],
+      ["refresh", "request failed: HTTP 502"],
     ]);
     cleanups.splice(0).forEach((unsubscribe) => {
       unsubscribe();
@@ -192,15 +193,19 @@ describe("local usage subscriptions with a shared store", () => {
 
   it("honors Retry-After across subscribers while keeping the last quota", async () => {
     quotaResponse(1);
-    httpFailure(429, { "retry-after": "60" });
+    httpFailure(429, { "retry-after": "0" });
     quotaResponse(2);
     const cohort = startSubscribers(() => "synthetic-limited");
     await waitForTimers(subscribers);
     await advance(30_000);
     await advance(1000);
-    cohort.expectLatest(initialQuota);
+    cohort.expectLatest({
+      stale: true,
+      status: "success",
+      value: { count: 1 },
+    });
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    await advance(30_000);
+    await advance(150_000);
     await advance(28_999);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     await advance(1);

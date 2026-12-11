@@ -1125,6 +1125,32 @@ describe("status line lifecycle", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("refreshes Claude usage at 60 seconds with the Claude Code User-Agent", async () => {
+    const runtime = await setup("anthropic", {
+      credentials: { anthropic: oauthCredential("sk-ant-oat-synthetic") },
+    });
+    await runtime.start("tui");
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledOnce();
+      const timers = vi.getTimerCount();
+      expect(timers).toBe(1);
+    });
+    const headers = new Headers(fetchMock.mock.calls[0]?.[1]?.headers);
+    const userAgent = headers.get("User-Agent");
+    expect(userAgent).toBe("claude-code/2.1.332");
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => {
+      expect(runtime.claudeAuth).toHaveBeenCalledTimes(2);
+      const timers = vi.getTimerCount();
+      expect(timers).toBe(1);
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it("keeps cached Claude usage rendered while rate limited", async () => {
     const token = "sk-ant-oat-synthetic";
     const credential = oauthCredential(token);
@@ -1144,7 +1170,7 @@ describe("status line lifecycle", () => {
       },
     );
     const limited = new Response(null, {
-      headers: { "retry-after": "120" },
+      headers: { "retry-after": "0" },
       status: 429,
     });
     fetchMock.mockResolvedValueOnce(limited);
@@ -1156,8 +1182,17 @@ describe("status line lifecycle", () => {
       expect(footer).toMatch(/5h:.*75%/u);
       expect(footer).toMatch(/7d:.*60%/u);
       expect(footer).not.toContain("err");
+      expect(footer).not.toContain("ago");
+      const fiveHour = runtime.theme.fg("warning", "75% (--)");
+      const weekly = runtime.theme.fg("warning", "60% (--)");
+      const fiveHourLabel = runtime.theme.fg("muted", "5h:");
+      const weeklyLabel = runtime.theme.fg("muted", "7d:");
+      expect(rendered).toContain(fiveHour);
+      expect(rendered).toContain(weekly);
+      expect(rendered).toContain(fiveHourLabel);
+      expect(rendered).toContain(weeklyLabel);
     });
-    await Array.fromAsync([2, 3, 4], async (resolutions) => {
+    await Array.fromAsync([2, 3, 4, 5, 6], async (resolutions) => {
       await vi.advanceTimersByTimeAsync(30_000);
       await vi.waitFor(() => {
         expect(runtime.claudeAuth).toHaveBeenCalledTimes(resolutions);

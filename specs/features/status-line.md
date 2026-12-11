@@ -86,7 +86,9 @@ THE local usage service SHALL coordinate through the shared store without a daem
 
 THE shared store SHALL isolate entries by provider, credential, and endpoint.
 
-THE usage service SHALL reuse successful responses for 30 seconds.
+THE usage service SHALL reuse successful Claude responses for 60 seconds and successful Codex and DeepSeek responses for 30 seconds.
+
+THE Claude usage request SHALL send `User-Agent: claude-code/2.1.332`.
 
 WHILE another process refreshes an identity, THE usage service SHALL wait for the shared decision instead of sending a duplicate request.
 
@@ -104,13 +106,23 @@ THE usage service SHALL NOT refresh OAuth credentials.
 
 IF Pi has no usable stored OAuth credential for a subscription, THEN THE usage service SHALL wait for Pi to provide one.
 
-IF a provider responds with HTTP 429 carrying a usable `Retry-After`, THEN THE usage service SHALL suspend requests for that identity until the indicated time.
+IF a provider responds with HTTP 429, THEN THE usage service SHALL suspend requests for that identity for 3 minutes, doubling on consecutive 429 responses up to 15 minutes.
+
+WHERE a valid future `Retry-After` exceeds the exponential delay, THE usage service SHALL use the indicated time.
+
+THE shared store SHALL persist the consecutive rate-limit count while accepting legacy decisions without a count.
+
+WHEN a request succeeds, THE usage service SHALL clear the consecutive rate-limit count.
+
+THE usage service SHALL NOT surface rate-limit warnings to the user.
 
 THE usage service SHALL accept both delay seconds and valid HTTP dates in `Retry-After`.
 
 WHEN the service records a rate-limit cooldown, THE shared store SHALL preserve the cooldown timestamp for Pi sessions running the previous extension version.
 
 WHILE a rate-limit decision is active, THE footer SHALL display the last cached response for that identity when available.
+
+WHILE displaying rate-limited cached usage, THE footer SHALL color only the usage value text with the theme warning color, preserve normal label and bar colors, and omit age text.
 
 IF a rate-limited identity has no cached response, THEN THE footer SHALL display `err`.
 
@@ -134,7 +146,7 @@ Success resets the failure streak. A rate limit retains the last successful valu
 
 Authorization rejection blocks that identity indefinitely. A credential change binds to a different identity.
 
-Transport failures, timeouts, 5xx, and 429 without usable timing enter backoff. Invalid payloads are errors, not usage data.
+Transport failures, timeouts, and 5xx enter transient backoff. Every 429 enters rate-limit cooldown, including missing, zero, invalid, or past timing. Invalid payloads are errors, not usage data.
 
 ## Prompt cache
 

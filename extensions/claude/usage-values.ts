@@ -4,6 +4,8 @@ import type { UsageFetchResult } from "../shared/usage-cache.ts";
 export const CLAUDE_PROVIDER = "anthropic";
 export const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 export const USAGE_TIMEOUT_MS = 10_000;
+export const USAGE_TTL_MS = 60_000;
+export const USAGE_USER_AGENT = "claude-code/2.1.332";
 const windowSchema = z
   .object({
     resets_at: z.iso.datetime({ offset: true }).nullish(),

@@ -185,7 +185,7 @@ describe("shared usage cache", () => {
   });
 
   it("shares a rate-limit backoff and keeps the last value", async () => {
-    const retryAt = START + TTL_MS + 120_000;
+    const retryAt = START + TTL_MS + 300_000;
     const first = success(1);
     const limited = rateLimited(retryAt);
     const recovered = success(2);
@@ -226,6 +226,69 @@ describe("shared usage cache", () => {
       refreshAt: retryAt + TTL_MS,
       value: { count: 2 },
     });
+  });
+
+  it("persists the 3m/6m/12m/15m rate-limit ladder and resets on success", async () => {
+    const fetch = vi.fn<Fetch>().mockImplementation(() => {
+      const now = Date.now();
+      const limited = rateLimited(now);
+      return Promise.resolve(limited);
+    });
+    await Array.fromAsync(
+      [180_000, 360_000, 720_000, 900_000, 900_000],
+      async (delay, index) => {
+        const now = Date.now();
+        const result = await read(fixtureIdentity, fetch);
+        expect(result.rateLimited).toBe(true);
+        expect(result.refreshAt).toBe(now + delay);
+        const content = await readFile(cachePath, "utf8");
+        const response = new Response(content);
+        const stored: unknown = await response.json();
+        expect(stored).toMatchObject({
+          decision: { code: "rate-limited", failures: index + 1 },
+        });
+        vi.setSystemTime(result.refreshAt - 1);
+        await read(fixtureIdentity, fetch);
+        expect(fetch).toHaveBeenCalledTimes(index + 1);
+        vi.setSystemTime(result.refreshAt);
+      },
+    );
+    const recoveredValue = success(2);
+    fetch.mockResolvedValueOnce(recoveredValue);
+    const recovered = await read(fixtureIdentity, fetch);
+    expect(recovered.rateLimited).toBe(false);
+    vi.setSystemTime(recovered.refreshAt);
+    const limited = await read(fixtureIdentity, fetch);
+    expect(limited.refreshAt).toBe(Date.now() + 180_000);
+    expect(limited.value).toEqual({ count: 2 });
+  });
+
+  it.each([false, true])(
+    "reads legacy rate-limit decisions without a count: %s",
+    async (nested) => {
+      await mkdir(cacheDirectory, { recursive: true });
+      const retryAt = START - 1;
+      const legacy = nested
+        ? { decision: { code: "rate-limited", retryAt } }
+        : { retryAt };
+      const content = JSON.stringify(legacy);
+      await writeFile(cachePath, content);
+      const limited = rateLimited(START);
+      const fetch = vi.fn<Fetch>().mockResolvedValue(limited);
+      const result = await read(fixtureIdentity, fetch);
+      expect(result.refreshAt).toBe(START + 360_000);
+    },
+  );
+
+  it("honors Retry-After beyond the 15 minute exponential cap", async () => {
+    const retryAt = START + 1_800_000;
+    const limited = rateLimited(retryAt);
+    const fetch = vi.fn<Fetch>().mockResolvedValue(limited);
+    const result = await read(fixtureIdentity, fetch);
+    expect(result.refreshAt).toBe(retryAt);
+    vi.setSystemTime(retryAt - 1);
+    await read(fixtureIdentity, fetch);
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it("rejects an already-aborted reader without starting a fetch", async () => {
@@ -276,7 +339,7 @@ describe("shared usage cache", () => {
       refreshAt: Date.now() + 1000,
       value: undefined,
     });
-    const retryAt = Date.now() + 120_000;
+    const retryAt = Date.now() + 180_000;
     const limited = rateLimited(retryAt);
     pending.resolve(limited);
     const cancelled = await outcome;
@@ -454,11 +517,24 @@ describe("rate-limit responses", () => {
     });
   });
 
-  it("ignores other statuses and 429s without a usable Retry-After", () => {
+  it("ignores other statuses", () => {
     const ok = new Response(null, { status: 200 });
-    const bare = new Response(null, { status: 429 });
-    const invalid = tooManyRequests("soon");
-    const results = [ok, bare, invalid].map(rateLimitFailure);
-    expect(results).toEqual([undefined, undefined, undefined]);
+    const failure = rateLimitFailure(ok);
+    expect(failure).toBeUndefined();
   });
+
+  it.each([undefined, "soon", "0", "Sun, 04 Jan 2026 12:00:00 GMT"])(
+    "classifies 429 without future Retry-After as rate-limited: %s",
+    (header) => {
+      const response =
+        header === undefined
+          ? new Response(null, { status: 429 })
+          : tooManyRequests(header);
+      const failure = rateLimitFailure(response);
+      expect(failure).toEqual({
+        code: "rate-limited",
+        retryAt: START,
+      });
+    },
+  );
 });
