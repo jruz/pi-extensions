@@ -47,6 +47,11 @@ const features: readonly Feature[] = [
     facades: ["index.ts"],
   },
   {
+    adapters: ["catalog.ts", "channels.ts", "metadata.ts", "provider.ts"],
+    directory: "codex-models",
+    facades: ["index.ts"],
+  },
+  {
     adapters: ["channels.ts", "storage.ts"],
     directory: "codex-account-swap",
     entrypoint: "codex-account-swap.ts",
