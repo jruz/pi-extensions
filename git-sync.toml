@@ -1,0 +1,5 @@
+interval_seconds = 600
+
+[[actions]]
+paths = ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"]
+command = "just ts::install"
