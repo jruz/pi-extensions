@@ -4,6 +4,7 @@ import {
   InMemoryCredentialStore,
   InMemoryModelsStore,
 } from "@earendil-works/pi-ai";
+import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import * as codexProviders from "@earendil-works/pi-ai/providers/openai-codex";
 import { describe, expect, it, vi } from "vitest";
 import { createCodexProvider } from "../extensions/codex-models/provider.ts";
@@ -15,14 +16,22 @@ import {
   requestUrl,
 } from "./fixtures/codex-models.ts";
 
-vi.mock("@earendil-works/pi-ai/providers/openai-codex", async (original) => {
-  const actual = await original<typeof codexProviders>();
+vi.mock("@earendil-works/pi-ai/providers/all", async (original) => {
+  const actual =
+    await original<typeof import("@earendil-works/pi-ai/providers/all")>();
   return {
     ...actual,
-    openaiCodexProvider: vi.fn<typeof actual.openaiCodexProvider>(
-      actual.openaiCodexProvider,
-    ),
+    builtinProviders: vi.fn<typeof builtinProviders>(actual.builtinProviders),
   };
+});
+
+it("keeps both streaming paths on Pi's session-managed Codex transport", () => {
+  const host = codexProviders.openaiCodexProvider();
+  vi.mocked(builtinProviders).mockReturnValueOnce([host]);
+  const stream = vi.spyOn(host, "stream");
+  const streamSimple = vi.spyOn(host, "streamSimple");
+  const provider = createCodexProvider(fetch);
+  expect(provider).toMatchObject({ stream, streamSimple });
 });
 
 const providerId = "openai-codex";
@@ -453,8 +462,9 @@ describe("native Codex model discovery", () => {
     async ({ removed, usable, missing }) => {
       const builtin = codexProviders.openaiCodexProvider();
       const builtins = builtin.getModels().filter(({ id }) => id !== removed);
-      const factory = vi.mocked(codexProviders.openaiCodexProvider);
-      factory.mockReturnValueOnce({ ...builtin, getModels: () => builtins });
+      vi.mocked(builtinProviders).mockReturnValueOnce([
+        { ...builtin, getModels: () => builtins },
+      ]);
       const request = catalogRequest([
         { ...backendModel, slug: usable },
         { ...backendModel, slug: missing },
@@ -485,8 +495,9 @@ describe("native Codex model discovery", () => {
       const getModels = vi.fn<typeof builtin.getModels>(() =>
         includeTemplates ? [...builtins, future] : [future],
       );
-      const factory = vi.mocked(codexProviders.openaiCodexProvider);
-      factory.mockReturnValueOnce({ ...builtin, getModels });
+      vi.mocked(builtinProviders).mockReturnValueOnce([
+        { ...builtin, getModels },
+      ]);
       const request = successfulRequest();
       const { models } = await setup(request);
       const result = await models.refresh({ force: true });

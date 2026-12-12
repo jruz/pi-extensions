@@ -5,7 +5,7 @@ import {
   type Provider,
   type RefreshModelsContext,
 } from "@earendil-works/pi-ai";
-import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
+import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { z } from "zod";
 import { catalogFailureMessage, catalogModels } from "./catalog.ts";
 import type { CatalogFailure } from "./catalog.types.ts";
@@ -88,11 +88,12 @@ const restoredCatalog = (context: RefreshModelsContext, providerId: string) =>
     .filter((model) => model.provider === providerId)
     .filter((model) => hasApi(model, "openai-codex-responses"));
 
-export const createCodexProvider = (
-  request: typeof fetch,
-): Provider<"openai-codex-responses"> => {
-  const base = openaiCodexProvider();
-  const builtins = base.getModels();
+export const createCodexProvider = (request: typeof fetch): Provider => {
+  const base = builtinProviders().find(({ id }) => id === "openai-codex");
+  if (!base) throw new Error("Pi's built-in Codex provider is missing");
+  const builtins = base
+    .getModels()
+    .filter((model) => hasApi(model, "openai-codex-responses"));
   const metadata = modelMetadata(builtins);
   let catalog: CatalogState<Model<"openai-codex-responses">> = {
     models: [],
