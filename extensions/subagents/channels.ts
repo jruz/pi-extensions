@@ -16,6 +16,7 @@ import {
   workingCard,
 } from "./presentation.ts";
 import { subagentReportCards } from "./report-card.ts";
+import { workerRuntime } from "./worker-effects.ts";
 import { createSubagentRuntime } from "./runtime.ts";
 
 const message = z.string().trim().min(1).max(16000);
@@ -49,7 +50,10 @@ const roleParameter = Type.Union([workerRole, reviewerRole], {
 });
 const toolRole = Type.Optional(roleParameter);
 
-export const registerSubagents = (pi: ExtensionAPI, open: OpenSubagent) => {
+export const registerSubagents = (
+  pi: ExtensionAPI,
+  open: OpenSubagent<ReturnType<typeof workerRuntime>>,
+) => {
   const notice = registerCardNotice(
     pi,
     "subagents:review",
@@ -60,10 +64,11 @@ export const registerSubagents = (pi: ExtensionAPI, open: OpenSubagent) => {
     await owner.current?.runtime.closeAll();
     owner.current?.effects.close();
     const { cwd } = ctx;
+    const createRuntime = workerRuntime(ctx.modelRegistry);
     const effects = createParentEffects(pi, ctx, notice);
     const runtime = createSubagentRuntime(
       async (role) => {
-        const opened = await open(cwd, role, effects.publish);
+        const opened = await open(cwd, role, effects.publish, createRuntime);
         return "success" in opened ? opened : { data: opened, success: true };
       },
       effects.notify,
@@ -199,6 +204,8 @@ export const registerSubagents = (pi: ExtensionAPI, open: OpenSubagent) => {
   );
 };
 
-export const createSubagents = (open: OpenSubagent) => (pi: ExtensionAPI) => {
-  registerSubagents(pi, open);
-};
+export const createSubagents =
+  (open: OpenSubagent<ReturnType<typeof workerRuntime>>) =>
+  (pi: ExtensionAPI) => {
+    registerSubagents(pi, open);
+  };

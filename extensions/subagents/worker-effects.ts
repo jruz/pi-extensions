@@ -6,6 +6,7 @@ import {
   createCodemodeExtension,
   DefaultResourceLoader,
   getAgentDir,
+  type ModelRegistry,
   ModelRuntime,
   SessionManager,
   SettingsManager,
@@ -199,10 +200,23 @@ const createWorker = async (
   };
 };
 
+export const workerRuntime =
+  (registry: ModelRegistry) => async (provider: string) => {
+    const runtime = await ModelRuntime.create();
+    const native = registry.getRegisteredNativeProvider(provider);
+    if (native !== undefined) {
+      runtime.registerNativeProvider(native);
+      return runtime;
+    }
+    const config = registry.getRegisteredProviderConfig(provider);
+    if (config !== undefined) runtime.registerProvider(provider, config);
+    return runtime;
+  };
+
 export const openWorker = async (
   cwd: string,
   role: SubagentRole,
-  createRuntime: () => Promise<ModelRuntime> = () => ModelRuntime.create(),
+  createRuntime: (provider: string) => Promise<ModelRuntime>,
   publish?: ActivitySink,
 ): Promise<OpenResult> => {
   const agentDir = getAgentDir();
@@ -214,7 +228,7 @@ export const openWorker = async (
       : { data: instructions, success: true as const };
   if (!prompt.success) return prompt;
   const { model: modelId, provider, thinkingLevel } = config.data;
-  const modelRuntime = await createRuntime();
+  const modelRuntime = await createRuntime(provider);
   const model = modelRuntime.getModel(provider, modelId);
   if (model === undefined)
     return {

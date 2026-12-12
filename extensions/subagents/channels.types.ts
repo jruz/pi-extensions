@@ -8,10 +8,11 @@ import type {
 } from "./runtime.types.ts";
 import type { OpenResult, Worker } from "./worker.types.ts";
 
-export type OpenSubagent = (
+export type OpenSubagent<RuntimeFactory> = (
   cwd: string,
   role: SubagentRole,
   publish: ActivitySink,
+  createRuntime: RuntimeFactory,
 ) => Promise<OpenResult | Worker>;
 export type ParentEffects = Readonly<{
   notify: (report: Outcome) => void;

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -15,8 +15,8 @@ import {
   SettingsManager,
   type ExtensionError,
 } from "@earendil-works/pi-coding-agent";
-import { afterEach, expect, it } from "vitest";
-import { registerSubagents } from "./index.ts";
+import { afterEach, expect, it, vi } from "vitest";
+import subagents, { registerSubagents } from "./index.ts";
 import type { Worker, WorkerTurn } from "./worker.types.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -26,7 +26,7 @@ const call = (action: string, extra: Readonly<Record<string, unknown>>) => {
   return fauxAssistantMessage(toolCall);
 };
 
-const setup = async () => {
+const setup = async (astra?: ReturnType<typeof fauxProvider>) => {
   const root = tmpdir();
   const prefix = join(root, "pi-subagent-notices-");
   const directory = await mkdtemp(prefix);
@@ -59,7 +59,12 @@ const setup = async () => {
     cwd: directory,
     extensionFactories: [
       (pi) => {
-        registerSubagents(pi, () => Promise.resolve(worker));
+        if (astra === undefined) {
+          registerSubagents(pi, () => Promise.resolve(worker));
+          return;
+        }
+        pi.registerProvider(astra.provider);
+        subagents(pi);
       },
     ],
     noContextFiles: true,
@@ -123,13 +128,46 @@ const setup = async () => {
         (entry) =>
           entry.type === "custom" && entry.customType === "reports:history",
       );
-  return { closed, faux, history, prompts, quiet, session, settle };
+  return { closed, directory, faux, history, prompts, quiet, session, settle };
 };
 
 afterEach(async () => {
   const pending = cleanups.splice(0).map((cleanup) => cleanup());
   await Promise.all(pending);
+  vi.unstubAllEnvs();
 });
+
+it.each(["worker", "reviewer"])(
+  "spawns a %s with the parent's Astra provider",
+  async (role) => {
+    const model = "gpt-6.3-astra";
+    const provider = "openai-codex";
+    const astra = fauxProvider({ models: [{ id: model }], provider });
+    const { directory, faux, session } = await setup(astra);
+    vi.stubEnv("PI_CODING_AGENT_DIR", directory);
+    const config = { model, provider, thinkingLevel: "low" };
+    const other = { ...config, model: "unregistered-model" };
+    const roles = JSON.stringify({
+      reviewer: role === "reviewer" ? config : other,
+      worker: role === "worker" ? config : other,
+    });
+    const configPath = join(directory, "subagents.json");
+    const reviewerPath = join(directory, "reviewer.md");
+    await writeFile(configPath, roles);
+    await writeFile(reviewerPath, "Review the supplied diff.");
+    astra.setResponses([fauxAssistantMessage("Astra completed the task.")]);
+    faux.setResponses([
+      call("spawn", { message: "Verify this diff: -old\\n+new", role }),
+      fauxAssistantMessage("Waiting."),
+      fauxAssistantMessage("Received."),
+    ]);
+    await session.prompt("Delegate");
+    await expect.poll(() => astra.state.callCount).toBe(1);
+    await expect
+      .poll(() => JSON.stringify(session.messages))
+      .toContain("Astra completed the task.");
+  },
+);
 
 it("wakes an idle parent once for each settlement without polling or replay after close", async () => {
   const runtime = await setup();
