@@ -3,11 +3,12 @@ import { formatWatchBaseline } from "./baseline.ts";
 import { publishUpdates } from "./notifications.ts";
 import { requestError } from "./request.ts";
 import {
-  formatWatchTarget,
+  toTarget,
   subscriptionKey,
   watchTargetSchema,
   type WatchTarget,
 } from "./target.ts";
+import * as core from "../../gleam/build/dev/javascript/activity/woodpecker.mjs";
 import type {
   CreateWatchEffects,
   SchedulePoll,
@@ -81,17 +82,14 @@ export const createWatches = (dependencies: WatchDependencies) => {
   ) => {
     const { repo, branch, commit } = args;
     const target = readTarget({ branch, commit });
-    const label = formatWatchTarget(target);
+    const filter = toTarget(target);
     const key = subscriptionKey(repo, target);
     const subscription = { key, repo, target };
     const action = dispatch({ subscription, type: "start" });
     if (action.type === "duplicate") {
-      const prefix =
-        action.phase === "active"
-          ? "Already watching"
-          : "CI watch starting for";
+      const message = core.duplicate(repo, filter, action.phase === "active");
       return {
-        ...result(`${prefix} ${repo} ${label}`),
+        ...result(message),
         details: { duplicate: action.phase },
       };
     }
@@ -125,10 +123,11 @@ export const createWatches = (dependencies: WatchDependencies) => {
             return `${diagnostic}; diagnostic logging failed: ${message}`;
           }
         })();
-        dependencies.monitoringStopped(
-          `Woodpecker CI monitoring stopped for ${repo} ${label}: ${reason}. Subscribe again to resume.`,
-          { args: { branch, commit, repo }, reason },
-        );
+        const message = core.interrupted(repo, filter, reason);
+        dependencies.monitoringStopped(message, {
+          args: { branch, commit, repo },
+          reason,
+        });
       };
       const poll = async (): Promise<void> => {
         try {
@@ -208,9 +207,9 @@ export const createWatches = (dependencies: WatchDependencies) => {
     const outcome = dispatch({ key, type: "stop" });
     const stopped = outcome.type === "stop";
     if (stopped) outcome.subscriptions.forEach(release);
-    const action = stopped ? "Stopped watching" : "No matching watch for";
-    const label = formatWatchTarget(target);
-    const response = result(`${action} ${repo} ${label}`);
+    const filter = toTarget(target);
+    const message = core.stopped(repo, filter, stopped);
+    const response = result(message);
     return { ...response, details: { stopped } };
   };
 

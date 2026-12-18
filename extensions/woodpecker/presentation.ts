@@ -1,49 +1,19 @@
 import { z } from "zod";
+import * as core from "../../gleam/build/dev/javascript/activity/woodpecker_cards.mjs";
+import { toList } from "../../gleam/boundary/list.ts";
+import type { CardRow, ToolCard } from "../shared/tool-card.types.ts";
 import {
-  type CardRow,
-  type CardState,
-  type ToolCard,
-} from "../shared/tool-card.types.ts";
-import {
-  formatPipelineLocation,
+  toPipeline,
+  snapshot,
   pipelineSchema,
   type Pipeline,
 } from "./client.ts";
-import { selectErrorLines, type Diagnostics } from "./diagnostics.ts";
-import type { Notification, PipelineUpdate } from "./notifications.ts";
-import { watchTargetSchema } from "./target.ts";
-
-const card = (
-  state: CardState,
-  status: string,
-  rows: readonly CardRow[] = [],
-): ToolCard => ({ rows, state, status, title: "Woodpecker CI" });
-
-const pipelineStatus = (status: string) => {
-  switch (status) {
-    case "success":
-      return card("success", "Passed");
-    case "failure":
-      return card("failure", "Failed");
-    case "running":
-      return card("running", "Running");
-    case "pending":
-      return card("pending", "Pending");
-    default:
-      return card("idle", status);
-  }
-};
-
-const pipelineCard = (repo: string, pipeline: Pipeline) => ({
-  ...pipelineStatus(pipeline.status),
-  rows: [
-    {
-      singleLine: true,
-      text: `${repo} · ${formatPipelineLocation(pipeline)} · #${pipeline.number} · ${pipeline.commit.slice(0, 7)}`,
-    },
-  ],
-});
-
+import {
+  toUpdate,
+  type Notification,
+  type PipelineUpdate,
+} from "./notifications.ts";
+import { toTarget, watchTargetSchema } from "./target.ts";
 const repoSchema = z.object({ repo: z.string().min(1) }).readonly();
 const watchCallSchema = z.intersection(repoSchema, watchTargetSchema);
 const baselineSchema = z
@@ -72,189 +42,114 @@ type WatchView = Readonly<{
   isPartial: boolean;
 }>;
 
-const identityRows = (args: unknown, expanded: boolean) => {
+const identity = (args: unknown) => {
   const call = watchCallSchema.safeParse(args);
-  if (!call.success) return [];
-  const { kind, repo, value } = call.data;
-  const label = kind === "commit" && !expanded ? value.slice(0, 7) : value;
-  return [{ singleLine: true, text: `${repo} · ${kind} ${label}` }];
+  if (!call.success) return core.Identity$Unknown();
+  const target = toTarget(call.data);
+  return core.Identity$Known(call.data.repo, target);
 };
-
-const waiting = {
-  text: "Waiting for a matching pipeline",
-  tone: "muted",
-} as const;
-
+const states = z.enum(["idle", "running", "pending", "success", "failure"]);
+const tones = z.enum(["error", "accent", "muted"]);
+const row = (value: core.Row$): CardRow => {
+  const text = core.Row$Row$text(value);
+  const tone = core.Row$Row$tone(value);
+  if (core.Row$Row$single(value)) return { singleLine: true, text };
+  return tone === "" ? { text } : { text, tone: tones.parse(tone) };
+};
+const card = (value: core.Card$): ToolCard => {
+  const state = core.Card$Card$state(value);
+  const rows = [...core.Card$Card$rows(value)];
+  return {
+    rows: rows.map(row),
+    state: states.parse(state),
+    status: core.Card$Card$status(value),
+    title: "Woodpecker CI",
+  };
+};
 export const watchCall = (args: unknown) => {
-  const rows = identityRows(args, false);
-  return [card("pending", "Watch starting", rows)];
+  const input = identity(args);
+  const value = core.watch_call(input);
+  return [card(value)];
 };
-
+const render = (
+  request: core.Request$,
+  view: WatchView,
+  text: string,
+  outcome: core.Outcome$<Pipeline>,
+) => {
+  const input = identity(view.args);
+  const cards = [
+    ...core.result(
+      request,
+      input,
+      view.expanded,
+      view.isError,
+      view.isPartial,
+      text,
+      outcome,
+    ),
+  ];
+  return cards.map(card);
+};
+const watchOutcome = (details: unknown): core.Outcome$<Pipeline> => {
+  const duplicate = duplicateSchema.safeParse(details);
+  if (duplicate.success)
+    return core.Outcome$Duplicate(duplicate.data.duplicate === "active");
+  const baseline = baselineSchema.safeParse(details);
+  if (!baseline.success) return core.Outcome$Legacy();
+  if (baseline.data.pipeline === null) return core.Outcome$Waiting();
+  const pipeline = toPipeline(baseline.data.pipeline);
+  return core.Outcome$Initial(pipeline);
+};
 export const watchResult = (
   details: unknown,
   text: string,
   view: WatchView,
 ) => {
-  const rows = identityRows(view.args, view.expanded);
-  if (view.isError)
-    return [
-      card("failure", "Could not start watch", [
-        ...rows,
-        { text, tone: "error" },
-      ]),
-    ];
-  if (view.isPartial)
-    return [card("running", "Checking current pipelines…", rows)];
-  const duplicate = duplicateSchema.safeParse(details);
-  if (duplicate.success)
-    return duplicate.data.duplicate === "active"
-      ? [card("running", "Already watching", rows)]
-      : [card("pending", "Watch starting", rows)];
-  const baseline = baselineSchema.safeParse(details);
-  if (view.expanded || !baseline.success)
-    return [card("running", "Watching", [...rows, { text }])];
-  if (baseline.data.pipeline === null)
-    return [card("running", "Watching", [...rows, waiting])];
-  const call = watchCallSchema.safeParse(view.args);
-  if (!call.success) return [card("running", "Watching", [{ text }])];
-  const pipeline = pipelineCard(call.data.repo, baseline.data.pipeline);
-  return [
-    {
-      ...pipeline,
-      rows: [
-        ...pipeline.rows,
-        { text: "Watch active · initial status", tone: "muted" } as const,
-      ],
-    },
-  ];
+  const request = core.Request$Watch();
+  const outcome = watchOutcome(details);
+  return render(request, view, text, outcome);
 };
-
 export const unwatchResult = (
   details: unknown,
   text: string,
   view: WatchView,
 ) => {
-  const rows = identityRows(view.args, view.expanded);
-  if (view.isError)
-    return [
-      card("failure", "Watch request failed", [
-        ...rows,
-        { text, tone: "error" },
-      ]),
-    ];
-  if (view.isPartial) return [card("pending", "Stopping watch", rows)];
-  const outcome = unwatchSchema.safeParse(details);
-  if (!outcome.success)
-    return [card("idle", "Watch stopped", [...rows, { text }])];
-  return [
-    card(
-      "idle",
-      outcome.data.stopped ? "Watch stopped" : "No matching watch",
-      rows,
-    ),
-  ];
+  const request = core.Request$Unwatch();
+  const stop = unwatchSchema.safeParse(details);
+  const outcome: core.Outcome$<Pipeline> = stop.success
+    ? core.Outcome$Stopped(stop.data.stopped)
+    : core.Outcome$Legacy();
+  return render(request, view, text, outcome);
 };
-
-export const watchList = (details: unknown, text: string, view: WatchView) => {
-  if (view.isError)
-    return [card("failure", "Watch request failed", [{ text, tone: "error" }])];
-  if (view.isPartial) return [card("running", "Checking active watches")];
+const listing = (details: unknown): core.Outcome$<Pipeline> => {
   const list = watchListSchema.safeParse(details);
-  if (!list.success) return [card("idle", "Active watches", [{ text }])];
-  if (list.data.entries.length === 0)
-    return [card("idle", "No active watches")];
-  return [
-    card("idle", "Active watches"),
-    ...list.data.entries.flatMap(({ kind, value, repo, pipelines }) => {
-      const rows = identityRows({ [kind]: value, repo }, view.expanded);
-      if (pipelines.length === 0) return [card("pending", waiting.text, rows)];
-      const selected = view.expanded ? pipelines : pipelines.slice(0, 1);
-      const count = pipelines.length - selected.length;
-      const more: CardRow[] =
-        count > 0
-          ? [{ text: `${count} more · expand to view`, tone: "muted" }]
-          : [];
-      return selected.map((pipeline, index) => {
-        const current = pipelineCard(repo, pipeline);
-        return {
-          ...current,
-          rows: [...current.rows, ...(index === 0 ? [...rows, ...more] : [])],
-        };
-      });
-    }),
-  ];
+  if (!list.success) return core.Outcome$Legacy();
+  const entries = list.data.entries.map((entry) => {
+    const target = toTarget(entry);
+    const pipelines = snapshot(entry.pipelines);
+    return core.Entry$Entry(entry.repo, target, pipelines);
+  });
+  const values = toList(entries);
+  return core.Outcome$Listing(values);
 };
-
+export const watchList = (details: unknown, text: string, view: WatchView) => {
+  const request = core.Request$ListWatches();
+  const outcome = listing(details);
+  return render(request, view, text, outcome);
+};
 export const monitoringCard = ({
   args,
   reason,
-}: z.infer<typeof monitoringCardSchema>) =>
-  card("failure", "Monitoring stopped", [
-    ...identityRows(args, false),
-    { text: `Reason: ${reason}` },
-    { text: "Subscribe again to resume monitoring.", tone: "muted" },
-  ]);
-
-const stepRows = (steps: Diagnostics["steps"]): readonly CardRow[] => {
-  if (steps.length === 0)
-    return [
-      {
-        text: "No failed steps reported; inspect the pipeline logs.",
-        tone: "muted",
-      },
-    ];
-  return steps.flatMap((step): readonly CardRow[] => {
-    const duration = step.stopped - step.started;
-    const title = `${step.workflow} / ${step.name} · exit ${step.exitCode} · ${duration}s`;
-    const evidence = selectErrorLines(step.evidence).map(({ line, text }) => ({
-      text: `  L${line}: ${text}`,
-    }));
-    const error: CardRow[] =
-      step.error === "" ? [] : [{ text: `  ${step.error}`, tone: "error" }];
-    const emptyEvidence: CardRow[] =
-      evidence.length === 0
-        ? [
-            {
-              text: '  No log lines containing "error" in selected excerpts.',
-              tone: "muted",
-            },
-          ]
-        : [];
-    return [
-      { text: "" },
-      { text: title, tone: "error" },
-      ...error,
-      ...evidence,
-      ...emptyEvidence,
-      { text: `  ${step.logsCommand}`, tone: "accent" },
-    ];
-  });
+}: z.infer<typeof monitoringCardSchema>) => {
+  const input = identity(args);
+  const value = core.monitoring(input, reason);
+  return card(value);
 };
-
 export const updateCard = (update: PipelineUpdate): ToolCard => {
-  if (update.kind === "failure") {
-    const { repo, pipeline, steps } = update.diagnostics;
-    const base = pipelineCard(repo, pipeline);
-    return { ...base, rows: [...base.rows, ...stepRows(steps)] };
-  }
-  const base = pipelineCard(update.repo, update.pipeline);
-  if (update.kind === "status") return base;
-  const quotedRepo = `'${update.repo.replaceAll("'", "'\\''")}'`;
-  return {
-    ...base,
-    rows: [
-      ...base.rows,
-      {
-        text: `Failed-step diagnostics unavailable: ${update.reason}`,
-        tone: "muted",
-      },
-      {
-        text: `woodpecker-cli pipeline log show ${quotedRepo} ${update.pipeline.number}`,
-        tone: "accent",
-      },
-    ],
-  };
+  const { repo, pipeline, details } = toUpdate(update);
+  const value = core.notification(repo, pipeline, details);
+  return card(value);
 };
-
 export const notificationCards = (notification: Notification) =>
   notification.updates.map(updateCard);

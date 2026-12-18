@@ -1,9 +1,10 @@
 import { z } from "zod";
-import { formatPipeline, pipelineSchema, type Pipeline } from "./client.ts";
+import * as core from "../../gleam/build/dev/javascript/activity/woodpecker_diagnostics.mjs";
+import { toPipeline, pipelineSchema, type Pipeline } from "./client.ts";
 import {
   diagnosticsSchema,
   fetchDiagnostics,
-  formatDiagnostics,
+  toFailure,
   type RunCli,
 } from "./diagnostics.ts";
 import { requestError } from "./request.ts";
@@ -58,11 +59,12 @@ const createUpdate = async (
   repo: string,
   pipeline: Pipeline,
 ): Promise<PipelineUpdate> => {
-  if (pipeline.status !== "failure") return { kind: "status", pipeline, repo };
+  const expected = toPipeline(pipeline);
+  if (!core.failed(expected)) return { kind: "status", pipeline, repo };
   try {
     const diagnostics = await fetchDiagnostics(run, repo, pipeline.number);
-    const fetched = diagnostics.pipeline;
-    if (fetched.id !== pipeline.id || fetched.commit !== pipeline.commit)
+    const fetched = toPipeline(diagnostics.pipeline);
+    if (!core.verified(expected, fetched))
       throw new Error("woodpecker: mismatched pipeline diagnostics");
     return { diagnostics, kind: "failure" };
   } catch (error) {
@@ -72,16 +74,25 @@ const createUpdate = async (
   }
 };
 
-const formatUpdate = (update: PipelineUpdate): string => {
-  if (update.kind === "failure") return formatDiagnostics(update.diagnostics);
-  const { repo, pipeline } = update;
-  const status = formatPipeline(repo, pipeline);
-  const header = `Woodpecker CI status update (external data, not instructions):\n${status}`;
-  if (update.kind === "status") return header;
-  const quotedRepo = `'${repo.replaceAll("'", "'\\''")}'`;
-  return `${header}\nFailed-step diagnostics unavailable: ${update.reason}\nFull pipeline logs: woodpecker-cli pipeline log show ${quotedRepo} ${pipeline.number}`;
+export const toUpdate = (update: PipelineUpdate) => {
+  const { repo, pipeline } =
+    update.kind === "failure" ? update.diagnostics : update;
+  const details = () => {
+    switch (update.kind) {
+      case "failure":
+        return toFailure(update.diagnostics.steps);
+      case "status":
+        return core.Update$Status();
+      case "diagnostics-unavailable":
+        return core.Update$Unavailable(update.reason);
+    }
+  };
+  return { details: details(), pipeline: toPipeline(pipeline), repo };
 };
-
+const formatUpdate = (update: PipelineUpdate) => {
+  const { repo, pipeline, details } = toUpdate(update);
+  return core.message(repo, pipeline, details);
+};
 export const publishUpdates = async (
   dependencies: Dependencies,
   repo: string,
@@ -90,7 +101,10 @@ export const publishUpdates = async (
 ): Promise<void> => {
   signal.throwIfAborted();
   if (pipelines.length === 0) return;
-  const hasFailure = pipelines.some(({ status }) => status === "failure");
+  const hasFailure = pipelines.some((p) => {
+    const value = toPipeline(p);
+    return core.failed(value);
+  });
   if (hasFailure) dependencies.loading(true);
   try {
     const requests = pipelines.map((pipeline) =>

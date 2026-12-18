@@ -11,6 +11,7 @@ import footer_values_test
 import messenger_test
 import session_commands_test
 import subagents_test
+import woodpecker_test
 
 pub fn main() {
   activity_test.main()
@@ -26,4 +27,5 @@ pub fn main() {
   messenger_test.main()
   session_commands_test.main()
   subagents_test.main()
+  woodpecker_test.main()
 }

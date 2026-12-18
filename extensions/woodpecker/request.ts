@@ -1,35 +1,30 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import * as core from "../../gleam/build/dev/javascript/activity/woodpecker_request.mjs";
 import { ZodError } from "zod";
 
 export const requestError = (error: unknown): string => {
   if (error instanceof ZodError) return "woodpecker: invalid API response";
-  if (
-    error instanceof Error &&
-    /^woodpecker: (HTTP [1-5]\d{2}|network failure|request timeout|invalid JSON|invalid Retry-After)$/.test(
-      error.message,
-    )
-  )
-    return error.message;
-  return "woodpecker: request failed; check connectivity, configuration and API permissions";
+  const message = error instanceof Error ? error.message : "";
+  return core.diagnostic(message);
 };
-
 const retryDelay = (header: string | null, attempt: number): number => {
-  const backoff = 1000 * 2 ** attempt * (1 + Math.random() * 0.25);
-  if (header === null) return backoff;
+  const jitter = Math.random();
+  if (header === null) return core.delay(attempt, jitter, 0);
   const delay = /^\d+$/.test(header)
     ? Number(header) * 1000
     : Date.parse(header) - Date.now();
   if (!Number.isFinite(delay))
     throw new Error("woodpecker: invalid Retry-After");
-  return Math.max(backoff, delay);
+  return core.delay(attempt, jitter, delay);
 };
 
-const failureMessage = (timedOut: boolean, error: unknown): string => {
-  if (timedOut) return "woodpecker: request timeout";
-  if (error instanceof SyntaxError) return "woodpecker: invalid JSON";
-  return "woodpecker: network failure";
+const failure = (timedOut: boolean, error: unknown) => {
+  if (timedOut) return core.Failure$Timeout();
+  if (error instanceof SyntaxError) return core.Failure$InvalidJson();
+  return error instanceof TypeError
+    ? core.Failure$Network()
+    : core.Failure$Other();
 };
-
 const wait = async (delay: number, signal: AbortSignal): Promise<void> => {
   signal.throwIfAborted();
   if (delay > 2147483647) {
@@ -59,9 +54,8 @@ export const requestJson = async (
           const retryAfter = response.headers.get("Retry-After");
           await response.body?.cancel();
           return {
-            message: `woodpecker: HTTP ${response.status}`,
+            error: core.Failure$Http(response.status),
             retryAfter,
-            retryable: response.status === 429 || response.status >= 500,
             type: "failure" as const,
           };
         }
@@ -70,19 +64,20 @@ export const requestJson = async (
       } catch (error) {
         signal.throwIfAborted();
         return {
-          message: failureMessage(timeout.aborted, error),
+          error: failure(timeout.aborted, error),
           retryAfter: null,
-          retryable: timeout.aborted || error instanceof TypeError,
           type: "failure" as const,
         };
       }
     })();
     if (outcome.type === "success") return outcome.data;
-    if (!outcome.retryable || attempt === 4) throw new Error(outcome.message);
+    const decision = core.decide(outcome.error, attempt);
+    if (core.Decision$isReject(decision))
+      throw new Error(core.Decision$Reject$reason(decision));
     const delay = retryDelay(outcome.retryAfter, attempt);
-    report(
-      `${outcome.message}; retry ${attempt + 1}/4 in ${Math.ceil(delay)}ms`,
-    );
+    const message = core.Decision$Retry$message(decision);
+    const notice = core.report(message, attempt, delay);
+    report(notice);
     await wait(delay, signal);
     return attemptRequest(attempt + 1);
   };

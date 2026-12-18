@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { requestJson } from "./request.ts";
-import { pipelineQuery, type WatchTarget } from "./target.ts";
+import * as core from "../../gleam/build/dev/javascript/activity/woodpecker.mjs";
+import { toList } from "../../gleam/boundary/list.ts";
+import { toTarget, pipelineQuery, type WatchTarget } from "./target.ts";
 
 const repoSchema = z.object({ id: z.number() }).readonly();
 export const pipelineSchema = z
@@ -21,16 +23,24 @@ export const apiPipelineSchema = pipelineSchema
   .extend({ event: z.string(), ref: z.string() })
   .readonly();
 
-const matchingPipelines = (
-  pipelines: readonly Pipeline[],
-  target: WatchTarget,
-): readonly Pipeline[] =>
-  pipelines.filter((pipeline) =>
-    target.kind === "branch"
-      ? pipeline.branch === target.value
-      : pipeline.commit === target.value,
+export const toPipeline = (p: Pipeline) => {
+  const event = toList(p.event === undefined ? [] : [p.event]);
+  const ref = toList(p.ref === undefined ? [] : [p.ref]);
+  return core.Pipeline$Pipeline(
+    p,
+    p.id,
+    p.number,
+    p.status,
+    p.branch,
+    p.commit,
+    event,
+    ref,
   );
-
+};
+export const snapshot = (pipelines: readonly Pipeline[]) => {
+  const values = pipelines.map(toPipeline);
+  return toList(values);
+};
 const createPipelineReader =
   (request: (path: string, signal: AbortSignal) => Promise<unknown>) =>
   async (id: number, target: WatchTarget, signal: AbortSignal) => {
@@ -39,7 +49,11 @@ const createPipelineReader =
       signal,
     );
     const pipelines = z.array(apiPipelineSchema).readonly().parse(data);
-    return matchingPipelines(pipelines, target);
+    const filter = toTarget(target);
+    return pipelines.filter((p) => {
+      const value = toPipeline(p);
+      return core.matches(value, filter);
+    });
   };
 
 export const createClient = (report: (message: string) => void) => {
@@ -80,21 +94,16 @@ export const createClient = (report: (message: string) => void) => {
 export const changedPipelines = (
   previous: readonly Pipeline[],
   current: readonly Pipeline[],
-): readonly Pipeline[] =>
-  current.filter(
-    (pipeline) =>
-      !previous.some(
-        (old) => old.id === pipeline.id && old.status === pipeline.status,
-      ),
-  );
-
-export const formatPipelineLocation = (pipeline: Pipeline): string => {
-  if (pipeline.event === undefined || pipeline.ref === undefined)
-    return `branch ${pipeline.branch}`;
-  if (pipeline.event === "tag")
-    return `${pipeline.ref.replace(/^refs\/tags\//, "")} · tag`;
-  return `${pipeline.branch} · ${pipeline.event}`;
+): readonly Pipeline[] => {
+  const before = snapshot(previous);
+  const after = snapshot(current);
+  return [...core.changes(before, after)];
 };
-
-export const formatPipeline = (repo: string, pipeline: Pipeline): string =>
-  `${repo} ${formatPipelineLocation(pipeline)}: pipeline #${pipeline.number} ${pipeline.status} (commit ${pipeline.commit})`;
+export const formatPipelineLocation = (pipeline: Pipeline) => {
+  const p = toPipeline(pipeline);
+  return core.location(p);
+};
+export const formatPipeline = (repo: string, pipeline: Pipeline) => {
+  const p = toPipeline(pipeline);
+  return core.format(repo, p);
+};

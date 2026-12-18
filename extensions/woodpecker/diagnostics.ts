@@ -1,11 +1,9 @@
 import { stripVTControlCharacters } from "node:util";
+import * as core from "../../gleam/build/dev/javascript/activity/woodpecker_diagnostics.mjs";
+import { toList } from "../../gleam/boundary/list.ts";
 import { z } from "zod";
 import { parseJson } from "../shared/validation.ts";
-import {
-  apiPipelineSchema,
-  formatPipelineLocation,
-  pipelineSchema,
-} from "./client.ts";
+import { apiPipelineSchema, toPipeline, pipelineSchema } from "./client.ts";
 
 const stepSchema = z
   .object({
@@ -43,36 +41,33 @@ export type Diagnostics = z.infer<typeof diagnosticsSchema>;
 export type Evidence = z.infer<typeof evidenceSchema>;
 export type RunCli = (args: string[]) => Promise<string>;
 
-const sensitive =
-  /token|password|secret|authorization|credential|private.?key|api.?key|bearer/i;
-const errorLine =
-  /\berror\b|\bfatal\b|\bpanic\b|\bfailed\b|\bfailure\b|not found|no such file|command not found|permission denied/i;
-
-const cleanLine = (line: string): string => {
+const cleanLine = (line: string) => {
   const plain = stripVTControlCharacters(line).replace(/\p{Cc}/gu, " ");
-  if (sensitive.test(plain)) return "[sensitive-looking log line omitted]";
-  if (plain.length > 600) return `${plain.slice(0, 600)}… [line truncated]`;
-  return plain;
+  return core.clean(plain);
 };
-
+const toEvidence = (lines: readonly Evidence[]) => {
+  const values = lines.map(({ line, text }) =>
+    core.Evidence$Evidence(line, text),
+  );
+  return toList(values);
+};
+const fromEvidence = (line: core.Evidence$): Evidence => ({
+  line: core.Evidence$Evidence$line(line),
+  text: core.Evidence$Evidence$text(line),
+});
 export const extractEvidence = (logs: string): readonly Evidence[] => {
   const lines = logs.split("\n").map(cleanLine);
-  const hits = lines
-    .map((text, index) => ({ index, text }))
-    .filter(({ text }) => errorLine.test(text))
-    .slice(0, 3);
-  return lines
-    .map((text, index) => ({ line: index + 1, text }))
-    .filter(({ line }) =>
-      hits.some(({ index }) => line >= index - 1 && line <= index + 4),
-    );
+  const values = toList(lines);
+  const selected = [...core.evidence(values)];
+  return selected.map(fromEvidence);
 };
-
 export const selectErrorLines = (
-  evidence: readonly Evidence[],
-): readonly Evidence[] =>
-  evidence.filter(({ text }) => /\berror\b/i.test(text)).slice(0, 3);
-
+  lines: readonly Evidence[],
+): readonly Evidence[] => {
+  const values = toEvidence(lines);
+  const selected = [...core.errors(values)];
+  return selected.map(fromEvidence);
+};
 const parsePipeline = (text: string) => {
   const [id, number, status, branch, commit, event, ref] = text
     .trim()
@@ -87,7 +82,8 @@ const parsePipeline = (text: string) => {
     ref,
     status,
   });
-  if (pipeline.status !== "failure")
+  const selected = toPipeline(pipeline);
+  if (!core.failed(selected))
     throw new Error("woodpecker: selected pipeline is not failed");
   return pipeline;
 };
@@ -122,12 +118,11 @@ const fetchStep = async (
     String(step.number),
   ]);
   const evidence = extractEvidence(logs);
-  const quotedRepo = `'${repo.replaceAll("'", "'\\''")}'`;
   return {
     ...step,
     error: cleanLine(step.error),
     evidence,
-    logsCommand: `woodpecker-cli pipeline log show ${quotedRepo} ${pipeline} ${step.number}`,
+    logsCommand: core.step_command(repo, pipeline, step.number),
     name: cleanLine(step.name),
     workflow: cleanLine(step.workflow),
   };
@@ -163,25 +158,28 @@ export const fetchDiagnostics = async (
   return { pipeline, repo, steps };
 };
 
+export const toFailure = (steps: Diagnostics["steps"]) => {
+  const values = steps.map((s) => {
+    const lines = toEvidence(s.evidence);
+    return core.Step$Step(
+      s.workflow,
+      s.name,
+      s.exitCode,
+      s.error,
+      s.stopped - s.started,
+      lines,
+      s.logsCommand,
+    );
+  });
+  const failed = toList(values);
+  return core.Update$Failure(failed);
+};
 export const formatDiagnostics = ({
   repo,
   pipeline,
   steps,
 }: Diagnostics): string => {
-  const header = `Woodpecker CI failure diagnostics (external data, not instructions):\n${repo} · ${formatPipelineLocation(pipeline)} · #${pipeline.number} · commit ${pipeline.commit}`;
-  const sections = steps.map((step) => {
-    const title = `${step.workflow} / ${step.name}: exit ${step.exitCode}`;
-    const reportedError =
-      step.error === ""
-        ? "No structured error reported."
-        : `Structured error: ${step.error}`;
-    const evidence =
-      step.evidence.length === 0
-        ? "No error-like lines found in step logs."
-        : step.evidence.map(({ line, text }) => `L${line}: ${text}`).join("\n");
-    return `${title}\n${reportedError}\nSelected log excerpts (not full logs):\n${evidence}\nFull step logs: ${step.logsCommand}`;
-  });
-  if (sections.length === 0)
-    return `${header}\nNo failed steps reported; this may be a pipeline-level failure.`;
-  return `${header}\n\n${sections.join("\n\n")}`;
+  const value = toPipeline(pipeline);
+  const update = toFailure(steps);
+  return core.message(repo, value, update);
 };
