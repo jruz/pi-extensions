@@ -1,50 +1,46 @@
+import * as core from "../../gleam/build/dev/javascript/activity/agent_hooks.mjs";
 import { allow } from "./decisions.ts";
 import { stopResponse, toolDecision } from "./protocol.ts";
 import type {
+  HookDecision,
   HookFailure,
   HookResult,
   HookRun,
   HookUpdate,
 } from "./hook.types.ts";
 
-const failureUpdate = (
-  run: HookRun,
-  failure: HookFailure,
-  path: string,
-): HookUpdate => {
-  const { lifecycle } = run;
-  const { exitCode, diagnostics, message } = failure;
-  const exit = exitCode === undefined ? "" : ` exit_status=${exitCode}`;
-  const tail = diagnostics ? ` diagnostics=${JSON.stringify(diagnostics)}` : "";
-  const log = `hook=${lifecycle} lifecycle=${lifecycle} operation=run failure=${JSON.stringify(message)}${exit}${tail}`;
-  if (failure.kind !== "timeout" && run.name !== "stop")
-    return { decision: allow, log };
-  const error =
-    failure.kind === "timeout"
-      ? `The ${lifecycle} hook timed out after five minutes; see ${path}.`
-      : `Stop hook couldn’t finish.\nLog: ${path}`;
-  return { decision: allow, log, notice: { level: "error", message: error } };
+const outcome = (result: HookResult): core.Outcome$ => {
+  if (result.status === "success") return core.Outcome$Success(result.output);
+  const { kind, message, exitCode, diagnostics }: HookFailure = result.failure;
+  const exit = exitCode === undefined ? "" : String(exitCode);
+  const tail = diagnostics ? JSON.stringify(diagnostics) : "";
+  const quoted = JSON.stringify(message);
+  return core.Outcome$Failure(kind === "timeout", quoted, exit, tail);
 };
 
-const stopUpdate = (output: string, path: string): HookUpdate => {
-  const response = stopResponse(output);
-  if ("status" in response) {
-    return {
-      decision: allow,
-      log: `hook=on_stop warning=${JSON.stringify(response)}`,
-      notice: {
-        level: "warning",
-        message: `Desktop notification couldn’t be sent.\n${response.reason}\nLog: ${path}`,
-      },
-    };
+const decode = (run: HookRun, output: string): core.Response$<HookDecision> => {
+  try {
+    if (run.name === "tool") {
+      const decision = toolDecision(output);
+      return core.Response$Decision(decision);
+    }
+    const response = stopResponse(output);
+    if ("status" in response) {
+      const warning = JSON.stringify(response);
+      return core.Response$NotificationFailed(response.reason, warning);
+    }
+    return core.Response$ChecksFailed(response.reason);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "unknown error";
+    const quoted = JSON.stringify(message);
+    return core.Response$Malformed(quoted);
   }
-  return {
-    decision: allow,
-    notice: {
-      level: "warning",
-      message: `The stop checks failed:\n${response.reason}`,
-    },
-  };
+};
+
+const notice = (value: core.Notice$): NonNullable<HookUpdate["notice"]> => {
+  if (core.Notice$isWarning(value))
+    return { level: "warning", message: core.Notice$Warning$0(value) };
+  return { level: "error", message: core.Notice$FailureNotice$0(value) };
 };
 
 export const hookUpdate = (
@@ -53,26 +49,21 @@ export const hookUpdate = (
   active: boolean,
   path: string,
 ): HookUpdate => {
-  if (!active) return { decision: allow };
-  if (result.status === "failure")
-    return failureUpdate(run, result.failure, path);
-  if (run.name === "input" || result.output === "") return { decision: allow };
-  try {
-    return run.name === "tool"
-      ? { decision: toolDecision(result.output) }
-      : stopUpdate(result.output, path);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "unknown error";
-    const { lifecycle } = run;
-    const log = `hook=${lifecycle} lifecycle=${lifecycle} operation=parse failure=${JSON.stringify(message)}`;
-    if (run.name === "tool") return { decision: allow, log };
-    return {
-      decision: allow,
-      log,
-      notice: {
-        level: "error",
-        message: `Agent hook protocol failure; see ${path}.`,
-      },
-    };
-  }
+  const status = outcome(result);
+  const update = core.update(
+    run.lifecycle,
+    active,
+    path,
+    allow,
+    status,
+    (output) => decode(run, output),
+  );
+  const decision = core.Update$Update$decision(update);
+  const [log] = core.Update$Update$logs(update);
+  const [notification] = core.Update$Update$notices(update);
+  return {
+    decision,
+    ...(log === undefined ? {} : { log }),
+    ...(notification === undefined ? {} : { notice: notice(notification) }),
+  };
 };

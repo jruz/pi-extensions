@@ -1,4 +1,5 @@
 import activity_test
+import agent_hooks_test
 import background_lifecycle_test
 import background_registry_test
 import cache_alert_test
@@ -17,6 +18,7 @@ import woodpecker_test
 
 pub fn main() {
   activity_test.main()
+  agent_hooks_test.main()
   background_lifecycle_test.main()
   background_registry_test.main()
   cache_alert_test.main()
