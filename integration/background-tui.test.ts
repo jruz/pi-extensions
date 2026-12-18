@@ -110,8 +110,13 @@ it("shows timing warnings while a batch still finishes once", async () => {
   });
 }, 16_000);
 
-it("shows one batch card with expandable failure diagnostics", async () => {
-  await withPiTmux(options, async ({ capture, key, submit }) => {
+it("switches background notices between visibility levels", async () => {
+  const args = [
+    ...options.args,
+    "--extension",
+    "./extensions/tool-visibility.ts",
+  ];
+  await withPiTmux({ ...options, args }, async ({ capture, key, submit }) => {
     await expect
       .poll(() => capture(false), { timeout: 4000 })
       .toContain("Press ctrl+o");
@@ -119,6 +124,13 @@ it("shows one batch card with expandable failure diagnostics", async () => {
     await expect
       .poll(() => capture(false), { timeout: 5000 })
       .toContain("Batch report rendered");
+    const compact = await capture(false);
+    expect(compact).toContain("✗ bg");
+    expect(compact).not.toContain("Batch finished");
+    await key("\u001b[48;5u");
+    await expect.poll(() => capture(false)).not.toContain("✗ bg");
+    await key("\u001b[50;5u");
+    await expect.poll(() => capture(false)).toContain("Batch finished");
     const collapsed = await capture(false);
     expect(collapsed).toContain("● Background · Batch submitted");
     const headings = collapsed.match(/● Background · Batch finished/gu);

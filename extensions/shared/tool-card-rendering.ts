@@ -1,14 +1,16 @@
 import { stripVTControlCharacters } from "node:util";
-import type { Theme } from "@earendil-works/pi-coding-agent";
+import { highlightCode, type Theme } from "@earendil-works/pi-coding-agent";
 import {
   Box,
   Container,
   Spacer,
   Text,
+  truncateToWidth,
   type Component,
 } from "@earendil-works/pi-tui";
 import { formatDuration } from "./duration.ts";
-import type { CardRow, ToolCard } from "./tool-card.types.ts";
+
+import type { CardRow, ToolCard, CompactCall } from "./tool-card.types.ts";
 
 export type ToolCardTheme = Pick<Theme, "bold" | "fg" | "bg">;
 
@@ -25,6 +27,39 @@ const cleanLine = (text: string) =>
 
 const cleanDetail = (text: string) =>
   text.replace(/\p{Cc}/gu, (character) => (character === "\t" ? "   " : " "));
+
+const duration = (ms: number) =>
+  ms < 100 ? `${Math.round(ms)}ms` : formatDuration(ms / 1000);
+export const summary = (
+  calls: readonly CompactCall[],
+  theme: Pick<Theme, "fg">,
+  padding: number,
+): Component => {
+  const icons = {
+    cancelled: theme.fg("muted", "⊘"),
+    error: theme.fg("error", "✗"),
+    ok: theme.fg("success", "✓"),
+    running: theme.fg("warning", "…"),
+  };
+  const lines = calls.map(({ name, args, durationMs, status }) => {
+    const time = durationMs === undefined ? "" : duration(durationMs);
+    const tool = name === "background" ? "bg" : name;
+    const column = tool.padEnd(4);
+    const title = theme.fg("toolTitle", column);
+    const elapsed = time.padStart(5);
+    const slow = durationMs !== undefined && durationMs > 4000;
+    const label = args.replaceAll(/\s*\n\s*/gu, " ");
+    const command = name === "bash" || name === "background";
+    const detail = command
+      ? highlightCode(label, "bash").join(" ")
+      : theme.fg(name === "read" || name === "edit" ? "text" : "muted", label);
+    return `${" ".repeat(padding)}${icons[status]} ${title} ${theme.fg(slow ? "error" : "dim", elapsed)} ${detail}`;
+  });
+  return {
+    invalidate: () => undefined,
+    render: (width) => lines.map((line) => truncateToWidth(line, width)),
+  };
+};
 
 const heading = (card: ToolCard, theme: ToolCardTheme) => {
   const { circle, color } = styles[card.state];
@@ -121,9 +156,32 @@ export const renderNoticeCards = (
   cards: readonly ToolCard[],
   theme: ToolCardTheme,
   padding: number,
+  visibility?: Readonly<{ level: number }>,
 ) => {
   const box = new Box(padding, 1, (line) => theme.bg("customMessageBg", line));
   const content = renderToolCards(cards, theme);
   box.addChild(content);
-  return box;
+  if (
+    visibility === undefined ||
+    !cards.some((card) => card.compact !== undefined)
+  )
+    return box;
+  const other = cards.filter((card) => card.compact === undefined);
+  const notices = renderToolCards(other, theme);
+  const calls = cards.flatMap((card) =>
+    card.compact === undefined ? [] : card.compact,
+  );
+  const compact = summary(calls, theme, padding);
+  return {
+    invalidate: () => {
+      box.invalidate();
+      notices.invalidate();
+    },
+    render: (width: number) => {
+      if (visibility.level === 2) return box.render(width);
+      const lines = notices.render(width);
+      if (visibility.level === 0) return lines;
+      return [...lines, ...compact.render(width)];
+    },
+  };
 };

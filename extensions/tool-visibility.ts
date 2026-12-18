@@ -4,12 +4,22 @@ import type {
   ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
 import { Box, Text, type Component } from "@earendil-works/pi-tui";
+import { summary } from "./shared/tool-card-rendering.ts";
+import { nestedCall } from "./shared/tool-card.types.ts";
+import { z } from "zod";
+import {
+  argumentLabel,
+  previewLabel,
+  visibilityEvent,
+} from "./shared/compact-call.ts";
 
 type CallRenderer = NonNullable<ToolRenderers["renderCall"]>;
 type ResultRenderer = NonNullable<ToolRenderers["renderResult"]>;
 type RenderContext = Parameters<CallRenderer>[2];
 type Row = {
   call: Component | undefined;
+  nested: Component;
+  summary: Component;
   frame: Box | undefined;
   redraw: () => void;
   result: Component | undefined;
@@ -17,6 +27,10 @@ type Row = {
 
 const empty: Component = { invalidate: () => undefined, render: () => [] };
 const command = "toggle-tools";
+
+const nestedResult = z
+  .object({ calls: z.array(nestedCall).readonly() })
+  .readonly();
 
 const fallbackCall = (name: string, args: unknown): Component => {
   const summary = args === undefined ? name : `${name} ${JSON.stringify(args)}`;
@@ -62,12 +76,16 @@ const gated = (component: Component, isHidden: () => boolean): Component => ({
 });
 
 export default function toolVisibility(pi: ExtensionAPI): void {
-  let hidden = false;
+  const view = { compact: true, hidden: false };
   let rows = new WeakMap<object, Row>();
   const redraw = new Set<WeakRef<Row>>();
 
+  pi.on("session_start", () => {
+    pi.events.emit(visibilityEvent, 1);
+  });
   pi.on("session_shutdown", () => {
-    hidden = false;
+    view.hidden = false;
+    view.compact = true;
     rows = new WeakMap();
     redraw.clear();
   });
@@ -89,8 +107,10 @@ export default function toolVisibility(pi: ExtensionAPI): void {
             ? {
                 call: undefined,
                 frame: original?.renderShell === "self" ? undefined : new Box(),
+                nested: empty,
                 redraw: ctx.invalidate,
                 result: undefined,
+                summary: empty,
               }
             : existing;
         if (existing === undefined) {
@@ -106,7 +126,27 @@ export default function toolVisibility(pi: ExtensionAPI): void {
         row.call = component;
         updateFrame(row, theme, ctx);
         const visible = row.frame === undefined ? component : row.frame;
-        return gated(visible, () => hidden);
+        const status = ctx.isError ? "error" : "ok";
+        row.summary = summary(
+          [
+            {
+              args: name === "codemode" ? "" : argumentLabel(args),
+              durationMs: ctx.durationMs,
+              name: name === "codemode" ? "code" : name,
+              status: ctx.isPartial ? "running" : status,
+            },
+          ],
+          theme,
+          ctx.outputPad,
+        );
+        const full = gated(visible, () => view.hidden || view.compact);
+        return {
+          ...full,
+          render: (width) =>
+            !view.hidden && view.compact
+              ? [...row.summary.render(width), ...row.nested.render(width)]
+              : full.render(width),
+        };
       },
       renderResult: (value, options, theme, ctx) => {
         const state: unknown = ctx.state;
@@ -121,25 +161,59 @@ export default function toolVisibility(pi: ExtensionAPI): void {
         const innerContext = { ...ctx, lastComponent: row.result };
         const component = render(value, options, theme, innerContext);
         row.result = component;
+        if (name === "codemode" && value.details !== undefined) {
+          const { calls } = nestedResult.parse(value.details);
+          const labels = calls.map((call) => ({
+            ...call,
+            args: previewLabel(call.args),
+          }));
+          row.nested = summary(labels, theme, ctx.outputPad + 2);
+        }
         updateFrame(row, theme, ctx);
-        return row.frame === undefined ? gated(component, () => hidden) : empty;
+        return row.frame === undefined
+          ? gated(component, () => view.hidden || view.compact)
+          : empty;
       },
       renderShell: "self",
     };
   });
 
   const description = "Hide or restore agent tool text";
-  const toggle = (ctx: ExtensionContext): void => {
+  const select = (ctx: ExtensionContext, level: 0 | 1 | 2): void => {
     if (ctx.mode !== "tui") return;
-    hidden = !hidden;
+    pi.events.emit(visibilityEvent, level);
+    view.hidden = level === 0;
+    if (!view.hidden) view.compact = level === 1;
     redraw.forEach((reference) => {
       const row = reference.deref();
       if (row === undefined) redraw.delete(reference);
       else row.redraw();
     });
-    ctx.ui.setStatus(command, hidden ? "Tool text hidden" : undefined);
+    ctx.ui.setStatus(command, view.hidden ? "Tool text hidden" : undefined);
   };
 
+  const toggle = (ctx: ExtensionContext): void => {
+    const restored = view.compact ? 1 : 2;
+    select(ctx, view.hidden ? restored : 0);
+  };
+  pi.registerShortcut("ctrl+0", {
+    description: "Hide tools",
+    handler: (ctx) => {
+      select(ctx, 0);
+    },
+  });
+  pi.registerShortcut("ctrl+1", {
+    description: "Show tool calls only",
+    handler: (ctx) => {
+      select(ctx, 1);
+    },
+  });
+  pi.registerShortcut("ctrl+2", {
+    description: "Show tool calls and output",
+    handler: (ctx) => {
+      select(ctx, 2);
+    },
+  });
   pi.registerShortcut("alt+o", { description, handler: toggle });
   pi.registerCommand(command, {
     description,

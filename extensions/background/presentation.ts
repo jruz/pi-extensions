@@ -1,5 +1,6 @@
 import {
   type CardRow,
+  type CompactCall,
   type CardState,
   type ToolCard,
 } from "../shared/tool-card.types.ts";
@@ -187,13 +188,31 @@ const batchCard = (
   return card(failed ? "failure" : "success", label, rows);
 };
 
+const completionRow = (job: z.infer<typeof batchEntry>): CompactCall => {
+  const elapsed = job.state === "exited" ? job.elapsedSeconds : undefined;
+  return {
+    args: job.command === undefined ? "" : job.command,
+    durationMs: elapsed === undefined ? undefined : elapsed * 1000,
+    name: "background",
+    status: job.state === "exited" && job.exitCode === 0 ? "ok" : "error",
+  };
+};
+
 export const backgroundCompletion = (details: unknown, expanded: boolean) => {
   const batch = batchSchema.safeParse(details);
-  if (batch.success) return [batchCard(batch.data, expanded, "notice")];
+  if (batch.success)
+    return [
+      {
+        ...batchCard(batch.data, expanded, "notice"),
+        compact: batch.data.entries.map(completionRow),
+      },
+    ];
   const parsed = jobSchema.safeParse(details);
   if (!parsed.success) return undefined;
   const job = parsed.data;
-  return [jobCard(job, expanded, job.command)];
+  return [
+    { ...jobCard(job, expanded, job.command), compact: [completionRow(job)] },
+  ];
 };
 
 export const backgroundResult = (

@@ -10,10 +10,23 @@ import { Type } from "typebox";
 
 export default function fixture(pi: ExtensionAPI): void {
   const faux = fauxProvider({ models: [{ id: "probe" }], provider: "probe" });
-  const shell = fauxToolCall("bash", { command: "printf 'native-%s' output" });
+  const shell = fauxToolCall("bash", {
+    command: "printf 'native-%s' output",
+    timeout: 100,
+  });
   const text = fauxToolCall("fixture", {});
   faux.setResponses([
-    fauxAssistantMessage(shell),
+    (ctx) => {
+      const nested = ctx.messages.some(
+        (message) =>
+          message.role === "user" &&
+          JSON.stringify(message.content).includes("Nested question"),
+      );
+      const code = "text(await tools.fixture({}))";
+      return fauxAssistantMessage(
+        nested ? fauxToolCall("codemode", { code }) : shell,
+      );
+    },
     fauxAssistantMessage("First reply"),
     fauxAssistantMessage(text),
     (ctx) => {

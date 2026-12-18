@@ -10,6 +10,7 @@ import {
   noticeMessage,
   registerNoticeChannel,
 } from "./notice-delivery.ts";
+import { visibilityEvent, visibilityLevel } from "./compact-call.ts";
 import type { NoticeIdentity } from "./notice.types.ts";
 import { renderNoticeCards, renderToolCards } from "./tool-card-rendering.ts";
 
@@ -100,14 +101,18 @@ export const registerCardNotice = (
   ) => readonly ToolCard[] | undefined,
   options?: Readonly<{ retainOnReload: true }>,
 ): SendCardNotice => {
+  const visibility = { level: 2 };
+  pi.events.on(visibilityEvent, (value) => {
+    visibility.level = visibilityLevel.parse(value);
+  });
   pi.registerMessageRenderer(type, (message, view, theme) => {
     const content = cards(message.details, view.expanded);
     if (content === undefined) return undefined;
-    return renderNoticeCards(content, theme, view.outputPad);
+    return renderNoticeCards(content, theme, view.outputPad, visibility);
   });
   pi.registerMessageRenderer(noticeDeliveryType, (message, view, theme) => {
     const content = noticeBatchCards(pi, message.details, view.expanded);
-    return renderNoticeCards(content, theme, view.outputPad);
+    return renderNoticeCards(content, theme, view.outputPad, visibility);
   });
   pi.registerEntryRenderer(noticeHistoryType, (entry, view, theme) => {
     const content = noticeBatchCards(pi, entry.data, view.expanded);
@@ -116,7 +121,7 @@ export const registerCardNotice = (
       state: "idle" as const,
       status: `Archived: ${card.status}`,
     }));
-    return renderNoticeCards(archived, theme, 1);
+    return renderNoticeCards(archived, theme, 1, visibility);
   });
   return registerNoticeChannel(
     pi,

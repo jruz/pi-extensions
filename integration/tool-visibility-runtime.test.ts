@@ -35,7 +35,13 @@ it(
         await expect.poll(capture, render).toContain("Fixture settled");
         const firstReply = await capture();
         expect(firstReply).toContain("First reply");
-        expect(firstReply).toContain("native-output");
+        expect(firstReply).toMatch(
+          /✓ bash +[\d.]+m?s printf 'native-%s' output/u,
+        );
+        expect(firstReply).not.toContain("timeout");
+        expect(firstReply).not.toContain("native-output");
+        await pane.key("\u001b[50;5u");
+        await expect.poll(capture, render).toContain("native-output");
         await pane.key("C-o");
         await expect.poll(capture, render).toContain("Tool output: expanded");
         const before = await pane.capture(true);
@@ -95,7 +101,8 @@ it(
         await pane.submit("/reload");
         await expect.poll(capture, render).toContain("Reloaded keybindings");
         const reloaded = await capture();
-        expect(reloaded).toContain("Fixture done");
+        expect(reloaded).toContain("✓ fixture");
+        expect(reloaded).not.toContain("Fixture done");
         expect(reloaded).not.toContain("Tool text hidden");
         await pane.submit("/toggle-tools");
         await expect.poll(capture, render).toContain("Tool text hidden");
@@ -105,6 +112,45 @@ it(
         await expect.poll(capture, render).toContain("New session started");
         const newSession = await capture();
         expect(newSession).not.toContain("Tool text hidden");
+      },
+    );
+  },
+  testTimeout,
+);
+
+it(
+  "groups live nested calls under code by default",
+  async () => {
+    const nested = [
+      ...args,
+      "--extension",
+      "builtin:codemode",
+      "--tools",
+      "+codemode",
+    ];
+    await withPiTmux(
+      { args: nested, cols: 110, cwd: process.cwd(), rows: 45 },
+      async (pane) => {
+        const capture = () => pane.capture(false);
+        await waitForStartup(capture);
+        await pane.submit("Nested question");
+        await expect.poll(capture, startup).toContain("… fixture");
+        await pane.key("F8");
+        await expect.poll(capture, render).toContain("✓ fixture");
+        const compact = await capture();
+        expect(compact).toMatch(/✓ code +[\d.]+m?s *\n +✓ fixture/u);
+        expect(compact).not.toContain("tools.fixture");
+        expect(compact).not.toContain("Fixture payload");
+        await pane.key("\u001b[48;5u");
+        await expect.poll(capture, render).not.toContain("✓ fixture");
+        await pane.key("\u001b[50;5u");
+        await expect.poll(capture, render).toContain("Fixture payload");
+        const full = await capture();
+        expect(full).toContain("tools.fixture");
+        await pane.key("\u001b[49;5u");
+        await expect.poll(capture, render).toContain("✓ fixture");
+        const restored = await capture();
+        expect(restored).not.toContain("Fixture payload");
       },
     );
   },
@@ -161,6 +207,7 @@ it(
       await withPiTmux(options, async (pane) => {
         const capture = () => pane.capture(false);
         await waitForStartup(capture);
+        await pane.key("\u001b[50;5u");
         await expect.poll(capture, render).toContain("native-output");
         await pane.submit("/toggle-tools");
         await expect.poll(capture, render).toContain("Tool text hidden");
