@@ -61,15 +61,6 @@ const deepseekBalanceSource = async (
   return account === undefined ? undefined : balanceSource(account);
 };
 
-export const footerUsageProvider = (
-  ctx: ExtensionContext,
-): FooterUsageProvider => {
-  const provider = ctx.model?.provider;
-  if (provider === CLAUDE_PROVIDER || provider === DEEPSEEK_PROVIDER)
-    return provider;
-  return CODEX_PROVIDER;
-};
-
 const reportUsageFailure =
   (cwd: string, reportWarning: (message: string) => void, module: string) =>
   (operation: string, message: string): void => {

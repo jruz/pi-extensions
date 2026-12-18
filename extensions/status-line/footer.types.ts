@@ -65,6 +65,11 @@ export type FooterModel = FooterState &
     processes: ProcessState;
     reportedErrors: ReadonlySet<string>;
   }>;
+export type FooterLifecycleEvent =
+  | Readonly<{ type: "session-start"; mode: string }>
+  | Readonly<{ type: "session-shutdown" }>;
+export type FooterLifecycleEffect = "stop" | "install";
+
 export type FooterMessage =
   | Readonly<{ type: "start" }>
   | Readonly<{ type: "stop" }>

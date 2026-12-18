@@ -4,7 +4,12 @@ import { CLAUDE_PROVIDER } from "../../claude/usage-values.ts";
 import { DEEPSEEK_PROVIDER } from "../../deepseek/constants.ts";
 import { readContextBudget } from "../shared/context-budget-effects.ts";
 import type { ContextBudget } from "../../shared/context-budget.types.ts";
-import { footerUsageProvider, subscribeFooterUsage } from "./usage.ts";
+import {
+  footerUsageProvider,
+  isCurrentFooterEffect,
+  footerContextEffect,
+} from "../../status-line/lifecycle.ts";
+import { subscribeFooterUsage } from "./usage.ts";
 import type {
   FooterEffect,
   FooterFailure,
@@ -130,14 +135,12 @@ export const createFooterSession = (ctx: ExtensionContext): FooterSession => {
   const reportPlanReadError = (error: unknown): Promise<void> =>
     reportStatusError(reportWarning, "plan", "read", error);
   let currentContext = ctx;
-  const provider = footerUsageProvider(ctx);
+  const provider = footerUsageProvider(ctx.model?.provider);
   const promptCache = latestPromptCache(ctx);
   let model = createFooterModel(provider, promptCache);
   let redraw: () => void = () => undefined;
   let unsubscribeBranch: () => void = () => undefined;
   let unsubscribeUsage: () => void = () => undefined;
-  const acceptsUsage = (generation: number): boolean =>
-    model.phase === "active" && model.usageGeneration === generation;
 
   const completePlan = async (
     effect: Extract<FooterEffect, { type: "read-plan" }>,
@@ -156,18 +159,16 @@ export const createFooterSession = (ctx: ExtensionContext): FooterSession => {
     });
   };
   const execute = (effect: FooterEffect): void => {
-    if (effect.type === "dispose") {
-      unsubscribeUsage();
-      unsubscribeBranch();
-      return;
-    }
-    if (model.phase !== "active") return;
+    if (!isCurrentFooterEffect(model, effect)) return;
     switch (effect.type) {
+      case "dispose":
+        unsubscribeUsage();
+        unsubscribeBranch();
+        return;
       case "redraw":
         redraw();
         return;
       case "subscribe-usage": {
-        if (effect.generation !== model.usageGeneration) return;
         unsubscribeUsage();
         const unsubscribe = subscribeFooterUsage(
           currentContext,
@@ -176,7 +177,7 @@ export const createFooterSession = (ctx: ExtensionContext): FooterSession => {
             dispatch({ generation: effect.generation, type: "usage", value });
           },
         );
-        if (!acceptsUsage(effect.generation)) {
+        if (!isCurrentFooterEffect(model, effect)) {
           unsubscribe();
           return;
         }
@@ -184,11 +185,9 @@ export const createFooterSession = (ctx: ExtensionContext): FooterSession => {
         return;
       }
       case "read-plan":
-        if (effect.revision !== model.planRevision) return;
         completePlan(effect).catch(reportPlanReadError);
         return;
       case "report-plan":
-        if (effect.revision !== model.planRevision) return;
         reportPlan(effect).catch(reportPlanReadError);
         return;
       case "report-error": {
@@ -205,25 +204,26 @@ export const createFooterSession = (ctx: ExtensionContext): FooterSession => {
     }
   };
   const dispatch = (event: FooterSessionEvent): void => {
-    if (model.phase === "stopped") return;
-    const message = (() => {
-      if (event.type === "model-selected") {
-        currentContext = event.context;
-        return {
-          provider: footerUsageProvider(currentContext),
-          type: "provider-selected",
-        } as const;
+    if (event.type === "model-selected" || event.type === "tree-selected") {
+      const effect = footerContextEffect(model, event.type);
+      if (effect === undefined) return;
+      currentContext = event.context;
+      switch (effect) {
+        case "read-provider":
+          dispatch({
+            provider: footerUsageProvider(currentContext.model?.provider),
+            type: "provider-selected",
+          });
+          return;
+        case "read-branch":
+          dispatch({
+            promptCache: latestPromptCache(currentContext),
+            type: "tree",
+          });
+          return;
       }
-      if (event.type === "tree-selected") {
-        currentContext = event.context;
-        return {
-          promptCache: latestPromptCache(currentContext),
-          type: "tree",
-        } as const;
-      }
-      return event;
-    })();
-    const transition = updateFooter(model, message);
+    }
+    const transition = updateFooter(model, event);
     model = transition.model;
     transition.effects.forEach(execute);
   };

@@ -1,18 +1,34 @@
 import { resolve } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { updateFooterLifecycle } from "../../status-line/lifecycle.ts";
+import type { FooterLifecycleEvent } from "../../status-line/footer.types.ts";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import { createFooterSession, type FooterSession } from "./session.ts";
 
 export { sessionSpend } from "./session.ts";
 
 export default function (pi: ExtensionAPI): void {
   let session: FooterSession | undefined;
+  const lifecycle = (event: FooterLifecycleEvent, ctx: ExtensionContext) => {
+    const effects = updateFooterLifecycle(session !== undefined, event);
+    effects.forEach((effect) => {
+      switch (effect) {
+        case "stop":
+          session?.dispatch({ type: "stop" });
+          session = undefined;
+          return;
+        case "install":
+          session = createFooterSession(ctx);
+      }
+    });
+  };
   pi.on("session_start", (_event, ctx) => {
-    session?.dispatch({ type: "stop" });
-    session = ctx.mode === "tui" ? createFooterSession(ctx) : undefined;
+    lifecycle({ mode: ctx.mode, type: "session-start" }, ctx);
   });
-  pi.on("session_shutdown", () => {
-    session?.dispatch({ type: "stop" });
-    session = undefined;
+  pi.on("session_shutdown", (_event, ctx) => {
+    lifecycle({ type: "session-shutdown" }, ctx);
   });
   pi.events.on("codex-account-swap:changed", () => {
     session?.dispatch({ type: "account-changed" });
