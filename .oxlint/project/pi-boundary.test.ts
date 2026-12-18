@@ -372,6 +372,12 @@ it("rejects transitive dependencies through barrels, unclassified features, and 
     run(false);
     writeHelper('export const text = "import sdk from @earendil-works/pi-ai";');
     run(false);
+    const local =
+      "export function set(error, module) { error.module = module; }";
+    writeHelper(local);
+    run(false);
+    writeHelper(`${local} consume(module);`);
+    run(true);
     writeHelper("export const = ;");
     expect(() => {
       run(false);

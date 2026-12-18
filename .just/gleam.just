@@ -1,27 +1,22 @@
 set working-directory := '..'
 
 compiler := 'sandbox --network none --workdir /app/gleam -- gleam'
-src := 'type=bind,readonly,src=' + justfile_directory() / 'gleam/boundary'
-dst := 'dst=/app/extensions/activity-status'
 
 build:
     {{compiler}} build --warnings-as-errors
 
 check:
     just gleam::build
-    {{compiler}} format --check src
+    {{compiler}} format --check src test
 
 format:
-    {{compiler}} format src
-
-vitest-run *ARGS:
-    just gleam::build
-    sandbox \
-        --mount "{{src}}/model.ts,{{dst}}/model.ts" \
-        --mount "{{src}}/source-model.ts,{{dst}}/source-model.ts" \
-        -- pnpm exec vitest run {{ARGS}}
+    {{compiler}} format src test
 
 test:
-    just gleam::vitest-run
-    just ts::oxlint-rules-test
-    just bun::test
+    just gleam::build
+    sandbox \
+        --network none \
+        --workdir /app/gleam/build/dev/javascript/activity \
+        -- node \
+        --input-type=module \
+        --eval 'import { main } from "./activity_test.mjs"; main()'

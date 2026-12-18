@@ -1,3 +1,5 @@
+import * as core from "../../gleam/build/dev/javascript/activity/activity.mjs";
+import { toList } from "../../gleam/boundary/list.ts";
 import type { Activity, ActivityOutcome } from "../shared/activity.ts";
 import type {
   SourceEvent,
@@ -5,103 +7,92 @@ import type {
   SourceTransition,
 } from "./source.types.ts";
 
-export const init = (): SourceModel => ({
-  activities: [],
-  outcome: { state: "idle" },
-  sequence: 0,
-});
+const boundary = core.Boundary$Boundary<
+  Activity,
+  string | undefined,
+  ActivityOutcome
+>(
+  { state: "idle" },
+  { state: "done" },
+  (message) => ({
+    message: message?.split(/\r?\n/, 1)[0]?.trim(),
+    state: "error",
+  }),
+  (id) => ({ id, state: "working" }),
+  (id, permission, message) => ({
+    id,
+    kind: permission ? "permission" : "question",
+    message,
+    state: "blocked",
+  }),
+);
 
-const failure = (message: string | undefined): ActivityOutcome => ({
-  message: message?.split(/\r?\n/, 1)[0]?.trim(),
-  state: "error",
-});
-
-const start = (model: SourceModel, activity: Activity): SourceTransition => {
-  const activities = model.activities.some((item) => item.id === activity.id)
-    ? model.activities.map((item) =>
-        item.id === activity.id ? activity : item,
-      )
-    : [...model.activities, activity];
-  return { model: { ...model, activities }, publications: [undefined] };
+const encode = (event: SourceEvent): core.Event$<string | undefined> => {
+  switch (event.type) {
+    case "runRequested":
+      return core.Event$RunRequested();
+    case "runStarted":
+      return core.Event$RunStarted();
+    case "assistantFinished":
+      return core.Event$AssistantFinished(event.failed, event.error);
+    case "runSettled":
+      return core.Event$RunSettled(event.aborted);
+    case "toolStarted":
+      return core.Event$ToolStarted(event.id);
+    case "toolFinished":
+      return core.Event$ToolFinished(event.id);
+    case "compactionStarted":
+      return core.Event$CompactionStarted();
+    case "compactionFinished":
+      return core.Event$CompactionFinished(event.manual);
+    case "compactionFailed":
+      return core.Event$CompactionFailed(event.aborted, event.error);
+    case "promptOpened":
+      return core.Event$PromptOpened(event.kind, event.title);
+    case "promptClosed":
+      return core.Event$PromptClosed(event.kind, event.title);
+  }
 };
 
-const finish = (
-  model: SourceModel,
-  id: string,
-  outcome?: ActivityOutcome,
-): SourceTransition => {
-  const activities = model.activities.filter((item) => item.id !== id);
-  return { model: { ...model, activities }, publications: [outcome] };
+const encodeActivity = (
+  activity: Activity,
+): core.Activity$<Activity, string | undefined> =>
+  activity.state === "working"
+    ? core.Activity$Working(activity.id, activity)
+    : core.Activity$Blocked(activity.id, activity, activity.message);
+
+const decode = (model: ReturnType<typeof encodeModel>): SourceModel => ({
+  activities: [...core.Model$Model$activities(model)].map(core.Activity$value),
+  outcome: core.Model$Model$outcome(model),
+  sequence: core.Model$Model$sequence(model),
+});
+
+const encodeModel = (model: SourceModel) => {
+  const values = model.activities.map(encodeActivity);
+  const activities = toList(values);
+  return core.Model$Model(activities, model.outcome, model.sequence);
+};
+
+export const init = (): SourceModel => {
+  const model = core.init(boundary);
+  return decode(model);
 };
 
 export const update = (
   model: SourceModel,
   event: SourceEvent,
 ): SourceTransition => {
-  switch (event.type) {
-    case "runRequested":
-    case "runStarted": {
-      if (
-        event.type === "runStarted" &&
-        model.activities.some((item) => item.id === "run")
-      )
-        return { model, publications: [] };
-      const outcome: ActivityOutcome = { state: "done" };
-      const run = start({ ...model, outcome }, { id: "run", state: "working" });
-      return { model: run.model, publications: [...run.publications, outcome] };
-    }
-    case "assistantFinished": {
-      const outcome: ActivityOutcome = event.failed
-        ? failure(event.error)
-        : { state: "done" };
-      return { model: { ...model, outcome }, publications: [] };
-    }
-    case "runSettled":
-      return finish(
-        model,
-        "run",
-        event.aborted ? { state: "idle" } : model.outcome,
-      );
-    case "toolStarted":
-      return start(model, { id: `tool:${event.id}`, state: "working" });
-    case "toolFinished":
-      return finish(model, `tool:${event.id}`);
-    case "compactionStarted":
-      return start(model, { id: "compaction", state: "working" });
-    case "compactionFinished":
-      return finish(
-        model,
-        "compaction",
-        event.manual ? { state: "done" } : undefined,
-      );
-    case "compactionFailed": {
-      const outcome: ActivityOutcome = event.aborted
-        ? { state: "idle" }
-        : failure(event.error);
-      return finish({ ...model, outcome }, "compaction", outcome);
-    }
-    case "promptOpened": {
-      const sequence = model.sequence + 1;
-      return start(
-        { ...model, sequence },
-        {
-          id: `prompt:${event.kind}:${sequence}`,
-          kind: event.kind === "confirm" ? "permission" : "question",
-          message: event.title,
-          state: "blocked",
-        },
-      );
-    }
-    case "promptClosed": {
-      const prompt = model.activities.findLast(
-        (item) =>
-          item.id.startsWith(`prompt:${event.kind}:`) &&
-          item.state === "blocked" &&
-          item.message === event.title,
-      );
-      return prompt === undefined
-        ? { model, publications: [] }
-        : finish(model, prompt.id);
-    }
-  }
+  const current = encodeModel(model);
+  const input = encode(event);
+  const transition = core.update(current, input, boundary);
+  const next = core.Transition$Transition$model(transition);
+  const publications = core.Transition$Transition$publications(transition);
+  return {
+    model: decode(next),
+    publications: [...publications].map((publication) =>
+      core.Publication$isPublish(publication)
+        ? core.Publication$Publish$0(publication)
+        : undefined,
+    ),
+  };
 };

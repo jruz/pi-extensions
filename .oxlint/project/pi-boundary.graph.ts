@@ -37,7 +37,14 @@ const dependencies = (filename: string) => {
     }
     sources.push("node:module");
   };
+  const moduleBindings = new Set<Node>();
   const escaped = (node: Node | null | undefined) => {
+    if (
+      node?.type === "Identifier" &&
+      node.name === "module" &&
+      moduleBindings.size > 0
+    )
+      return;
     if (
       (node?.type === "Identifier" &&
         (node.name === "require" || node.name === "module")) ||
@@ -92,6 +99,17 @@ const dependencies = (filename: string) => {
         node.specifiers.forEach((specifier) => {
           escaped(specifier.local);
         });
+    },
+    FunctionDeclaration: (node) => {
+      if (
+        node.params.some(
+          (param) => param.type === "Identifier" && param.name === "module",
+        )
+      )
+        moduleBindings.add(node);
+    },
+    "FunctionDeclaration:exit": (node) => {
+      moduleBindings.delete(node);
     },
     ImportDeclaration: (node) => {
       add(node.source);

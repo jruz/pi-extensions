@@ -1,41 +1,28 @@
-import type { ActivityUpdate } from "../shared/activity.ts";
-import type { ActivityStatus, RegistryState } from "./model.types.ts";
+import * as core from "../../gleam/build/dev/javascript/activity/registry.mjs";
+import { toList } from "../../gleam/boundary/list.ts";
+import type { Activity, ActivityUpdate } from "../shared/activity.ts";
+import type { ActivityStatus } from "./model.types.ts";
 
-const initialState = (): RegistryState => ({
-  outcome: { state: "idle" },
-  snapshots: [],
-});
+const initialState = () => core.init<ActivityStatus>({ state: "idle" });
+
+const encode = ({
+  id: _id,
+  ...status
+}: Activity): core.Status$<ActivityStatus> =>
+  status.state === "blocked"
+    ? core.Status$Blocked(status)
+    : core.Status$Working(status);
 
 const updateState = (
-  state: RegistryState,
+  state: core.Registry$<ActivityStatus>,
   update: ActivityUpdate,
-): RegistryState => {
-  const snapshots = state.snapshots.filter(
-    (snapshot) => snapshot.source !== update.source,
-  );
-  if (update.type === "remove") return { ...state, snapshots };
-  return {
-    outcome: update.outcome === undefined ? state.outcome : update.outcome,
-    snapshots: [
-      ...snapshots,
-      { activities: update.activities, source: update.source },
-    ],
-  };
-};
-
-const selectStatus = (state: RegistryState): ActivityStatus => {
-  const activities = state.snapshots.flatMap((snapshot) => snapshot.activities);
-  const blocked = activities.findLast(
-    (activity) => activity.state === "blocked",
-  );
-  if (blocked !== undefined) {
-    const { id: _id, ...status } = blocked;
-    return status;
-  }
-  if (activities.some((activity) => activity.state === "working")) {
-    return { state: "working" };
-  }
-  return state.outcome;
+) => {
+  if (update.type === "remove") return core.remove(state, update.source);
+  const settled =
+    update.outcome === undefined ? state : core.settle(state, update.outcome);
+  const statuses = update.activities.map(encode);
+  const activities = toList(statuses);
+  return core.replace(settled, update.source, activities);
 };
 
 export const createActivityRegistry = () => {
@@ -47,6 +34,6 @@ export const createActivityRegistry = () => {
     send: (update: ActivityUpdate): void => {
       state.current = updateState(state.current, update);
     },
-    status: (): ActivityStatus => selectStatus(state.current),
+    status: (): ActivityStatus => core.status(state.current),
   };
 };

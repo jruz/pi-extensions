@@ -6,6 +6,7 @@ mod tools '.just/tools.just'
 import '.just/parallel.just'
 
 setup:
+    just gleam::build
     just ts::install
     just git-hooks
 
@@ -18,11 +19,13 @@ fix:
     just ts::fix
 
 test:
+    just gleam::test
     just parallel \
         ts::test \
         bun::test
 
 extensions-test:
+    just gleam::test
     just ts::vitest-run extensions
 
 background-test NODE:
