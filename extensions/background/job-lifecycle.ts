@@ -5,55 +5,52 @@ import {
   launchJob,
   sampleState,
 } from "./job-runtime.ts";
-import type {
-  Job,
-  JobLifecycle,
-  JobLifecycleOwner,
-  JobSnapshot,
-} from "./jobs.types.ts";
+import {
+  initialJob,
+  occupiesSlot,
+  sampleAction,
+  sampleReads,
+  updateJob,
+} from "./job-state.ts";
+import type { JobEvent, JobModel } from "./job-state.types.ts";
+import type { Job, JobLifecycle, JobLifecycleOwner } from "./jobs.types.ts";
 
 export const createJobLifecycle = (
   job: Job,
   owner: JobLifecycleOwner,
 ): JobLifecycle => {
   const current: {
-    busy: number;
-    snapshot: JobSnapshot;
+    model: JobModel;
     pending: Promise<unknown>;
     cleanup?: Promise<void>;
-    stopping: boolean;
   } = {
-    busy: 0,
+    model: initialJob(job),
     pending: Promise.resolve(),
-    snapshot: { id: job.id, output: "", state: "running" },
-    stopping: false,
+  };
+  const send = (event: JobEvent) => {
+    const next = updateJob(current.model, event);
+    current.model = next.model;
+    if (next.publish !== undefined) owner.publish(next.publish);
+    if (next.effect === "remove") owner.removed();
+    if (next.effect === "cleanup") cleanup().catch(() => undefined);
+    return next.model.snapshot;
   };
   const run = <T>(operation: () => Promise<T>) => {
-    current.busy += 1;
+    send({ type: "queued" });
     const result = current.pending.then(operation).finally(() => {
-      current.busy -= 1;
+      send({ type: "settled" });
     });
     current.pending = result.catch(() => undefined);
     return result;
   };
-  const update = (snapshot: JobSnapshot) => {
-    current.snapshot = snapshot;
-    if (snapshot.state !== "running")
-      owner.publish({ ...snapshot, command: job.command });
-    return snapshot;
-  };
-  const warn = (error: unknown) =>
-    update({ ...current.snapshot, lifecycleError: String(error) });
-  const cleanup = () => {
+  const cleanup = (): Promise<void> => {
     if (current.cleanup !== undefined) return current.cleanup;
     const result = clearJob(job)
       .then(() => {
-        const { lifecycleError: _error, ...snapshot } = current.snapshot;
-        update(snapshot);
-        owner.removed();
+        send({ type: "cleaned" });
       })
       .catch((error: unknown) => {
-        warn(error);
+        send({ message: String(error), type: "failed" });
         throw error;
       })
       .finally(() => {
@@ -62,29 +59,22 @@ export const createJobLifecycle = (
     current.cleanup = result;
     return result;
   };
-  const sample = (captureRunning: boolean) => {
-    if (current.stopping || (!captureRunning && current.busy > 0))
-      return Promise.resolve(current.snapshot);
-    if (current.snapshot.state !== "running") {
-      cleanup().catch(() => undefined);
-      return Promise.resolve(current.snapshot);
+  const probe = async (captureRunning: boolean) => {
+    if (!occupiesSlot(current.model)) return current.model.snapshot;
+    try {
+      const status = await sampleState(job);
+      const reads = sampleReads(status, captureRunning);
+      const output = reads.output
+        ? await captureOutput(job)
+        : current.model.snapshot.output;
+      const timing = reads.timing ? await elapsedTime(job) : {};
+      return send({
+        snapshot: { ...status, ...timing, id: job.id, output },
+        type: "sampled",
+      });
+    } catch (error) {
+      return send({ message: String(error), type: "failed" });
     }
-    return run(async () => {
-      if (current.snapshot.state !== "running") return current.snapshot;
-      try {
-        const status = await sampleState(job);
-        const output =
-          captureRunning || status.state !== "running"
-            ? await captureOutput(job)
-            : current.snapshot.output;
-        const timing = status.state === "exited" ? await elapsedTime(job) : {};
-        const snapshot = update({ ...status, ...timing, id: job.id, output });
-        if (snapshot.state !== "running") cleanup().catch(() => undefined);
-        return snapshot;
-      } catch (error) {
-        return warn(error);
-      }
-    });
   };
   return {
     job,
@@ -106,13 +96,18 @@ export const createJobLifecycle = (
           throw error;
         }
       }),
-    occupiesSlot: () => current.snapshot.state === "running",
-    sample,
-    snapshot: () => current.snapshot,
+    occupiesSlot: () => occupiesSlot(current.model),
+    sample: (captureRunning) => {
+      const action = sampleAction(current.model, captureRunning);
+      if (action === "probe") return run(() => probe(captureRunning));
+      if (action === "cleanup") cleanup().catch(() => undefined);
+      return Promise.resolve(current.model.snapshot);
+    },
+    snapshot: () => current.model.snapshot,
     stop: () => {
-      current.stopping = true;
+      send({ type: "stop-requested" });
       return run(cleanup).finally(() => {
-        current.stopping = false;
+        send({ type: "stop-settled" });
       });
     },
   };
