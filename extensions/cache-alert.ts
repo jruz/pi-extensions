@@ -3,18 +3,10 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 
-const minute = 60_000;
-const windows = new Map([
-  ["anthropic", 60],
-  ["openai-codex", 60],
-  ["openai", 60],
-  ["deepseek", 120],
-]);
+import { init, update } from "./cache-alert/model.ts";
 
 const deadline = (ctx: ExtensionContext, model: ExtensionContext["model"]) => {
   if (!model) return;
-  const minutes = windows.get(model.provider);
-  if (!minutes) return;
   const last = ctx.sessionManager
     .getBranch()
     .findLast(
@@ -27,9 +19,11 @@ const deadline = (ctx: ExtensionContext, model: ExtensionContext["model"]) => {
     );
   if (last?.type !== "message" || last.message.role !== "assistant") return;
   const { usage, timestamp } = last.message;
-  if (model.provider === "anthropic" && !usage.cacheRead && !usage.cacheWrite)
-    return;
-  return timestamp + minutes * minute;
+  return init({
+    cached: Boolean(usage.cacheRead || usage.cacheWrite),
+    provider: model.provider,
+    timestamp,
+  });
 };
 
 export default function cacheAlert(pi: ExtensionAPI) {
@@ -49,24 +43,23 @@ export default function cacheAlert(pi: ExtensionAPI) {
     if (end === undefined) return;
 
     const render = () => {
-      const remaining = end - Date.now();
-      const minutes = Math.ceil(remaining / minute);
-      if (minutes <= 0) {
+      const now = Date.now();
+      const countdown = update(end, now);
+      if (countdown.state === "expired") {
         ctx.ui.setWidget("cache-alert", [
           ctx.ui.theme.fg("error", "Prompt cache expired!"),
           ctx.ui.theme.fg("error", "run /reference to continue"),
         ]);
         return;
       }
-      if (minutes <= 5) {
-        const warning = `Prompt cache may expire in ${minutes} min`;
+      if (countdown.state === "warning") {
+        const warning = `Prompt cache may expire in ${countdown.minutes} min`;
         ctx.ui.setWidget("cache-alert", [ctx.ui.theme.fg("warning", warning)]);
       }
-      const delay = remaining - Math.min(5, minutes - 1) * minute;
       const timer = setTimeout(() => {
         timers.delete(timer);
         render();
-      }, delay);
+      }, countdown.delay);
       timers.add(timer);
     };
     render();
