@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { toList } from "../../gleam/boundary/list.ts";
+import * as core from "../../gleam/build/dev/javascript/activity/codex_account_swap.mjs";
 import { selectAccount, type SelectionResult } from "./selection.ts";
 
 const ACTIVE = "openai-codex";
@@ -15,15 +17,9 @@ const CredentialSchema = z
   })
   .loose()
   .readonly();
-const AccountsSchema = z
-  .record(AuthKeySchema, CredentialSchema)
-  .refine((accounts) => {
-    const names = Object.keys(accounts);
-    return names.length === 2;
-  })
-  .readonly();
+const AccountsSchema = z.record(AuthKeySchema, CredentialSchema).readonly();
 
-type Accounts = z.infer<typeof AccountsSchema>;
+type Credential = z.infer<typeof CredentialSchema>;
 
 export const parseAuth = (content: string): Record<string, unknown> => {
   try {
@@ -41,45 +37,41 @@ const readCredential = (auth: Record<string, unknown>, key: string) => {
   return result.data;
 };
 
-const identifyAccount = (accountId: string, accounts: Accounts): string => {
-  const entries = Object.entries(accounts);
-  const ids = entries.map(([, credential]) => credential.accountId);
-  const uniqueIds = new Set(ids);
-  if (uniqueIds.size !== entries.length)
-    throw new Error(
-      "account credentials: saved logins must identify different accounts",
-    );
-  const active = entries.find(
-    ([, credential]) => credential.accountId === accountId,
-  );
-  if (active === undefined)
-    throw new Error(
-      "account credentials: active login matches neither saved account",
-    );
-  return active[0];
-};
+const login = (credential: Credential) =>
+  core.Login$Login(credential.accountId, credential);
 
-const readAccounts = (auth: Record<string, unknown>) => {
+const accountSnapshot = (auth: Record<string, unknown>) => {
+  const credential = readCredential(auth, ACTIVE);
+  const current = login(credential);
   const result = AccountsSchema.safeParse(auth["codex-account-swap"]);
   if (!result.success)
     throw new Error(
       "account credentials: codex-account-swap must contain two named OAuth entries",
     );
-  return result.data;
+  const entries = Object.entries(result.data);
+  const accounts = entries.map(
+    ([name, value]): [string, core.Login$<Credential>] => [name, login(value)],
+  );
+  return { accounts: toList(accounts), current };
 };
 
-const accountSnapshot = (auth: Record<string, unknown>) => {
-  const current = readCredential(auth, ACTIVE);
-  const accounts = readAccounts(auth);
-  const active = identifyAccount(current.accountId, accounts);
-  return { accounts, active, current };
+const dispatch = (event: core.Event$<Credential>) => {
+  const effect = core.update(event);
+  if (core.Effect$isInvalid(effect))
+    throw new Error(core.Effect$Invalid$message(effect));
+  return effect;
 };
 
 export const accountStatus = (auth: Record<string, unknown>) => {
   if (auth["codex-account-swap"] === undefined) return;
-  const { active, accounts } = accountSnapshot(auth);
-  const names = Object.keys(accounts);
-  return { active, names };
+  const { current, accounts } = accountSnapshot(auth);
+  const event = core.Event$StatusRequested(current, accounts);
+  const effect = dispatch(event);
+  const names = core.Effect$Status$names(effect);
+  return {
+    active: core.Effect$Status$active(effect),
+    names: Array.from(names),
+  };
 };
 
 export const updateAuth = (
@@ -92,16 +84,20 @@ export const updateAuth = (
     selected: string;
   }>
 > => {
-  const { active, accounts, current } = accountSnapshot(auth);
-  const saved = { ...accounts, [active]: current };
-  const entries = Object.entries(saved);
-  const result = selectAccount(entries, active, selection);
+  const { current, accounts } = accountSnapshot(auth);
+  const event = core.Event$SwapRequested(current, accounts);
+  const effect = dispatch(event);
+  const previous = core.Effect$SelectAccount$active(effect);
+  const entries = core.Effect$SelectAccount$saved(effect);
+  const pairs = Array.from(entries);
+  const result = selectAccount(pairs, previous, selection);
   if (!result.success) return result;
   const [selected, credential] = result.data;
+  const saved = Object.fromEntries(entries);
   return {
     data: {
       auth: { ...auth, [ACTIVE]: credential, "codex-account-swap": saved },
-      previous: active,
+      previous,
       selected,
     },
     success: true,

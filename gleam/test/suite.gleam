@@ -2,6 +2,7 @@ import activity_test
 import background_lifecycle_test
 import background_registry_test
 import cache_alert_test
+import codex_account_swap_test
 import codex_models_test
 import context_handoff_test
 import deepseek_test
@@ -19,6 +20,7 @@ pub fn main() {
   background_lifecycle_test.main()
   background_registry_test.main()
   cache_alert_test.main()
+  codex_account_swap_test.main()
   codex_models_test.main()
   context_handoff_test.main()
   deepseek_test.main()
