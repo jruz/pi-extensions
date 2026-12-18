@@ -1,15 +1,15 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { CONTINUATION_MESSAGE } from "../../context-handoff/transitions.ts";
 
 export const replaceHandoffSession = async (
   ctx: ExtensionCommandContext,
+  message: string,
 ): Promise<void> => {
   const parentSession = ctx.sessionManager.getSessionFile();
   try {
     const result = await ctx.newSession({
       ...(parentSession === undefined ? {} : { parentSession }),
       withSession: async (replacementCtx) => {
-        await replacementCtx.sendUserMessage(CONTINUATION_MESSAGE);
+        await replacementCtx.sendUserMessage(message);
       },
     });
     if (result.cancelled) {
