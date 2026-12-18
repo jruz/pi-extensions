@@ -1,3 +1,7 @@
+import * as core from "../../gleam/build/dev/javascript/activity/subagents.mjs";
+import { toList } from "../../gleam/boundary/list.ts";
+import type { SubagentRole } from "./config.ts";
+import { optional, valueOf } from "./optional.ts";
 import type {
   Effect,
   Model,
@@ -9,170 +13,220 @@ import type {
 } from "./runtime-model.types.ts";
 import type {
   Outcome,
+  Reply,
   Running,
   RuntimeErrorCode,
-  Reply,
   WorkerId,
 } from "./runtime.types.ts";
 
-export const initialModel = (): Model => ({ sequence: 0, slots: [] });
-
-export const runningTurn = (model: Model, id: WorkerId) => {
-  const slot = model.slots.find(({ status }) => status.id === id);
-  return slot?.phase === "running" ? slot.status : undefined;
+type Context = SettledMsg["context"];
+type Replies = SettledMsg["turn"]["replies"];
+const outcomeValue = (status: Outcome) => {
+  switch (status.state) {
+    case "review":
+      return core.Outcome$Review();
+    case "failed":
+      return core.Outcome$Failed(status.error);
+    case "context-stop":
+      return core.Outcome$ContextStop();
+  }
 };
-
-export const currentOutcome = (model: Model, outcome: Outcome) =>
-  model.slots.some(
-    (slot) => slot.phase === "settled" && slot.status === outcome,
-  );
-
-export const feedbackReply = (reply: Reply, accepted: boolean): Reply =>
-  accepted ? reply : { error: { code: "context-stopped" }, success: false };
-
-const publish = (model: Model): Effect => ({
-  count: model.slots.filter((slot) => slot.phase === "running").length,
-  type: "publish",
-});
-
-const withSlot = (model: Model, slot: Slot): Model => ({
-  ...model,
-  slots: model.slots.map((previous) =>
-    previous.status.id === slot.status.id ? slot : previous,
-  ),
-});
-
-const run = (model: Model, turn: Turn): Transition => {
-  const { previous, message, transcript, action } = turn;
-  const status: Running = {
-    assignment: previous.state === "opening" ? message : previous.assignment,
-    id: previous.id,
-    revision: previous.state === "opening" ? 1 : previous.revision + 1,
-    role: previous.role,
-    state: "running",
-    transcript,
-  };
-  const next = withSlot(model, { phase: "running", status });
-  return {
-    effects: [publish(next), { message, status, type: "prompt" }],
-    model: next,
-    reply: { action, data: status, success: true },
-  };
-};
-
-const failure = (model: Model, code: RuntimeErrorCode): Transition => ({
-  effects: [],
-  model,
-  reply: { error: { code }, success: false },
-});
-
-const outcomeFor = (status: Running, msg: SettledMsg): Outcome => {
-  const context =
-    msg.turn.contextStop === undefined ? msg.context : msg.turn.contextStop;
-  const base = {
-    ...status,
-    replies: msg.turn.replies,
-    transcript: msg.transcript,
-    ...(context === undefined ? {} : { context }),
-  };
-  if (msg.turn.contextStop !== undefined)
-    return { ...base, state: "context-stop" };
-  if (msg.turn.error !== undefined)
-    return { ...base, error: msg.turn.error, state: "failed" };
-  return { ...base, state: "review" };
-};
-
-export const update = (model: Model, msg: Msg): Transition => {
-  switch (msg.type) {
-    case "start": {
-      const id = model.sequence + 1;
-      return {
-        effects: [],
-        model: {
-          sequence: id,
-          slots: [
-            ...model.slots,
-            {
-              phase: "opening",
-              status: { id, role: msg.role, state: "opening" },
-            },
-          ],
-        },
-      };
-    }
-    case "opened": {
-      const slot = model.slots.find(({ status }) => status.id === msg.id);
-      if (slot === undefined)
-        return {
-          ...failure(model, "closed-during-start"),
-          effects: [{ id: msg.id, type: "dispose" }],
-        };
-      if (slot.phase !== "opening") throw new Error("Subagent is not opening");
-      return run(model, {
-        action: "Started",
-        message: msg.assignment,
-        previous: slot.status,
-        transcript: msg.transcript,
-      });
-    }
-    case "open-failed":
-      return {
-        effects: [],
-        model: {
-          ...model,
-          slots: model.slots.filter(({ status }) => status.id !== msg.id),
-        },
-      };
-    case "feedback": {
-      const slot = model.slots.find(({ status }) => status.id === msg.id);
-      if (slot === undefined) return failure(model, "no-worker");
-      if (slot.phase === "opening") return failure(model, "not-streaming");
-      if (slot.status.state === "context-stop")
-        return failure(model, "context-stopped");
-      if (slot.phase === "running" && !msg.streaming)
-        return failure(model, "not-streaming");
-      if (slot.phase === "running") {
-        return {
-          effects: [{ id: msg.id, message: msg.message, type: "steer" }],
-          model,
-          reply: { action: "Steered", data: slot.status, success: true },
-        };
-      }
-      return run(model, {
-        action: "Reply sent",
-        message: msg.message,
-        previous: slot.status,
-        transcript: slot.status.transcript,
-      });
-    }
+const phase = (slot: Slot) => {
+  switch (slot.phase) {
+    case "opening":
+      return core.Phase$Opening();
+    case "running":
+      return core.Phase$Running(slot.status.revision);
     case "settled": {
-      const running = runningTurn(model, msg.id);
-      if (running?.revision !== msg.revision) return { effects: [], model };
-      const outcome = outcomeFor(running, msg);
-      const next = withSlot(model, { phase: "settled", status: outcome });
-      return {
-        effects: [publish(next), { outcome, type: "notify" }],
-        model: next,
-      };
-    }
-    case "close": {
-      const removed = model.slots.find(({ status }) => status.id === msg.id);
-      if (removed === undefined) return { closed: false, effects: [], model };
-      const next = {
-        ...model,
-        slots: model.slots.filter((slot) => slot !== removed),
-      };
-      return {
-        closed: true,
-        effects:
-          removed.phase === "opening"
-            ? []
-            : [
-                { id: msg.id, type: "dispose" },
-                ...(removed.phase === "running" ? [publish(next)] : []),
-              ],
-        model: next,
-      };
+      const result = outcomeValue(slot.status);
+      return core.Phase$Settled(slot.status.revision, result);
     }
   }
+};
+const running = (slot: Slot): Running => {
+  if (slot.phase !== "running") throw new Error("Expected running subagent");
+  return slot.status;
+};
+const outcome = (slot: Slot): Outcome => {
+  if (slot.phase !== "settled") throw new Error("Expected settled subagent");
+  return slot.status;
+};
+const settled = (
+  slot: Slot,
+  transcript: Turn["transcript"],
+  replies: Replies,
+  context: Context,
+  result: core.Outcome$,
+): Slot => {
+  const status = {
+    ...running(slot),
+    replies,
+    transcript,
+    ...(context === undefined ? {} : { context }),
+  };
+  if (core.Outcome$isFailed(result))
+    return {
+      phase: "settled",
+      status: {
+        ...status,
+        error: core.Outcome$Failed$error(result),
+        state: "failed",
+      },
+    };
+  const state = core.Outcome$isReview(result) ? "review" : "context-stop";
+  return { phase: "settled", status: { ...status, state } };
+};
+const slots = core.Slots$Slots<Slot, SubagentRole, Context, Replies>(
+  ({ status }) => status.id,
+  phase,
+  (id, role) => ({ phase: "opening", status: { id, role, state: "opening" } }),
+  ({ status: { id, role } }, revision, assignment, transcript) => ({
+    phase: "running",
+    status: { assignment, id, revision, role, state: "running", transcript },
+  }),
+  (slot, revision) => {
+    const { id, role, assignment, transcript } = outcome(slot);
+    return {
+      phase: "running",
+      status: { assignment, id, revision, role, state: "running", transcript },
+    };
+  },
+  settled,
+);
+const event = (msg: Msg): core.Event$<SubagentRole, Context, Replies> => {
+  switch (msg.type) {
+    case "start":
+      return core.Event$Start(msg.role);
+    case "opened":
+      return core.Event$Opened(msg.id, msg.assignment, msg.transcript);
+    case "open-failed":
+      return core.Event$OpenFailed(msg.id);
+    case "feedback":
+      return core.Event$Feedback(msg.id, msg.message, msg.streaming);
+    case "settled": {
+      const { replies, contextStop, error } = msg.turn;
+      const stop = optional(contextStop);
+      const reason = optional(error);
+      return core.Event$Completed(
+        msg.id,
+        msg.revision,
+        msg.transcript,
+        replies,
+        msg.context,
+        stop,
+        reason,
+      );
+    }
+    case "close":
+      return core.Event$Close(msg.id);
+  }
+};
+const effect = (value: core.Effect$<Slot>): Effect => {
+  if (core.Effect$isPublish(value))
+    return { count: core.Effect$Publish$count(value), type: "publish" };
+  if (core.Effect$isDispose(value))
+    return { id: core.Effect$Dispose$id(value), type: "dispose" };
+  if (core.Effect$isSteer(value))
+    return {
+      id: core.Effect$Steer$id(value),
+      message: core.Effect$Steer$message(value),
+      type: "steer",
+    };
+  if (core.Effect$isPrompt(value)) {
+    const slot = core.Effect$Prompt$slot(value);
+    return {
+      message: core.Effect$Prompt$message(value),
+      status: running(slot),
+      type: "prompt",
+    };
+  }
+  const slot = core.Effect$Notify$slot(value);
+  return { outcome: outcome(slot), type: "notify" };
+};
+const code = (failure: core.Failure$): RuntimeErrorCode => {
+  if (core.Failure$isClosedDuringStart(failure)) return "closed-during-start";
+  if (core.Failure$isNoWorker(failure)) return "no-worker";
+  if (core.Failure$isNotStreaming(failure)) return "not-streaming";
+  return "context-stopped";
+};
+const rejected = (failure: core.Failure$): Reply => ({
+  error: { code: code(failure) },
+  success: false,
+});
+const response = (
+  value: core.Response$<Slot>,
+): Pick<Transition, "reply" | "closed"> => {
+  if (core.Response$isSilent(value)) return {};
+  if (core.Response$isClosed(value))
+    return { closed: core.Response$Closed$removed(value) };
+  if (core.Response$isRejected(value)) {
+    const reason = core.Response$Rejected$reason(value);
+    return { reply: rejected(reason) };
+  }
+  if (core.Response$isStarted(value))
+    return {
+      reply: {
+        action: "Started",
+        data: core.Response$Started$slot<Slot>(value).status,
+        success: true,
+      },
+    };
+  if (core.Response$isSteered(value))
+    return {
+      reply: {
+        action: "Steered",
+        data: core.Response$Steered$slot<Slot>(value).status,
+        success: true,
+      },
+    };
+  return {
+    reply: {
+      action: "Reply sent",
+      data: core.Response$ReplySent$slot<Slot>(value).status,
+      success: true,
+    },
+  };
+};
+const state = (model: Model) => {
+  const items = toList(model.slots);
+  return core.Model$Model(model.sequence, items);
+};
+const modelOf = (value: core.Model$<Slot>): Model => ({
+  sequence: core.Model$Model$sequence(value),
+  slots: [...core.Model$Model$slots(value)],
+});
+export const initialModel = (): Model => {
+  const initial = core.initial();
+  return modelOf(initial);
+};
+export const runningTurn = (model: Model, id: WorkerId) => {
+  const current = state(model);
+  const result = core.running(current, id, slots);
+  const slot = valueOf(result);
+  return slot === undefined ? undefined : running(slot);
+};
+export const currentOutcome = (model: Model, report: Outcome) => {
+  const current = state(model);
+  return core.current_outcome(
+    current,
+    report.id,
+    slots,
+    (slot) => slot.status === report,
+  );
+};
+export const isCurrentTurn = (model: Model, status: Running) => {
+  const current = state(model);
+  return core.current_turn(current, status.id, status.revision, slots);
+};
+export const feedbackReply = (reply: Reply, accepted: boolean): Reply =>
+  core.feedback_reply(reply, accepted, rejected);
+export const update = (model: Model, msg: Msg): Transition => {
+  const current = state(model);
+  const message = event(msg);
+  const [next, effects, result] = core.update(current, message, slots);
+  return {
+    effects: [...effects].map(effect),
+    model: modelOf(next),
+    ...response(result),
+  };
 };

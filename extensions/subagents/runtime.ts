@@ -1,6 +1,7 @@
 import type { SubagentRole } from "./config.ts";
 import {
   currentOutcome,
+  isCurrentTurn,
   feedbackReply,
   initialModel,
   runningTurn,
@@ -52,8 +53,7 @@ export const createSubagentRuntime = (
     };
     return cleanup;
   };
-  const currentTurn = (status: Running) =>
-    runningTurn(state.model, status.id)?.revision === status.revision;
+  const currentTurn = (status: Running) => isCurrentTurn(state.model, status);
   const settle = (status: Running, worker: Worker, turn: WorkerTurn) => {
     if (!currentTurn(status)) return;
     dispatch({
