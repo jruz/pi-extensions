@@ -7,7 +7,12 @@ type Feature = Readonly<{
   facades: readonly string[];
 }>;
 
-const rootAdapters = ["clear.ts", "tool-visibility.ts", "chat-preview.ts"];
+const rootAdapters = [
+  "cache-alert.ts",
+  "clear.ts",
+  "tool-visibility.ts",
+  "chat-preview.ts",
+];
 
 const features: readonly Feature[] = [
   {
