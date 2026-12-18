@@ -7,14 +7,9 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import {
-  ACTIVE,
-  parseAuth,
-  readCredential,
-  identifyAccount,
-  readAccounts,
-  updateAuth,
-} from "./accounts.ts";
+import { accountStatus, parseAuth, updateAuth } from "./accounts.ts";
+
+import type { SelectionResult } from "./selection.ts";
 
 export const readAccountStatus = async (
   authPath: string,
@@ -24,12 +19,7 @@ export const readAccountStatus = async (
   try {
     const content = await readFile(authPath, "utf8");
     const auth = parseAuth(content);
-    if (auth["codex-account-swap"] === undefined) return;
-    const current = readCredential(auth, ACTIVE);
-    const accounts = readAccounts(auth);
-    const active = identifyAccount(current.accountId, accounts);
-    const names = Object.keys(accounts);
-    return { active, names };
+    return accountStatus(auth);
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT")
       return;
@@ -40,7 +30,9 @@ export const readAccountStatus = async (
 export const swapCredentials = async (
   authPath: string,
   selection: string,
-): Promise<Readonly<{ previous: string; selected: string }>> => {
+): Promise<
+  SelectionResult<Readonly<{ previous: string; selected: string }>>
+> => {
   const lockPath = `${authPath}.lock`;
   try {
     await mkdir(lockPath);
@@ -57,10 +49,12 @@ export const swapCredentials = async (
     const content = await readFile(authPath, "utf8");
     const auth = parseAuth(content);
     const updated = updateAuth(auth, selection);
-    const serialized = JSON.stringify(updated.auth, null, 2);
+    if (!updated.success) return updated;
+    const { auth: next, previous, selected } = updated.data;
+    const serialized = JSON.stringify(next, null, 2);
     await writeFile(temporaryPath, serialized, { flag: "wx", mode: 0o600 });
     await rename(temporaryPath, authPath);
-    return { previous: updated.previous, selected: updated.selected };
+    return { data: { previous, selected }, success: true };
   } finally {
     try {
       await rm(temporaryPath, { force: true });

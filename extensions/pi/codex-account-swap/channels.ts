@@ -5,10 +5,28 @@ import {
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import {
+  accountCompletions,
+  requestedSelection,
+  type SelectionErrorCode,
+  type SelectionFailure,
+} from "../../codex-account-swap/selection.ts";
+import {
   readAccountStatus,
   swapCredentials,
 } from "../../codex-account-swap/storage.ts";
 import { logError } from "../../shared/log.ts";
+
+const selectionMessages: Readonly<Record<SelectionErrorCode, string>> = {
+  "session-busy": "account swap: stop the current run first",
+  "unknown-account": "account swap: unknown account",
+};
+
+const selectionMessage = (failure: SelectionFailure): string => {
+  const message = selectionMessages[failure.code];
+  return failure.code === "unknown-account"
+    ? `${message} ${failure.selection}`
+    : message;
+};
 
 export default function (pi: ExtensionAPI): void {
   const directory = getAgentDir();
@@ -39,18 +57,16 @@ export default function (pi: ExtensionAPI): void {
   pi.registerCommand("codex-account-swap", {
     description: "Swap Codex credentials between the two configured accounts",
     getArgumentCompletions: (prefix) =>
-      accountNames
-        .filter((value) => value.startsWith(prefix))
-        .map((value) => ({ label: value, value })),
+      accountCompletions(accountNames, prefix),
     handler: async (args, ctx) => {
       try {
-        if (!ctx.isIdle())
-          throw new Error("account swap: stop the current run first");
-        const selection = args.trim();
-        const { previous, selected: account } = await swapCredentials(
-          authPath,
-          selection,
-        );
+        const idle = ctx.isIdle();
+        const selection = requestedSelection(args, idle);
+        const result = selection.success
+          ? await swapCredentials(authPath, selection.data)
+          : selection;
+        if (!result.success) throw new Error(selectionMessage(result.error));
+        const { previous, selected: account } = result.data;
         ctx.ui.setStatus("codex-account-swap", account);
         pi.events.emit("codex-account-swap:changed", { account });
         ctx.ui.notify(

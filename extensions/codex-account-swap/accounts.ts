@@ -1,6 +1,7 @@
 import { z } from "zod";
+import { selectAccount, type SelectionResult } from "./selection.ts";
 
-export const ACTIVE = "openai-codex";
+const ACTIVE = "openai-codex";
 const AuthKeySchema = z.string();
 const AuthValueSchema = z.unknown();
 const AuthSchema = z.record(AuthKeySchema, AuthValueSchema);
@@ -33,17 +34,14 @@ export const parseAuth = (content: string): Record<string, unknown> => {
   }
 };
 
-export const readCredential = (auth: Record<string, unknown>, key: string) => {
+const readCredential = (auth: Record<string, unknown>, key: string) => {
   const result = CredentialSchema.safeParse(auth[key]);
   if (!result.success)
     throw new Error(`account credentials: missing or invalid ${key}`);
   return result.data;
 };
 
-export const identifyAccount = (
-  accountId: string,
-  accounts: Accounts,
-): string => {
+const identifyAccount = (accountId: string, accounts: Accounts): string => {
   const entries = Object.entries(accounts);
   const ids = entries.map(([, credential]) => credential.accountId);
   const uniqueIds = new Set(ids);
@@ -61,7 +59,7 @@ export const identifyAccount = (
   return active[0];
 };
 
-export const readAccounts = (auth: Record<string, unknown>) => {
+const readAccounts = (auth: Record<string, unknown>) => {
   const result = AccountsSchema.safeParse(auth["codex-account-swap"]);
   if (!result.success)
     throw new Error(
@@ -70,24 +68,42 @@ export const readAccounts = (auth: Record<string, unknown>) => {
   return result.data;
 };
 
-export const updateAuth = (
-  auth: Record<string, unknown>,
-  selection: string,
-) => {
+const accountSnapshot = (auth: Record<string, unknown>) => {
   const current = readCredential(auth, ACTIVE);
   const accounts = readAccounts(auth);
   const active = identifyAccount(current.accountId, accounts);
+  return { accounts, active, current };
+};
+
+export const accountStatus = (auth: Record<string, unknown>) => {
+  if (auth["codex-account-swap"] === undefined) return;
+  const { active, accounts } = accountSnapshot(auth);
+  const names = Object.keys(accounts);
+  return { active, names };
+};
+
+export const updateAuth = (
+  auth: Record<string, unknown>,
+  selection: string,
+): SelectionResult<
+  Readonly<{
+    auth: Readonly<Record<string, unknown>>;
+    previous: string;
+    selected: string;
+  }>
+> => {
+  const { active, accounts, current } = accountSnapshot(auth);
   const saved = { ...accounts, [active]: current };
   const entries = Object.entries(saved);
-  const target = entries.find(([name]) =>
-    selection === "" ? name !== active : name === selection,
-  );
-  if (target === undefined)
-    throw new Error(`account swap: unknown account ${selection}`);
-  const [selected, credential] = target;
+  const result = selectAccount(entries, active, selection);
+  if (!result.success) return result;
+  const [selected, credential] = result.data;
   return {
-    auth: { ...auth, [ACTIVE]: credential, "codex-account-swap": saved },
-    previous: active,
-    selected,
+    data: {
+      auth: { ...auth, [ACTIVE]: credential, "codex-account-swap": saved },
+      previous: active,
+      selected,
+    },
+    success: true,
   };
 };
