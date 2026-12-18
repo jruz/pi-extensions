@@ -1,34 +1,29 @@
-import type {
-  ExtensionAPI,
-  ExtensionCommandContext,
-} from "@earendil-works/pi-coding-agent";
-import { referencePrompt } from "../clear/reference.ts";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import * as core from "../../gleam/build/dev/javascript/activity/session_commands.mjs";
 
-export default function (pi: ExtensionAPI): void {
-  const clear = async (_args: string, ctx: ExtensionCommandContext) => {
-    await ctx.newSession();
-  };
-
-  pi.registerCommand("reference", {
-    description: "Continue the current conversation in a fresh session",
-    handler: async (_args, ctx) => {
-      const sessionId = ctx.sessionManager.getSessionId();
-      const prompt = referencePrompt(sessionId);
-      await ctx.newSession({
-        withSession: async (replacement) => {
-          await replacement.sendUserMessage(prompt);
-        },
-      });
-    },
-  });
-
-  pi.registerCommand("clear", {
-    description: "Start a new session",
-    handler: clear,
-  });
-
-  pi.registerCommand("clw", {
-    description: "Alias for /clear",
-    handler: clear,
+export default function clear(pi: ExtensionAPI): void {
+  const commands = core.commands();
+  [...commands].forEach((command) => {
+    const name = core.Command$Command$name(command);
+    const description = core.Command$Command$description(command);
+    const event = core.Command$Command$event(command);
+    pi.registerCommand(name, {
+      description,
+      handler: async (_args, ctx) => {
+        const effect = core.update(event, () =>
+          ctx.sessionManager.getSessionId(),
+        );
+        if (core.Effect$isStartEmpty(effect)) {
+          await ctx.newSession();
+          return;
+        }
+        const prompt = core.Effect$StartWithMessage$prompt(effect);
+        await ctx.newSession({
+          withSession: async (replacement) => {
+            await replacement.sendUserMessage(prompt);
+          },
+        });
+      },
+    });
   });
 }
