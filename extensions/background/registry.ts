@@ -1,29 +1,49 @@
+import * as core from "../../gleam/build/dev/javascript/activity/background_registry.mjs";
+import { toList } from "../../gleam/boundary/list.ts";
+import type { CompletedJob } from "./jobs.types.ts";
 import type { Registry, RegistryEvent } from "./registry.types.ts";
 import { jobLimit } from "./start-request.ts";
 
-const historyLimit = 32;
-
-export const initialRegistry = (): Registry => ({
-  closed: false,
-  completed: new Map(),
-  pendingReports: new Set(),
-  reservations: new Set(),
+const registry = (value: core.Registry$<symbol, CompletedJob>): Registry => ({
+  closed: core.Registry$Registry$closed(value),
+  completed: new Map(core.Registry$Registry$completed(value)),
+  pendingReports: new Set(core.Registry$Registry$pending(value)),
+  reservations: new Set(core.Registry$Registry$reservations(value)),
 });
 
-export const atCapacity = (model: Registry, running: number) =>
-  model.reservations.size + running >= jobLimit;
+export const initialRegistry = (): Registry => {
+  const initial = core.initial();
+  return registry(initial);
+};
 
-const trimHistory = (
-  model: Registry,
-  attached: ReadonlySet<string>,
-): Registry => {
-  const excess = model.completed.size - historyLimit;
-  if (excess <= 0) return model;
-  const retained = [...model.completed].filter(
-    ([id], index) =>
-      index >= excess || model.pendingReports.has(id) || attached.has(id),
-  );
-  return { ...model, completed: new Map(retained) };
+export const atCapacity = (model: Registry, running: number) =>
+  core.at_capacity(model.reservations.size, running, jobLimit);
+
+const eventValue = (
+  event: RegistryEvent,
+): core.Event$<symbol, CompletedJob> => {
+  switch (event.type) {
+    case "closing":
+      return core.Event$Closing();
+    case "closed":
+      return core.Event$Closed();
+    case "reserved":
+      return core.Event$Reserved(event.token);
+    case "released":
+      return core.Event$Released(event.token);
+    case "published":
+      return core.Event$Published(event.snapshot.id, event.snapshot);
+    case "removed":
+      return core.Event$Removed();
+    case "retained":
+      return core.Event$Retained(event.id);
+    case "reported": {
+      const ids = toList(event.ids);
+      return core.Event$Reported(ids);
+    }
+    case "stopped":
+      return core.Event$Stopped(event.id);
+  }
 };
 
 export const updateRegistry = (
@@ -31,59 +51,17 @@ export const updateRegistry = (
   event: RegistryEvent,
   attached: ReadonlySet<string>,
 ): Registry => {
-  const { completed, pendingReports, reservations } = model;
-  switch (event.type) {
-    case "closing":
-      return { ...model, closed: true };
-    case "closed":
-      return { ...model, completed: new Map(), pendingReports: new Set() };
-    case "reserved":
-      return {
-        ...model,
-        reservations: new Set([...reservations, event.token]),
-      };
-    case "released":
-      return {
-        ...model,
-        reservations: new Set(
-          [...reservations].filter((token) => token !== event.token),
-        ),
-      };
-    case "published":
-      return trimHistory(
-        {
-          ...model,
-          completed: new Map([
-            ...completed,
-            [event.snapshot.id, event.snapshot],
-          ]),
-        },
-        attached,
-      );
-    case "removed":
-      return trimHistory(model, attached);
-    case "retained":
-      return {
-        ...model,
-        pendingReports: new Set([...pendingReports, event.id]),
-      };
-    case "reported":
-      return trimHistory(
-        {
-          ...model,
-          pendingReports: new Set(
-            [...pendingReports].filter((id) => !event.ids.includes(id)),
-          ),
-        },
-        attached,
-      );
-    case "stopped":
-      return {
-        ...model,
-        completed: new Map([...completed].filter(([id]) => id !== event.id)),
-        pendingReports: new Set(
-          [...pendingReports].filter((id) => id !== event.id),
-        ),
-      };
-  }
+  const completed = toList([...model.completed]);
+  const pending = toList([...model.pendingReports]);
+  const reservations = toList([...model.reservations]);
+  const current = core.Registry$Registry(
+    model.closed,
+    completed,
+    pending,
+    reservations,
+  );
+  const message = eventValue(event);
+  const ids = toList([...attached]);
+  const next = core.update(current, message, ids);
+  return registry(next);
 };
