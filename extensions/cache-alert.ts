@@ -54,6 +54,7 @@ export default function cacheAlert(pi: ExtensionAPI) {
       if (minutes <= 0) {
         ctx.ui.setWidget("cache-alert", [
           ctx.ui.theme.fg("error", "Prompt cache expired!"),
+          ctx.ui.theme.fg("error", "run /reference to continue"),
         ]);
         return;
       }
@@ -79,6 +80,9 @@ export default function cacheAlert(pi: ExtensionAPI) {
   });
   pi.on("model_select", (event, ctx) => {
     refresh(ctx, event.model);
+  });
+  pi.on("agent_start", (_, ctx) => {
+    clear(ctx);
   });
   pi.on("agent_end", (_, ctx) => {
     refresh(ctx);

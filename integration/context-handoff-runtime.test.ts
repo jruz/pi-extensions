@@ -22,6 +22,7 @@ import {
   type ExtensionUIContext,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import clear from "../extensions/clear.ts";
 import contextHandoff from "../extensions/context-handoff.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -159,6 +160,29 @@ const expectFreshContext = (messages: unknown) => {
 afterEach(async () => {
   const actions = cleanups.splice(0).map((cleanup) => cleanup());
   await Promise.all(actions);
+});
+
+it("references the outgoing session in a fresh conversation", async () => {
+  const { runtime, faux } = await start([clear], "tui");
+  const original = runtime.session;
+  const id = original.sessionManager.getSessionId();
+  faux.setResponses([fauxAssistantMessage("old"), fauxAssistantMessage("new")]);
+  await original.prompt("original request");
+  await original.prompt("/reference");
+  expect(runtime.session).not.toBe(original);
+  const messages = runtime.session.messages.filter(
+    (message) => message.role === "user",
+  );
+  expect(messages).toHaveLength(1);
+  expect(messages[0]).toMatchObject({
+    content: [
+      {
+        text: `Continue the previous session. Read it with:\n\`agent-sessions read ${id} --jsonl\``,
+        type: "text",
+      },
+    ],
+    role: "user",
+  });
 });
 
 describe("automatic context handoff", () => {

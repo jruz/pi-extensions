@@ -56,7 +56,7 @@ const setup = async (cwd: string, provider: string) => {
         ...runner.getUIContext(),
         setWidget: (key, lines) => {
           if (Array.isArray(lines)) {
-            const line = lines.join("");
+            const line = lines.join("\n");
             widgets.set(key, line);
           } else widgets.delete(key);
         },
@@ -116,10 +116,24 @@ it.for([
     expect(warning).toContain("may expire in 5 min");
     vi.advanceTimersByTime(300_000);
     const expired = runtime.alert();
-    expect(expired).toContain("Prompt cache expired!");
+    expect(expired).toMatch(
+      /Prompt cache expired!.*\n.*run \/reference to continue/,
+    );
+    await runtime.runner.emit({ type: "agent_start" });
+    const dismissed = runtime.alert();
+    expect(dismissed).toBeUndefined();
     append();
     await runtime.runner.emit({ messages: [], type: "agent_end" });
     const reset = runtime.alert();
     expect(reset).toBeUndefined();
+    vi.advanceTimersByTime((minutes - 5) * 60_000);
+    const next = runtime.alert();
+    expect(next).toContain("may expire in 5 min");
+    await runtime.runner.emit({ type: "agent_start" });
+    const cleared = runtime.alert();
+    expect(cleared).toBeUndefined();
+    vi.advanceTimersByTime(300_000);
+    const during = runtime.alert();
+    expect(during).toBeUndefined();
   },
 );
