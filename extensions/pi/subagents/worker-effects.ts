@@ -21,7 +21,13 @@ import {
   type SubagentConfig,
   type SubagentRole,
 } from "../../subagents/config.ts";
-import { createWorkerLifecycle } from "../../subagents/worker-lifecycle.ts";
+import {
+  acceptsFeedback,
+  checksBudget,
+  needsCleanup,
+  promptResult,
+} from "../../subagents/worker-lifecycle.ts";
+import { createWorkerLifecycle } from "./worker-lifecycle.ts";
 import {
   bindWorkerErrors,
   createWorkerActivity,
@@ -120,27 +126,27 @@ const createWorker = async (
         : ["read", "bash", "edit", "write", "background", "codemode"],
   });
   await bindWorkerErrors(session, lifecycle);
-  const stopped = lifecycle.stopped;
+  const canSteer = () => {
+    const current = lifecycle.model();
+    return acceptsFeedback(current);
+  };
+  const stopped = () => lifecycle.model().stopped;
   const context = () => stopped() ?? readContextBudget(session);
   const pendingSteers = new Set<Promise<unknown>>();
   const cleanup = createWorkerCleanup(session);
   const close = () => lifecycle.close(cleanup);
-  if (lifecycle.errors().length > 0) {
+  if (lifecycle.model().errors.length > 0) {
     await close();
-    throw new AggregateError(lifecycle.errors(), lifecycle.errors().join("\n"));
+    const { errors } = lifecycle.model();
+    throw new AggregateError(errors, errors.join("\n"));
   }
   if (role === "worker") {
     const finishTurn = session.agent.finishTurn;
     session.agent.finishTurn = async (turn, signal) => {
       const decision = (await finishTurn?.(turn, signal)) ?? undefined;
-      if (
-        turn.message.stopReason === "aborted" ||
-        turn.message.stopReason === "error"
-      )
-        return decision;
-      const current = context();
-      if (current?.level !== "stop") return decision;
-      lifecycle.stop(current);
+      if (!checksBudget(turn.message.stopReason)) return decision;
+      const budget = context();
+      if (!lifecycle.finish(budget)) return decision;
       await Promise.allSettled(pendingSteers);
       session.clearQueue();
       return { action: "end" };
@@ -149,7 +155,7 @@ const createWorker = async (
   return {
     close,
     context,
-    isStreaming: () => stopped() === undefined && session.isStreaming,
+    isStreaming: () => canSteer() && session.isStreaming,
     prompt: async (message) => {
       const before = stopped();
       if (before !== undefined) return { contextStop: before, replies: [] };
@@ -159,39 +165,33 @@ const createWorker = async (
       });
       try {
         await session.prompt(message, { expandPromptTemplates: false });
-        if (lifecycle.errors().length > 0)
-          return { error: lifecycle.errors().join("\n"), replies };
-        const after = stopped();
-        if (after !== undefined) return { contextStop: after, replies };
-        const entries = manager.getBranch();
-        if (!lastTurnFailed(entries)) return { replies };
-        const last = session.messages.findLast(
-          ({ role }) => role === "assistant",
-        );
-        const error =
-          last?.role === "assistant" ? last.errorMessage : undefined;
-        return {
-          error:
-            error === undefined
-              ? "The subagent's turn did not finish normally"
-              : error,
+        const current = lifecycle.model();
+        const entries = needsCleanup(current) ? [] : manager.getBranch();
+        const failed = lastTurnFailed(entries);
+        const last = failed
+          ? session.messages.findLast(({ role }) => role === "assistant")
+          : undefined;
+        return promptResult(
+          current,
           replies,
-        };
+          failed,
+          last?.role === "assistant" ? last.errorMessage : undefined,
+        );
       } finally {
         unsubscribe();
-        if (stopped() !== undefined || lifecycle.errors().length > 0)
-          await close();
+        const current = lifecycle.model();
+        if (needsCleanup(current)) await close();
       }
     },
     steer: async (message) => {
-      if (stopped() !== undefined) return false;
+      if (!canSteer()) return false;
       const queued = session.steer(
         `Feedback from the parent agent:\n${message}`,
       );
       pendingSteers.add(queued);
       try {
         await queued;
-        return stopped() === undefined;
+        return canSteer();
       } finally {
         pendingSteers.delete(queued);
       }

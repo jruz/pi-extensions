@@ -1,13 +1,43 @@
-import type { ContextBudget } from "../shared/context-budget.types.ts";
-import type {
-  Model,
-  Msg,
-  Transition,
-  WorkerCleanup,
-  WorkerLifecycle,
-} from "./worker-lifecycle.types.ts";
+import type { WorkerTurn } from "./worker.types.ts";
+import type { Model, Msg, Transition } from "./worker-lifecycle.types.ts";
 
-const update = (model: Model, msg: Msg): Transition => {
+export const initialModel = (): Model => ({
+  closeFailures: [],
+  errors: [],
+  pending: 0,
+  phase: "open",
+  stopped: undefined,
+});
+
+export const checksBudget = (reason: string) =>
+  reason !== "aborted" && reason !== "error";
+
+export const acceptsFeedback = (model: Model) => model.stopped === undefined;
+
+export const needsCleanup = (model: Model) =>
+  model.stopped !== undefined || model.errors.length > 0;
+
+export const promptResult = (
+  model: Model,
+  replies: readonly string[],
+  failed: boolean,
+  error: string | undefined,
+): WorkerTurn => {
+  if (model.errors.length > 0)
+    return { error: model.errors.join("\n"), replies };
+  if (model.stopped !== undefined)
+    return { contextStop: model.stopped, replies };
+  if (!failed) return { replies };
+  return {
+    error:
+      error === undefined
+        ? "The subagent's turn did not finish normally"
+        : error,
+    replies,
+  };
+};
+
+export const update = (model: Model, msg: Msg): Transition => {
   switch (msg.type) {
     case "pending":
       return {
@@ -27,8 +57,12 @@ const update = (model: Model, msg: Msg): Transition => {
             : ["release"],
         model,
       };
-    case "stop":
-      return { effects: ["release"], model: { ...model, stopped: msg.budget } };
+    case "finish":
+      if (msg.budget?.level !== "stop") return { effects: [], model };
+      return {
+        effects: ["release", "clear-queue"],
+        model: { ...model, stopped: msg.budget },
+      };
     case "error":
       return {
         effects: ["release"],
@@ -68,76 +102,4 @@ const update = (model: Model, msg: Msg): Transition => {
         },
       };
   }
-};
-
-export const createWorkerLifecycle = (): WorkerLifecycle => {
-  const state: { model: Model; closing?: Promise<void> } = {
-    model: {
-      closeFailures: [],
-      errors: [],
-      pending: 0,
-      phase: "open",
-      stopped: undefined,
-    },
-  };
-  const waiters = new Set<() => void>();
-  const dispatch = (msg: Msg) => {
-    const transition = update(state.model, msg);
-    state.model = transition.model;
-    if (transition.effects.includes("release")) {
-      [...waiters].forEach((done) => {
-        done();
-      });
-    }
-    return transition.effects;
-  };
-  const wait = (completed: boolean, signal: AbortSignal | undefined) =>
-    new Promise<void>((resolve) => {
-      const done = () => {
-        signal?.removeEventListener("abort", cancel);
-        waiters.delete(done);
-        resolve();
-      };
-      const cancel = () => dispatch({ type: "cancel" });
-      waiters.add(done);
-      signal?.addEventListener("abort", cancel, { once: true });
-      dispatch({
-        aborted: signal?.aborted === true,
-        completed,
-        type: "settle",
-      });
-    });
-  const close = (cleanup: WorkerCleanup): Promise<void> => {
-    if (state.closing !== undefined) return state.closing;
-    const effects = dispatch({ type: "close" });
-    if (!effects.includes("cleanup"))
-      throw new Error("Worker cleanup not requested");
-    state.closing = Promise.resolve()
-      .then(cleanup)
-      .then((failures) => dispatch({ failures, type: "closed" }))
-      .then(() => {
-        const failures = state.model.closeFailures;
-        if (failures.length > 0)
-          throw new AggregateError(failures, failures.map(String).join("\n"));
-      });
-    return state.closing;
-  };
-  return {
-    close,
-    errors: () => state.model.errors,
-    fail: (error: string) => {
-      dispatch({ error, type: "error" });
-    },
-    pending: (count: number) => {
-      dispatch({ count, type: "pending" });
-    },
-    shutdown: () => {
-      dispatch({ type: "shutdown" });
-    },
-    stop: (budget: ContextBudget) => {
-      dispatch({ budget, type: "stop" });
-    },
-    stopped: () => state.model.stopped,
-    wait,
-  };
 };

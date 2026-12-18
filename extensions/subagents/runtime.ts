@@ -1,5 +1,11 @@
 import type { SubagentRole } from "./config.ts";
-import { initialModel, update } from "./runtime-model.ts";
+import {
+  currentOutcome,
+  feedbackReply,
+  initialModel,
+  runningTurn,
+  update,
+} from "./runtime-model.ts";
 import type { Effect, Msg } from "./runtime-model.types.ts";
 import type {
   Outcome,
@@ -47,12 +53,7 @@ export const createSubagentRuntime = (
     return cleanup;
   };
   const currentTurn = (status: Running) =>
-    state.model.slots.some(
-      (slot) =>
-        slot.phase === "running" &&
-        slot.status.id === status.id &&
-        slot.status.revision === status.revision,
-    );
+    runningTurn(state.model, status.id)?.revision === status.revision;
   const settle = (status: Running, worker: Worker, turn: WorkerTurn) => {
     if (!currentTurn(status)) return;
     dispatch({
@@ -91,13 +92,7 @@ export const createSubagentRuntime = (
         onActiveChange?.(effect.count);
         return;
       case "notify":
-        if (
-          state.model.slots.some(
-            (slot) =>
-              slot.phase === "settled" && slot.status === effect.outcome,
-          )
-        )
-          notify(effect.outcome);
+        if (currentOutcome(state.model, effect.outcome)) notify(effect.outcome);
         return;
       case "prompt":
         prompt(effect.status, effect.message);
@@ -130,10 +125,9 @@ export const createSubagentRuntime = (
 
   return {
     close: async (id) => {
-      const present = state.model.slots.some((slot) => slot.status.id === id);
       const transition = dispatch({ id, type: "close" });
       await Promise.all(transition.pending);
-      return present;
+      return transition.closed === true;
     },
     closeAll: async () => {
       state.model.slots.forEach(({ status: slot }) => {
@@ -185,17 +179,17 @@ export const createSubagentRuntime = (
     },
     status,
     steer: async (id, feedback) => {
-      const slot = state.model.slots.find((entry) => entry.status.id === id);
+      const running = runningTurn(state.model, id);
       const transition = dispatch({
         id,
         message: feedback,
-        streaming: slot?.phase === "running" && workerFor(id).isStreaming(),
+        streaming: running !== undefined && workerFor(id).isStreaming(),
         type: "feedback",
       });
       const results = await Promise.all(transition.pending);
-      if (results.includes(false))
-        return { error: { code: "context-stopped" }, success: false };
-      return replyFor(transition.reply);
+      const reply = replyFor(transition.reply);
+      const accepted = !results.includes(false);
+      return feedbackReply(reply, accepted);
     },
   };
 };

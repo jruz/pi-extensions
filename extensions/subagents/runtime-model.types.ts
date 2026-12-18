@@ -49,6 +49,7 @@ export type Transition = Readonly<{
   model: Model;
   effects: readonly Effect[];
   reply?: Reply;
+  closed?: boolean;
 }>;
 export type Turn = Readonly<{
   previous: Opening | Outcome;

@@ -7,9 +7,28 @@ import type {
   Transition,
   Turn,
 } from "./runtime-model.types.ts";
-import type { Outcome, Running, RuntimeErrorCode } from "./runtime.types.ts";
+import type {
+  Outcome,
+  Running,
+  RuntimeErrorCode,
+  Reply,
+  WorkerId,
+} from "./runtime.types.ts";
 
 export const initialModel = (): Model => ({ sequence: 0, slots: [] });
+
+export const runningTurn = (model: Model, id: WorkerId) => {
+  const slot = model.slots.find(({ status }) => status.id === id);
+  return slot?.phase === "running" ? slot.status : undefined;
+};
+
+export const currentOutcome = (model: Model, outcome: Outcome) =>
+  model.slots.some(
+    (slot) => slot.phase === "settled" && slot.status === outcome,
+  );
+
+export const feedbackReply = (reply: Reply, accepted: boolean): Reply =>
+  accepted ? reply : { error: { code: "context-stopped" }, success: false };
 
 const publish = (model: Model): Effect => ({
   count: model.slots.filter((slot) => slot.phase === "running").length,
@@ -127,10 +146,9 @@ export const update = (model: Model, msg: Msg): Transition => {
       });
     }
     case "settled": {
-      const slot = model.slots.find(({ status }) => status.id === msg.id);
-      if (slot?.phase !== "running" || slot.status.revision !== msg.revision)
-        return { effects: [], model };
-      const outcome = outcomeFor(slot.status, msg);
+      const running = runningTurn(model, msg.id);
+      if (running?.revision !== msg.revision) return { effects: [], model };
+      const outcome = outcomeFor(running, msg);
       const next = withSlot(model, { phase: "settled", status: outcome });
       return {
         effects: [publish(next), { outcome, type: "notify" }],
@@ -138,22 +156,21 @@ export const update = (model: Model, msg: Msg): Transition => {
       };
     }
     case "close": {
-      const removed = model.slots.filter(({ status }) => status.id === msg.id);
+      const removed = model.slots.find(({ status }) => status.id === msg.id);
+      if (removed === undefined) return { closed: false, effects: [], model };
       const next = {
         ...model,
-        slots: model.slots.filter((slot) => !removed.includes(slot)),
+        slots: model.slots.filter((slot) => slot !== removed),
       };
       return {
-        effects: [
-          ...removed.flatMap((slot): readonly Effect[] =>
-            slot.phase === "opening"
-              ? []
-              : [{ id: slot.status.id, type: "dispose" }],
-          ),
-          ...(removed.some((slot) => slot.phase === "running")
-            ? [publish(next)]
-            : []),
-        ],
+        closed: true,
+        effects:
+          removed.phase === "opening"
+            ? []
+            : [
+                { id: msg.id, type: "dispose" },
+                ...(removed.phase === "running" ? [publish(next)] : []),
+              ],
         model: next,
       };
     }
