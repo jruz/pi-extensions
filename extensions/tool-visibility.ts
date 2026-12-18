@@ -127,18 +127,21 @@ export default function toolVisibility(pi: ExtensionAPI): void {
         updateFrame(row, theme, ctx);
         const visible = row.frame === undefined ? component : row.frame;
         const status = ctx.isError ? "error" : "ok";
-        row.summary = summary(
-          [
-            {
-              args: name === "codemode" ? "" : argumentLabel(args),
-              durationMs: ctx.durationMs,
-              name: name === "codemode" ? "code" : name,
-              status: ctx.isPartial ? "running" : status,
-            },
-          ],
-          theme,
-          ctx.outputPad,
-        );
+        row.summary =
+          name === "codemode"
+            ? new Text(theme.fg("toolTitle", "code"), ctx.outputPad, 0)
+            : summary(
+                [
+                  {
+                    args: argumentLabel(args),
+                    durationMs: ctx.durationMs,
+                    name,
+                    status: ctx.isPartial ? "running" : status,
+                  },
+                ],
+                theme,
+                ctx.outputPad,
+              );
         const full = gated(visible, () => view.hidden || view.compact);
         return {
           ...full,
@@ -161,13 +164,31 @@ export default function toolVisibility(pi: ExtensionAPI): void {
         const innerContext = { ...ctx, lastComponent: row.result };
         const component = render(value, options, theme, innerContext);
         row.result = component;
-        if (name === "codemode" && value.details !== undefined) {
-          const { calls } = nestedResult.parse(value.details);
+        if (name === "codemode") {
+          const calls =
+            value.details === undefined
+              ? []
+              : nestedResult.parse(value.details).calls;
           const labels = calls.map((call) => ({
             ...call,
             args: previewLabel(call.args),
           }));
-          row.nested = summary(labels, theme, ctx.outputPad + 2);
+          const padding = ctx.outputPad;
+          const nested = new Box(0, 0);
+          const children = summary(labels, theme, padding);
+          nested.addChild(children);
+          if (ctx.isError) {
+            const output = value.content
+              .flatMap((part) => (part.type === "text" ? [part.text] : []))
+              .join("\n");
+            const message = output
+              .split("Script error:\n")
+              .at(-1)
+              ?.split("\n")[0];
+            const error = message ? `✗ script  ${message}` : "✗ script";
+            nested.addChild(new Text(theme.fg("error", error), padding, 0));
+          }
+          row.nested = nested;
         }
         updateFrame(row, theme, ctx);
         return row.frame === undefined

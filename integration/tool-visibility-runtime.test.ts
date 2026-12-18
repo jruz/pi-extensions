@@ -138,7 +138,9 @@ it(
         await pane.key("F8");
         await expect.poll(capture, render).toContain("✓ fixture");
         const compact = await capture();
-        expect(compact).toMatch(/✓ code +[\d.]+m?s *\n +✓ fixture/u);
+        expect(compact).toMatch(
+          /^( *)code *\n\1✓ fixture.*\n\1✗ script +Error: probe failed/mu,
+        );
         expect(compact).not.toContain("tools.fixture");
         expect(compact).not.toContain("Fixture payload");
         await pane.key("\u001b[48;5u");

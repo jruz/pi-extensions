@@ -43,16 +43,18 @@ export const summary = (
   };
   const lines = calls.map(({ name, args, durationMs, status }) => {
     const time = durationMs === undefined ? "" : duration(durationMs);
+    const file = name === "read" || name === "edit" || name === "write";
     const tool = name === "background" ? "bg" : name;
-    const column = tool.padEnd(4);
+    const compact = name === "write" ? "writ" : tool;
+    const column = compact.padEnd(4);
     const title = theme.fg("toolTitle", column);
-    const elapsed = time.padStart(5);
+    const elapsed = time.padStart(4);
     const slow = durationMs !== undefined && durationMs > 4000;
     const label = args.replaceAll(/\s*\n\s*/gu, " ");
     const command = name === "bash" || name === "background";
     const detail = command
       ? highlightCode(label, "bash").join(" ")
-      : theme.fg(name === "read" || name === "edit" ? "text" : "muted", label);
+      : theme.fg(file ? "text" : "muted", label);
     return `${" ".repeat(padding)}${icons[status]} ${title} ${theme.fg(slow ? "error" : "dim", elapsed)} ${detail}`;
   });
   return {

@@ -22,7 +22,8 @@ export default function fixture(pi: ExtensionAPI): void {
           message.role === "user" &&
           JSON.stringify(message.content).includes("Nested question"),
       );
-      const code = "text(await tools.fixture({}))";
+      const code =
+        'text(await tools.fixture({})); throw new Error("probe failed")';
       return fauxAssistantMessage(
         nested ? fauxToolCall("codemode", { code }) : shell,
       );
