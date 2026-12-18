@@ -5,7 +5,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import activityStatus from "../../extensions/activity-status/index.ts";
-import woodpecker from "../../extensions/woodpecker/index.ts";
+import { registerWoodpecker } from "../../extensions/woodpecker/channels.ts";
 
 export default function fixture(pi: ExtensionAPI) {
   const server = { failed: false };
@@ -21,7 +21,13 @@ export default function fixture(pi: ExtensionAPI) {
   };
   globalThis.fetch = Object.assign(respond, globalThis.fetch);
   activityStatus(pi);
-  woodpecker(pi);
+  const tick = new EventTarget();
+  registerWoodpecker((poll) => {
+    tick.addEventListener("poll", poll, { once: true });
+    return () => {
+      tick.removeEventListener("poll", poll);
+    };
+  }, pi);
   const parent = fauxProvider({
     models: [{ id: "activity-ci" }],
     provider: "activity-ci",
@@ -51,6 +57,7 @@ export default function fixture(pi: ExtensionAPI) {
     handler: () => {
       server.failed = true;
       parent.setResponses([fauxAssistantMessage("CI monitoring stopped")]);
+      tick.dispatchEvent(new Event("poll"));
       return Promise.resolve();
     },
   });

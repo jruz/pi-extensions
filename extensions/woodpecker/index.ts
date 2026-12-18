@@ -1,1 +1,4 @@
-export { registerWoodpecker as default } from "./channels.ts";
+import { registerWoodpecker } from "./channels.ts";
+import { schedulePoll } from "./watches.ts";
+
+export default registerWoodpecker.bind(null, schedulePoll);

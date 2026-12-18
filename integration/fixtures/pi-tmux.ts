@@ -77,6 +77,7 @@ export const withPiTmux = async (
       `HOME=${directory}/home`,
       `PI_CODING_AGENT_DIR=${directory}/agent`,
       "PI_TELEMETRY=0",
+      `NODE_COMPILE_CACHE=${join(root, "pi-tui-compile-cache")}`,
       pi,
       "--offline",
       ...sessionArgs,

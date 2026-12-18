@@ -7,6 +7,7 @@ import {
   createWatchNotices,
   reportError,
 } from "./effects.ts";
+import type { SchedulePoll } from "./watch.types.ts";
 import { createWatches } from "./watches.ts";
 import {
   unwatchResult,
@@ -43,12 +44,16 @@ const resultText = (response: {
     )
     .join("\n");
 
-export const registerWoodpecker = (pi: ExtensionAPI) => {
+export const registerWoodpecker = (
+  schedulePoll: SchedulePoll,
+  pi: ExtensionAPI,
+) => {
   const { notify, monitoringStopped } = createWatchNotices(pi);
   const watches = createWatches({
     createClient: () => createClient(reportError),
     monitoringStopped,
     report: reportError,
+    schedulePoll,
   });
   registerCardTool(
     pi,

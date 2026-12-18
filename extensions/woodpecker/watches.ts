@@ -10,6 +10,7 @@ import {
 } from "./target.ts";
 import type {
   CreateWatchEffects,
+  SchedulePoll,
   Subscription,
   WatchArguments,
   WatchDependencies,
@@ -35,6 +36,14 @@ const runStopSteps = (steps: readonly (() => void)[]) => {
       failures,
       `woodpecker: watch stop failed: ${failures.map(String).join("; ")}`,
     );
+};
+
+export const schedulePoll: SchedulePoll = (poll) => {
+  const timer = setTimeout(poll, 5000);
+  timer.unref();
+  return () => {
+    clearTimeout(timer);
+  };
 };
 
 export const createWatches = (dependencies: WatchDependencies) => {
@@ -94,7 +103,7 @@ export const createWatches = (dependencies: WatchDependencies) => {
       initialSignal.throwIfAborted();
       pending.delete(key);
       snapshots.set(key, initial);
-      const timers = new Set<ReturnType<typeof setTimeout>>();
+      const pendingPoll = new Set<() => void>();
       const notifyMonitoringStopped = (error: unknown) => {
         const reason = (() => {
           const diagnostic = requestError(error);
@@ -149,20 +158,21 @@ export const createWatches = (dependencies: WatchDependencies) => {
       };
       const schedule = () => {
         if (controller.signal.aborted) return;
-        const timer = setTimeout(() => {
-          timers.delete(timer);
+        const cancel = dependencies.schedulePoll(() => {
+          pendingPoll.delete(cancel);
           poll().catch(effects.reportFailure);
-        }, 5000);
-        timer.unref();
-        timers.add(timer);
+        });
+        pendingPoll.add(cancel);
       };
       subscriptions.set(key, {
         controller,
         repo,
         stop: () => {
           controller.abort();
-          timers.forEach(clearTimeout);
-          timers.clear();
+          pendingPoll.forEach((cancel) => {
+            cancel();
+          });
+          pendingPoll.clear();
           effects.close();
         },
         target,

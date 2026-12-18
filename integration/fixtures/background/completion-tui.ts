@@ -117,12 +117,12 @@ export default function completionFixture(pi: ExtensionAPI) {
         ? [
             {
               command:
-                'sleep 0.5; socket="${TMUX%%,*}"; printf "timing-corruption%.0s" {1..4} > "${socket%/*}/exit.time"; echo output-preserved',
+                'socket="${TMUX%%,*}"; printf "timing-corruption%.0s" {1..4} > "${socket%/*}/exit.time"; echo output-preserved',
             },
             { command: "kill -KILL $$" },
           ]
         : [
-            { command: "sleep 0.5; exit 0" },
+            { command: "exit 0" },
             { command: "printf 'failure%s\\n' '-tail'; exit 7" },
           ],
     });

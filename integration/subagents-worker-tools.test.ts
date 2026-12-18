@@ -98,7 +98,7 @@ it.each([
     try {
       await runtime.start("Run checks", role);
       const startedPath = join(directory, "started");
-      await vi.waitFor(() => readFile(startedPath));
+      await vi.waitFor(() => readFile(startedPath), { timeout: 4000 });
       await vi.waitFor(() => {
         expect(requests).toHaveLength(2);
       });

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createWatches } from "./watches.ts";
+import { createWatches, schedulePoll } from "./watches.ts";
 import type { CreateWatchEffects, WatchDependencies } from "./watch.types.ts";
 
 type WatchEffects = ReturnType<CreateWatchEffects>;
@@ -39,6 +39,7 @@ const setup = () => {
     createClient: () => client,
     monitoringStopped,
     report,
+    schedulePoll,
   });
   const watch = (signal?: AbortSignal) =>
     watches.watch(target, signal, createEffects);

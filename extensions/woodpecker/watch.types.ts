@@ -34,7 +34,10 @@ type WatchEffects = Readonly<{
   close: () => void;
 }>;
 
+export type SchedulePoll = (poll: () => void) => () => void;
+
 export type WatchDependencies = Readonly<{
+  schedulePoll: SchedulePoll;
   report: (message: string) => void;
   createClient: () => Readonly<{
     repo: (repo: string, signal: AbortSignal) => Promise<number>;
