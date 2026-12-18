@@ -3,7 +3,6 @@ import { z } from "zod";
 import type { ModelDefinition } from "../../deepseek/models.types.ts";
 import type { DeepSeekAccount } from "../../deepseek/account.types.ts";
 import { findModelDefinition, KNOWN_MODEL_IDS } from "../../deepseek/models.ts";
-export { KNOWN_MODEL_IDS } from "../../deepseek/models.ts";
 
 const CONTEXT_WINDOW = 1_000_000;
 const MAX_OUTPUT_TOKENS = 384_000;
