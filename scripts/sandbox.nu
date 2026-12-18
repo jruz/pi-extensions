@@ -17,6 +17,7 @@ const CONFIG_TYPES = {
 
 const RUNTIME_COMMANDS = {
     bun: [bun]
+    gleam: [gleam]
     node: [node pnpm]
     rust: [cargo cargo-* rustc rustup rustfmt rust-analyzer sqlx]
 }
@@ -138,6 +139,10 @@ def image-config [root: path, runtime: string]: nothing -> record {
 
 def runtime-image [root: path, runtime: string]: nothing -> string {
     match $runtime {
+        gleam => {
+            let arch = (^docker version --format '{{.Server.Arch}}' | str trim)
+            $"registry.jruz.io/gleam:1.19.2-29.1.1-3.27.0-2.8.0-($arch)"
+        }
         bun => {
             let version = (open ($root | path join package.json) | get engines.bun)
             $"oven/bun:($version)"
@@ -172,7 +177,7 @@ def pnpm-cache []: nothing -> path {
 
 def cache-dirs [runtime: string]: nothing -> list<path> {
     match $runtime {
-        bun => []
+        bun | gleam => []
         node => [(pnpm-store) (pnpm-cache)]
         rust => [(cargo-home | path join registry) (cargo-home | path join git)]
     }
@@ -180,7 +185,7 @@ def cache-dirs [runtime: string]: nothing -> list<path> {
 
 def runtime-env [runtime: string]: nothing -> list<string> {
     match $runtime {
-        bun => []
+        bun | gleam => []
         node => [
             --env $"pnpm_config_store_dir=(pnpm-store)/store"
             --env $"pnpm_config_cache_dir=(pnpm-cache)"
@@ -277,7 +282,7 @@ def run-sandbox [request: record]: record -> nothing {
     let project = $in
     let root = $project.root
     let config = $project.config
-    let relative = ($env.PWD | path relative-to $root)
+    let relative = ($env.PWD | path expand | path relative-to $root)
     let runtime = (runtime-of $request.command)
     let image = (runtime-image $root $runtime)
     let caches = (cache-dirs $runtime | create-dirs)
