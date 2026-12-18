@@ -6,11 +6,15 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { checkToolRequest } from "../../agent-hooks/decisions.ts";
-import { checkInput, checkStop } from "../../agent-hooks/lifecycle.ts";
-import type { stopResponse } from "../../agent-hooks/protocol.ts";
+import {
+  inputPlan,
+  nextPlan,
+  stopPlan,
+  toolPlan,
+} from "../../agent-hooks/decisions.ts";
+import { hookUpdate } from "../../agent-hooks/lifecycle.ts";
 import { runHook } from "../../agent-hooks/process.ts";
-import type { HookFailure, HookResult } from "../../agent-hooks/hook.types.ts";
+import type { HookDecision, HookPlan } from "../../agent-hooks/hook.types.ts";
 import {
   createHookStatus,
   type HookStatus,
@@ -33,28 +37,6 @@ const resolveHookDirectory = (): string => {
 const HOOK_DIRECTORY = resolveHookDirectory();
 const piHook = (name: string): string => join(HOOK_DIRECTORY, name);
 
-const logHookFailure = async (
-  hook: string,
-  lifecycle: string,
-  operation: string,
-  failure: HookFailure | Error,
-): Promise<void> => {
-  const message = failure instanceof Error ? failure.message : failure.message;
-  const exitCode = (() => {
-    if (failure instanceof Error) return "";
-    if (failure.exitCode === undefined) return "";
-    return ` exit_status=${failure.exitCode}`;
-  })();
-  const diagnostics = (() => {
-    if (failure instanceof Error) return "";
-    if (failure.diagnostics === undefined) return "";
-    if (failure.diagnostics === "") return "";
-    return ` diagnostics=${JSON.stringify(failure.diagnostics)}`;
-  })();
-  const line = `timestamp=${new Date().toISOString()} hook=${hook} lifecycle=${lifecycle} operation=${operation} failure=${JSON.stringify(message)}${exitCode}${diagnostics}\n`;
-  await appendHookLog(line);
-};
-
 const appendHookLog = async (line: string): Promise<void> => {
   try {
     await mkdir(PI_LOG_DIRECTORY, { recursive: true });
@@ -68,96 +50,38 @@ const appendHookLog = async (line: string): Promise<void> => {
   }
 };
 
-const reportFailure = async (
-  hook: string,
-  lifecycle: string,
-  operation: string,
-  failure: HookFailure | Error,
-): Promise<void> => {
-  await logHookFailure(hook, lifecycle, operation, failure);
-};
-
-const reportTimeout = (
-  ctx: ExtensionContext,
-  hook: string,
-  failure: HookFailure,
-): void => {
-  if (failure.kind !== "timeout") return;
-  ctx.ui.notify(
-    `The ${hook} hook timed out after five minutes; see ${AGENT_HOOK_LOG_PATH}.`,
-    "error",
-  );
-};
-
-const reportStopResponse = async (
+const executePlan = async (
   hookStatus: HookStatus,
   ctx: ExtensionContext,
-  generation: number,
-  response: ReturnType<typeof stopResponse>,
-): Promise<void> => {
-  if ("status" in response) {
-    const line = `timestamp=${new Date().toISOString()} hook=on_stop warning=${JSON.stringify(response)}\n`;
-    await appendHookLog(line);
-    if (!hookStatus.isSessionActive(generation)) return;
-    ctx.ui.notify(
-      `Desktop notification couldn’t be sent.\n${response.reason}\nLog: ${AGENT_HOOK_LOG_PATH}`,
-      "warning",
+  plan: HookPlan,
+): Promise<HookDecision> => {
+  const generation = hookStatus.currentGeneration();
+  const active = () => hookStatus.isSessionActive(generation);
+  const execute = async (current: HookPlan): Promise<HookDecision> => {
+    const [run] = current.runs;
+    if (run === undefined) return current.decision;
+    hookStatus.showPending(ctx, generation, run.name);
+    const args = run.name === "input" ? [] : ["pi"];
+    const input = run.name === "tool" ? run.input : undefined;
+    const hook = piHook(`on_${run.name}`);
+    const result = await runHook(hook, args, input);
+    hookStatus.showResult(ctx, generation, run.name, result.status);
+    const sessionActive = active();
+    const { decision, log, notice } = hookUpdate(
+      run,
+      result,
+      sessionActive,
+      AGENT_HOOK_LOG_PATH,
     );
-    return;
-  }
-  ctx.ui.notify(`The stop checks failed:\n${response.reason}`, "warning");
-};
-
-const runHookWithStatus = async (
-  hookStatus: HookStatus,
-  ctx: ExtensionContext,
-  generation: number,
-  name: string,
-  path: string,
-  args: readonly string[],
-  input?: string,
-): Promise<HookResult> => {
-  hookStatus.showPending(ctx, generation, name);
-  const result = await runHook(path, args, input);
-  const status = result.status === "success" ? "success" : "failure";
-  hookStatus.showResult(ctx, generation, name, status);
-  return result;
-};
-
-const runUserPromptSubmit = async (
-  hookStatus: HookStatus,
-  ctx: ExtensionContext,
-  generation: number,
-): Promise<HookResult> => {
-  const path = piHook("on_input");
-  return runHookWithStatus(hookStatus, ctx, generation, "input", path, []);
-};
-
-const runStop = async (
-  hookStatus: HookStatus,
-  ctx: ExtensionContext,
-  generation: number,
-): Promise<HookResult> => {
-  const path = piHook("on_stop");
-  return runHookWithStatus(hookStatus, ctx, generation, "stop", path, ["pi"]);
-};
-
-const runPreToolUse = async (
-  hookStatus: HookStatus,
-  ctx: ExtensionContext,
-  generation: number,
-  input: string,
-): Promise<HookResult> => {
-  const path = piHook("on_tool");
-  return runHookWithStatus(
-    hookStatus,
-    ctx,
-    generation,
-    "tool",
-    path,
-    ["pi"],
-    input,
-  );
+    if (log !== undefined)
+      await appendHookLog(`timestamp=${new Date().toISOString()} ${log}\n`);
+    if (notice !== undefined && active())
+      ctx.ui.notify(notice.message, notice.level);
+    const stillActive = active();
+    const next = nextPlan(current, decision, stillActive);
+    return execute(next);
+  };
+  return execute(plan);
 };
 
 export const registerAgentHooks = (pi: ExtensionAPI): void => {
@@ -177,55 +101,19 @@ export const registerAgentHooks = (pi: ExtensionAPI): void => {
   });
 
   pi.on("input", async (event, ctx) => {
-    if (event.source !== "interactive") return;
-    const generation = hookStatus.currentGeneration();
-    await checkInput({
-      active: () => hookStatus.isSessionActive(generation),
-      report: (operation, failure) =>
-        reportFailure("input", "input", operation, failure),
-      run: () => runUserPromptSubmit(hookStatus, ctx, generation),
-      timeout: (failure) => {
-        reportTimeout(ctx, "input", failure);
-      },
-    });
+    const plan = inputPlan(event.source);
+    await executePlan(hookStatus, ctx, plan);
   });
 
   pi.on("tool_call", async (event, ctx) => {
-    const generation = hookStatus.currentGeneration();
-    return checkToolRequest(event, {
-      active: () => hookStatus.isSessionActive(generation),
-      report: (operation, failure) =>
-        reportFailure("tool_call", "tool_call", operation, failure),
-      run: (input) => runPreToolUse(hookStatus, ctx, generation, input),
-      timeout: (failure) => {
-        reportTimeout(ctx, "tool_call", failure);
-      },
-    });
+    const plan = toolPlan(event);
+    return executePlan(hookStatus, ctx, plan);
   });
 
   pi.on("agent_settled", async (event, ctx) => {
-    if (event.aborted) return;
-    const branch = ctx.sessionManager.getBranch();
-    if (lastTurnFailed(branch)) return;
-    const generation = hookStatus.currentGeneration();
-    await checkStop({
-      active: () => hookStatus.isSessionActive(generation),
-      failure: (kind) => {
-        ctx.ui.notify(
-          kind === "execution"
-            ? `Stop hook couldn’t finish.\nLog: ${AGENT_HOOK_LOG_PATH}`
-            : `Agent hook protocol failure; see ${AGENT_HOOK_LOG_PATH}.`,
-          "error",
-        );
-      },
-      report: (operation, failure) =>
-        reportFailure("agent_settled", "agent_settled", operation, failure),
-      response: (response) =>
-        reportStopResponse(hookStatus, ctx, generation, response),
-      run: () => runStop(hookStatus, ctx, generation),
-      timeout: (failure) => {
-        reportTimeout(ctx, "agent_settled", failure);
-      },
-    });
+    const branch = event.aborted ? undefined : ctx.sessionManager.getBranch();
+    const failed = branch !== undefined && lastTurnFailed(branch);
+    const plan = stopPlan(event.aborted, failed);
+    await executePlan(hookStatus, ctx, plan);
   });
 };

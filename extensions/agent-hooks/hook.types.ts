@@ -1,21 +1,3 @@
-import type { stopResponse } from "./protocol.ts";
-
-export type HookChecks = Readonly<{
-  active: () => boolean;
-  run: () => Promise<HookResult>;
-  report: (
-    operation: "run" | "parse",
-    failure: HookFailure | Error,
-  ) => Promise<void>;
-  timeout: (failure: HookFailure) => void;
-}>;
-
-export type StopChecks = HookChecks &
-  Readonly<{
-    failure: (kind: "execution" | "protocol") => void;
-    response: (response: ReturnType<typeof stopResponse>) => Promise<void>;
-  }>;
-
 export type HookDecision = Readonly<{
   block: boolean;
   reason?: string;
@@ -37,12 +19,18 @@ export type ToolRequest = Readonly<{
   input: Record<string, unknown>;
 }>;
 
-export type ToolChecks = Readonly<{
-  active: () => boolean;
-  run: (input: string) => Promise<HookResult>;
-  report: (
-    operation: "run" | "parse",
-    failure: HookFailure | Error,
-  ) => Promise<void>;
-  timeout: (failure: HookFailure) => void;
+export type HookRun =
+  | Readonly<{ name: "input"; lifecycle: "input" }>
+  | Readonly<{ name: "stop"; lifecycle: "agent_settled" }>
+  | Readonly<{ name: "tool"; lifecycle: "tool_call"; input: string }>;
+
+export type HookPlan = Readonly<{
+  runs: readonly HookRun[];
+  decision: HookDecision;
+}>;
+
+export type HookUpdate = Readonly<{
+  decision: HookDecision;
+  log?: string;
+  notice?: Readonly<{ message: string; level: "error" | "warning" }>;
 }>;
