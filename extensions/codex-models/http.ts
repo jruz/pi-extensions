@@ -51,8 +51,7 @@ const readJson = async (
   }
 };
 
-const isTransientStatus = (status: number): boolean =>
-  status === 408 || status === 429 || (status >= 500 && status <= 599);
+import * as core from "../../gleam/build/dev/javascript/activity/codex_models.mjs";
 
 const requestJson = async (
   request: typeof fetch,
@@ -71,7 +70,7 @@ const requestJson = async (
       return { response, result };
     },
     ({ response }) =>
-      isTransientStatus(response.status)
+      core.transient(response.status)
         ? response.headers.get("Retry-After")
         : false,
     signal,

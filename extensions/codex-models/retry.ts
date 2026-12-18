@@ -1,3 +1,4 @@
+import * as core from "../../gleam/build/dev/javascript/activity/codex_models.mjs";
 import { z } from "zod";
 
 const networkCauseSchema = z
@@ -55,15 +56,25 @@ const wait = async (delay: number, signal: AbortSignal): Promise<void> => {
   }
 };
 
-const retryDelay = (retryAfter: string | null, attempt: number): number => {
-  const backoff = Math.min(2000, 250 * 2 ** (attempt - 1));
-  const jitter = backoff * (0.5 + Math.random() * 0.5);
-  if (retryAfter === null) return jitter;
+const retryAfterMs = (retryAfter: string | null): number => {
+  if (retryAfter === null) return 0;
   const seconds = Number(retryAfter);
   const delay = Number.isFinite(seconds)
     ? seconds * 1000
     : Date.parse(retryAfter) - Date.now();
-  return Number.isFinite(delay) ? Math.max(jitter, delay) : jitter;
+  return Number.isFinite(delay) ? delay : 0;
+};
+
+const retryDelay = (
+  attempt: number,
+  retry: string | null | false,
+  deadline: number,
+) => {
+  if (retry === false) return 0;
+  const random = Math.random();
+  const after = retryAfterMs(retry);
+  const remaining = deadline - Date.now();
+  return core.retry(attempt, random, after, remaining);
 };
 
 export const retryHttp = async <T>(
@@ -71,7 +82,7 @@ export const retryHttp = async <T>(
   retryAfter: (value: T) => string | null | false,
   signal: AbortSignal,
 ): Promise<T> => {
-  const deadline = Date.now() + 10_000;
+  const deadline = Date.now() + core.deadline;
   const timeout = new AbortController();
   const handle = setTimeout(() => {
     const reason = new DOMException(
@@ -79,7 +90,7 @@ export const retryHttp = async <T>(
       "TimeoutError",
     );
     timeout.abort(reason);
-  }, 10_000);
+  }, core.deadline);
   const combined = AbortSignal.any([signal, timeout.signal]);
   const next = async (attempt: number): Promise<T> => {
     const outcome = await abortable(() => operation(combined), combined).then(
@@ -92,8 +103,8 @@ export const retryHttp = async <T>(
     );
     combined.throwIfAborted();
     const retry = outcome.success ? retryAfter(outcome.value) : null;
-    const delay = retry === false ? 0 : retryDelay(retry, attempt);
-    if (retry === false || attempt === 4 || Date.now() + delay >= deadline) {
+    const delay = retryDelay(attempt, retry, deadline);
+    if (delay === 0) {
       if (!outcome.success) throw outcome.error;
       return outcome.value;
     }

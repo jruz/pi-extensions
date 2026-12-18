@@ -1,3 +1,4 @@
+import * as core from "../../../gleam/build/dev/javascript/activity/codex_models.mjs";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -24,16 +25,25 @@ const reportFailure = async (
 export default function codexModels(pi: ExtensionAPI): void {
   const provider = createCodexProvider(fetch);
   pi.registerProvider(provider);
-  let controller: AbortController | undefined;
-
+  let session: core.Session$<AbortController> = core.Session$Idle();
+  const dispatch = (event: core.Event$<AbortController>) => {
+    const [next, effects] = core.update(session, event);
+    session = next;
+    return [...effects].find((effect) => {
+      if (!core.Effect$isAbort(effect)) return true;
+      core.Effect$Abort$0(effect).abort();
+      return false;
+    });
+  };
   const refresh = async (ctx: ExtensionContext): Promise<void> => {
-    controller?.abort();
     const request = new AbortController();
-    controller = request;
     try {
       const auth = ctx.modelRegistry.getProviderAuthStatus("openai-codex");
-      if (!auth.configured)
-        throw new Error("Codex discovery: ChatGPT login required");
+      const event = core.Event$RefreshRequested(request, auth.configured);
+      const action = dispatch(event);
+      if (action === undefined) return;
+      if (core.Effect$isReport(action))
+        throw new Error(core.Effect$Report$0(action));
       const result = await ctx.modelRegistry.refresh({
         force: true,
         providers: ["openai-codex"],
@@ -49,7 +59,8 @@ export default function codexModels(pi: ExtensionAPI): void {
   };
 
   pi.on("session_shutdown", () => {
-    controller?.abort();
+    const event = core.Event$SessionShutdown<AbortController>();
+    dispatch(event);
   });
   pi.registerCommand("codex-models-refresh", {
     description: "Refresh Codex models directly from OpenAI",

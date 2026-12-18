@@ -1,35 +1,17 @@
 import {
   hasApi,
-  type Credential,
   type Model,
   type Provider,
   type RefreshModelsContext,
 } from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { z } from "zod";
-import { catalogFailureMessage, catalogModels } from "./catalog.ts";
-import type { CatalogFailure } from "../../codex-models/catalog.types.ts";
+import * as core from "../../../gleam/build/dev/javascript/activity/codex_models.mjs";
+import { catalogModels } from "./catalog.ts";
 import {
   discoverCatalog,
   discoveryFailureMessage,
 } from "../../codex-models/http.ts";
-import type { DiscoveryFailure } from "../../codex-models/http.types.ts";
-import {
-  discoveryUpdate,
-  refreshUpdate,
-} from "../../codex-models/lifecycle.ts";
-import { modelMetadata } from "./metadata.ts";
-import type {
-  CatalogState,
-  ProviderErrorCode,
-  ProviderFailure,
-  ProviderResult,
-} from "../../codex-models/provider.types.ts";
-
-const failureLabels: Readonly<Record<ProviderErrorCode, string>> = {
-  account: "Codex discovery: account ID missing",
-  login: "Codex discovery: ChatGPT login required",
-};
 
 const accountSchema = z
   .object({
@@ -38,62 +20,22 @@ const accountSchema = z
   })
   .readonly();
 
-const discoveryAccount = (
-  credential: Credential | undefined,
-): ProviderResult<z.infer<typeof accountSchema>> => {
-  if (credential?.type !== "oauth")
-    return { error: { code: "login" }, success: false };
-  const parsed = accountSchema.safeParse(credential);
-  if (!parsed.success) return { error: { code: "account" }, success: false };
-  return { data: parsed.data, success: true };
-};
-
-const providerFailureMessage = (
-  failure: ProviderFailure | DiscoveryFailure | CatalogFailure,
-): string => {
-  switch (failure.code) {
-    case "login":
-    case "account":
-      return failureLabels[failure.code];
-    case "duplicate":
-    case "metadata":
-    case "input":
-    case "reasoning":
-    case "empty":
-      return catalogFailureMessage(failure);
-    default:
-      return discoveryFailureMessage(failure);
-  }
-};
-
-const loadCatalog = async (
+const discover = async (
   request: typeof fetch,
-  metadata: readonly Model<"openai-codex-responses">[],
-  context: RefreshModelsContext,
+  { credential, signal }: RefreshModelsContext,
 ) => {
-  const account = discoveryAccount(context.credential);
-  if (!account.success) return account;
+  if (credential?.type !== "oauth") throw new Error(core.login);
+  const parsed = accountSchema.safeParse(credential);
+  if (!parsed.success) throw new Error(core.account);
   const result = await discoverCatalog(
     request,
-    account.data.access,
-    account.data.accountId,
-    context.signal,
+    parsed.data.access,
+    parsed.data.accountId,
+    signal,
   );
-  if (!result.success) return result;
-  const catalog = catalogModels(metadata, result.data);
-  return {
-    data: discoveryUpdate(catalog.models, [
-      ...result.failures,
-      ...catalog.failures,
-    ]),
-    success: true,
-  } as const;
+  if (!result.success) throw new Error(discoveryFailureMessage(result.error));
+  return result;
 };
-
-const restoredCatalog = (context: RefreshModelsContext, providerId: string) =>
-  context.stored?.models
-    .filter((model) => model.provider === providerId)
-    .filter((model) => hasApi(model, "openai-codex-responses"));
 
 export const createCodexProvider = (request: typeof fetch): Provider => {
   const base = builtinProviders().find(({ id }) => id === "openai-codex");
@@ -101,44 +43,51 @@ export const createCodexProvider = (request: typeof fetch): Provider => {
   const builtins = base
     .getModels()
     .filter((model) => hasApi(model, "openai-codex-responses"));
-  const metadata = modelMetadata(builtins);
-  let catalog: CatalogState<Model<"openai-codex-responses">> = {
-    models: [],
-    status: "initial",
-  };
+  let models: readonly Model<"openai-codex-responses">[] = [];
+  let live = false;
   return {
     ...base,
-    getAllModels: () => catalog.models,
-    getModels: () => catalog.models,
+    getAllModels: () => models,
+    getModels: () => models,
     name: "OpenAI Codex",
     refreshModels: async (context) => {
-      const action = refreshUpdate(catalog, context, () =>
-        restoredCatalog(context, base.id),
+      const { stored, allowNetwork, force } = context;
+      const action = core.refresh(
+        live,
+        allowNetwork,
+        force === true,
+        stored !== undefined,
       );
-      if (action === "keep") return;
-      if (action !== "discover") {
+      if (core.Action$isKeep(action)) return;
+      if (core.Action$isRestore(action) && stored !== undefined) {
+        const restored = stored.models
+          .filter((model) => model.provider === base.id)
+          .filter((model) => hasApi(model, "openai-codex-responses"));
         await context.publish({
           update: () => {
-            catalog = action;
+            models = restored;
           },
         });
         return;
       }
-      const result = await loadCatalog(request, metadata, context);
-      if (!result.success)
-        throw new Error(providerFailureMessage(result.error));
+      const result = await discover(request, context);
+      const catalog = catalogModels(builtins, result.data);
       context.signal.throwIfAborted();
-      const { publication, failures } = result.data;
-      if (publication) {
+      const next = catalog.models;
+      if (next !== undefined) {
         await context.publish({
-          persist: { checkedAt: Date.now(), models: publication.models },
+          persist: { checkedAt: Date.now(), models: next },
           update: () => {
-            catalog = publication;
+            models = next;
+            live = true;
           },
         });
       }
-      if (failures.length > 0)
-        throw new Error(failures.map(providerFailureMessage).join("\n"));
+      const errors = [
+        ...result.failures.map(discoveryFailureMessage),
+        ...catalog.failures,
+      ];
+      if (errors.length > 0) throw new Error(errors.join("\n"));
     },
   };
 };
