@@ -1,3 +1,5 @@
+import * as usage from "../../gleam/build/dev/javascript/activity/footer_usage.mjs";
+import { toList } from "../../gleam/boundary/list.ts";
 import { z } from "zod";
 
 export const CODEX_PROVIDER = "openai-codex";
@@ -22,14 +24,18 @@ const unavailableWindow: RateWindow = Object.freeze({
 });
 const codexWindowsByDuration = (
   windows: readonly (RateWindow | null | undefined)[],
-): UsageLimits => ({
-  fiveHour:
-    windows.find((window) => window?.windowMinutes === 300) ??
+): UsageLimits => {
+  const available = windows.filter(
+    (window) => window !== null && window !== undefined,
+  );
+  const records = toList(available);
+  const [fiveHour, weekly] = usage.limits(
+    records,
+    (window, duration) => window.windowMinutes === duration,
     unavailableWindow,
-  weekly:
-    windows.find((window) => window?.windowMinutes === 10_080) ??
-    unavailableWindow,
-});
+  );
+  return { fiveHour, weekly };
+};
 export const codexUsageLimitsSchema = usageLimitsSchema.transform(
   ({ fiveHour, weekly }) => codexWindowsByDuration([fiveHour, weekly]),
 );

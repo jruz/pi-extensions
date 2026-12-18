@@ -1,6 +1,9 @@
+import type { Processes$ } from "../../gleam/build/dev/javascript/activity/footer_process.mjs";
+
 export type ProcessState = Readonly<{
-  toolCalls: ReadonlyMap<string, string | undefined>;
-  nestedCalls: ReadonlySet<string>;
+  core: Processes$;
+  toolCalls: Readonly<{ size: number }>;
+  nestedCalls: Readonly<{ size: number }>;
 }>;
 export type ProcessEvent =
   | Readonly<{

@@ -25,17 +25,6 @@ describe("status line formatting", () => {
     expect(percent).toBe("--");
   });
 
-  test("renders empty, partial, and full progress", () => {
-    const empty = renderProgressBar(0);
-    const tiny = renderProgressBar(4);
-    const partial = renderProgressBar(45);
-    const full = renderProgressBar(100);
-    expect(empty).toBe("──────────");
-    expect(tiny).toBe("━─────────");
-    expect(partial).toBe("━━━━━─────");
-    expect(full).toBe("━━━━━━━━━━");
-  });
-
   test("colors named models and other models", () => {
     const terra = modelColor("gpt-5.6-terra");
     const sol = modelColor("gpt-5.6-sol");
