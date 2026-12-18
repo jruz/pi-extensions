@@ -20,8 +20,37 @@ export type WatchArguments = Readonly<{
 export type Subscription = Readonly<{
   repo: string;
   target: WatchTarget;
-  controller: AbortController;
-  stop: () => void;
+  key: string;
+}>;
+
+export type WatchState =
+  | Readonly<{ phase: "starting"; subscription: Subscription }>
+  | Readonly<{
+      phase: "active";
+      subscription: Subscription;
+      pipelines: readonly Pipeline[];
+    }>;
+
+export type WatchEvent =
+  | Readonly<{ type: "start"; subscription: Subscription }>
+  | Readonly<{
+      type: "baseline" | "poll";
+      subscription: Subscription;
+      pipelines: readonly Pipeline[];
+    }>
+  | Readonly<{ type: "schedule" | "failed"; subscription: Subscription }>
+  | Readonly<{ type: "stop"; key: string }>
+  | Readonly<{ type: "close" }>;
+
+type WatchAction =
+  | Readonly<{ type: "start" | "activate" | "schedule" | "ignore" }>
+  | Readonly<{ type: "duplicate"; phase: WatchState["phase"] }>
+  | Readonly<{ type: "publish"; changes: readonly Pipeline[] }>
+  | Readonly<{ type: "stop"; subscriptions: readonly Subscription[] }>;
+
+export type WatchUpdate = Readonly<{
+  state: readonly WatchState[];
+  action: WatchAction;
 }>;
 
 type WatchEffects = Readonly<{

@@ -1,4 +1,4 @@
-import { changedPipelines, type Pipeline } from "./client.ts";
+import { updateWatches, watchEntries } from "./lifecycle.ts";
 import { formatWatchBaseline } from "./baseline.ts";
 import { publishUpdates } from "./notifications.ts";
 import { requestError } from "./request.ts";
@@ -14,6 +14,8 @@ import type {
   Subscription,
   WatchArguments,
   WatchDependencies,
+  WatchEvent,
+  WatchState,
 } from "./watch.types.ts";
 
 const result = (text: string) => ({
@@ -59,17 +61,17 @@ export const createWatches = (dependencies: WatchDependencies) => {
     }
   };
 
-  const subscriptions = new Map<string, Subscription>();
-  const snapshots = new Map<string, readonly Pipeline[]>();
-  const pending = new Map<string, AbortController>();
-  const stop = (key: string) => {
-    const starting = pending.get(key);
-    const subscription = subscriptions.get(key);
-    pending.delete(key);
-    subscriptions.delete(key);
-    snapshots.delete(key);
-    starting?.abort();
-    subscription?.stop();
+  const resources = new Map<Subscription, () => void>();
+  const model: { state: readonly WatchState[] } = { state: [] };
+  const dispatch = (event: WatchEvent) => {
+    const { state, action } = updateWatches(model.state, event);
+    model.state = state;
+    return action;
+  };
+  const release = (subscription: Subscription) => {
+    const cleanup = resources.get(subscription);
+    resources.delete(subscription);
+    cleanup?.();
   };
 
   const watch = async (
@@ -81,18 +83,24 @@ export const createWatches = (dependencies: WatchDependencies) => {
     const target = readTarget({ branch, commit });
     const label = formatWatchTarget(target);
     const key = subscriptionKey(repo, target);
-    if (subscriptions.has(key)) {
-      const response = result(`Already watching ${repo} ${label}`);
-      return { ...response, details: { duplicate: "active" } };
-    }
-    if (pending.has(key)) {
-      const response = result(`CI watch starting for ${repo} ${label}`);
-      return { ...response, details: { duplicate: "starting" } };
+    const subscription = { key, repo, target };
+    const action = dispatch({ subscription, type: "start" });
+    if (action.type === "duplicate") {
+      const prefix =
+        action.phase === "active"
+          ? "Already watching"
+          : "CI watch starting for";
+      return {
+        ...result(`${prefix} ${repo} ${label}`),
+        details: { duplicate: action.phase },
+      };
     }
     const controller = new AbortController();
-    const effects = createEffects(key, repo, controller);
-    pending.set(key, controller);
+    resources.set(subscription, () => {
+      controller.abort();
+    });
     try {
+      const effects = createEffects(key, repo, controller);
       const client = dependencies.createClient();
       const initialSignal =
         signal === undefined
@@ -101,8 +109,7 @@ export const createWatches = (dependencies: WatchDependencies) => {
       const repoId = await client.repo(repo, initialSignal);
       const initial = await client.pipelines(repoId, target, initialSignal);
       initialSignal.throwIfAborted();
-      pending.delete(key);
-      snapshots.set(key, initial);
+      dispatch({ pipelines: initial, subscription, type: "baseline" });
       const pendingPoll = new Set<() => void>();
       const notifyMonitoringStopped = (error: unknown) => {
         const reason = (() => {
@@ -130,25 +137,26 @@ export const createWatches = (dependencies: WatchDependencies) => {
             target,
             controller.signal,
           );
-          if (controller.signal.aborted) return;
-          const previous = snapshots.get(key);
-          if (previous === undefined)
-            throw new Error("woodpecker: missing subscription snapshot");
-          const changes = changedPipelines(previous, current);
-          snapshots.set(key, current);
-          if (changes.length > 0)
+          const next = dispatch({
+            pipelines: current,
+            subscription,
+            type: "poll",
+          });
+          if (next.type === "ignore") return;
+          if (next.type === "publish")
             await publishUpdates(
               { ...effects, report: reportError },
               repo,
-              changes,
+              next.changes,
               controller.signal,
             );
           schedule();
         } catch (error) {
-          if (controller.signal.aborted) return;
+          const failure = dispatch({ subscription, type: "failed" });
+          if (failure.type !== "stop") return;
           runStopSteps([
             () => {
-              stop(key);
+              release(subscription);
             },
             () => {
               notifyMonitoringStopped(error);
@@ -157,25 +165,21 @@ export const createWatches = (dependencies: WatchDependencies) => {
         }
       };
       const schedule = () => {
-        if (controller.signal.aborted) return;
+        if (dispatch({ subscription, type: "schedule" }).type !== "schedule")
+          return;
         const cancel = dependencies.schedulePoll(() => {
           pendingPoll.delete(cancel);
           poll().catch(effects.reportFailure);
         });
         pendingPoll.add(cancel);
       };
-      subscriptions.set(key, {
-        controller,
-        repo,
-        stop: () => {
-          controller.abort();
-          pendingPoll.forEach((cancel) => {
-            cancel();
-          });
-          pendingPoll.clear();
-          effects.close();
-        },
-        target,
+      resources.set(subscription, () => {
+        controller.abort();
+        pendingPoll.forEach((cancel) => {
+          cancel();
+        });
+        pendingPoll.clear();
+        effects.close();
       });
       effects.start();
       schedule();
@@ -183,9 +187,9 @@ export const createWatches = (dependencies: WatchDependencies) => {
       const [pipeline = null] = initial;
       return { ...result(text), details: { pipeline } };
     } catch (error) {
-      if (pending.get(key) === controller) pending.delete(key);
+      const failure = dispatch({ subscription, type: "failed" });
       const cancelled = controller.signal.aborted || signal?.aborted;
-      controller.abort();
+      if (failure.type === "stop") release(subscription);
       if (cancelled)
         throw new Error("woodpecker: subscription cancelled", {
           cause: error,
@@ -201,8 +205,9 @@ export const createWatches = (dependencies: WatchDependencies) => {
   const unwatch = ({ repo, branch, commit }: WatchArguments) => {
     const target = readTarget({ branch, commit });
     const key = subscriptionKey(repo, target);
-    const stopped = subscriptions.has(key) || pending.has(key);
-    stop(key);
+    const outcome = dispatch({ key, type: "stop" });
+    const stopped = outcome.type === "stop";
+    if (stopped) outcome.subscriptions.forEach(release);
     const action = stopped ? "Stopped watching" : "No matching watch for";
     const label = formatWatchTarget(target);
     const response = result(`${action} ${repo} ${label}`);
@@ -210,22 +215,16 @@ export const createWatches = (dependencies: WatchDependencies) => {
   };
 
   const status = () => {
-    const subscriptionsIterator = subscriptions.entries();
-    const entries = Array.from(subscriptionsIterator).map(
-      ([key, subscription]) => ({
-        [subscription.target.kind]: subscription.target.value,
-        pipelines: snapshots.get(key),
-        repo: subscription.repo,
-      }),
-    );
+    const entries = watchEntries(model.state);
     const text = JSON.stringify(entries);
     return { ...result(text), details: { entries } };
   };
 
   const close = () => {
-    const keys = [...pending.keys(), ...subscriptions.keys()];
-    const steps = keys.map((key) => () => {
-      stop(key);
+    const outcome = dispatch({ type: "close" });
+    if (outcome.type !== "stop") return;
+    const steps = outcome.subscriptions.map((subscription) => () => {
+      release(subscription);
     });
     runStopSteps(steps);
   };
