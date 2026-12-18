@@ -13,6 +13,12 @@ import {
   visibilityEvent,
 } from "../shared/compact-call.ts";
 
+import {
+  initialVisibility,
+  updateVisibility,
+} from "../tool-visibility/model.ts";
+import type { VisibilityAction } from "../tool-visibility/model.types.ts";
+
 type CallRenderer = NonNullable<ToolRenderers["renderCall"]>;
 type ResultRenderer = NonNullable<ToolRenderers["renderResult"]>;
 type RenderContext = Parameters<CallRenderer>[2];
@@ -76,16 +82,16 @@ const gated = (component: Component, isHidden: () => boolean): Component => ({
 });
 
 export default function toolVisibility(pi: ExtensionAPI): void {
-  const view = { compact: true, hidden: false };
+  let view = initialVisibility;
+  const hideFull = () => view.level !== 2;
   let rows = new WeakMap<object, Row>();
   const redraw = new Set<WeakRef<Row>>();
 
   pi.on("session_start", () => {
-    pi.events.emit(visibilityEvent, 1);
+    pi.events.emit(visibilityEvent, initialVisibility.level);
   });
   pi.on("session_shutdown", () => {
-    view.hidden = false;
-    view.compact = true;
+    view = initialVisibility;
     rows = new WeakMap();
     redraw.clear();
   });
@@ -142,11 +148,11 @@ export default function toolVisibility(pi: ExtensionAPI): void {
                 theme,
                 ctx.outputPad,
               );
-        const full = gated(visible, () => view.hidden || view.compact);
+        const full = gated(visible, hideFull);
         return {
           ...full,
           render: (width) =>
-            !view.hidden && view.compact
+            view.level === 1
               ? [...row.summary.render(width), ...row.nested.render(width)]
               : full.render(width),
         };
@@ -191,31 +197,31 @@ export default function toolVisibility(pi: ExtensionAPI): void {
           row.nested = nested;
         }
         updateFrame(row, theme, ctx);
-        return row.frame === undefined
-          ? gated(component, () => view.hidden || view.compact)
-          : empty;
+        return row.frame === undefined ? gated(component, hideFull) : empty;
       },
       renderShell: "self",
     };
   });
 
   const description = "Hide or restore agent tool text";
-  const select = (ctx: ExtensionContext, level: 0 | 1 | 2): void => {
+  const select = (ctx: ExtensionContext, action: VisibilityAction): void => {
     if (ctx.mode !== "tui") return;
-    pi.events.emit(visibilityEvent, level);
-    view.hidden = level === 0;
-    if (!view.hidden) view.compact = level === 1;
+    const next = updateVisibility(view, action);
+    pi.events.emit(visibilityEvent, next.level);
+    view = next;
     redraw.forEach((reference) => {
       const row = reference.deref();
       if (row === undefined) redraw.delete(reference);
       else row.redraw();
     });
-    ctx.ui.setStatus(command, view.hidden ? "Tool text hidden" : undefined);
+    ctx.ui.setStatus(
+      command,
+      view.level === 0 ? "Tool text hidden" : undefined,
+    );
   };
 
   const toggle = (ctx: ExtensionContext): void => {
-    const restored = view.compact ? 1 : 2;
-    select(ctx, view.hidden ? restored : 0);
+    select(ctx, "toggle");
   };
   pi.registerShortcut("ctrl+0", {
     description: "Hide tools",
