@@ -1,3 +1,4 @@
+mod gleam '.just/gleam.just'
 mod ts '.just/ts.just'
 mod bun '.just/bun.just'
 mod tools '.just/tools.just'
@@ -9,9 +10,11 @@ setup:
     just git-hooks
 
 check:
+    just gleam::check
     just ts::check
 
 fix:
+    just gleam::format
     just ts::fix
 
 test:

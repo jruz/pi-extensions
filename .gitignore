@@ -7,3 +7,4 @@ result
 
 # project entries below, everything above is managed by template-sync
 .pnpm-store/
+/gleam/build/
