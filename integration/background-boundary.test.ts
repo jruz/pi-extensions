@@ -129,6 +129,8 @@ it("enforces the complete extension rollout through the real CLI", () => {
           "future/model.ts",
           "future/effects.ts",
           "nested/clear.ts",
+          "clear.ts",
+          "clear/reference.ts",
           "woodpecker/core.ts",
           "messenger/core.ts",
           "agent-hooks/core.ts",
@@ -196,7 +198,7 @@ it("enforces the complete extension rollout through the real CLI", () => {
           "deepseek/config.ts",
           "codex-account-swap/channels.ts",
           "codex-account-swap/storage.ts",
-          "clear.ts",
+          "pi/clear.ts",
           "tool-visibility.ts",
           "chat-preview.ts",
         ].map((path) => ({

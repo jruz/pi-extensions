@@ -392,13 +392,13 @@ it("keeps activity and preview policy separate from explicitly declared renderin
     "activity-status/rendering.ts",
     "activity-status/source.ts",
     "chat-preview.ts",
-    "clear.ts",
+    "pi/clear.ts",
     "tool-visibility.ts",
   ];
   expect(() => {
     tester.run("pi-boundary", rule, {
       invalid: [
-        ...[...core, "activity-status/index.ts"].flatMap((name) =>
+        ...[...core, "activity-status/index.ts", "clear.ts"].flatMap((name) =>
           packages.flatMap((source) =>
             imports(source).map((code) => ({
               code,

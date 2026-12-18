@@ -9,7 +9,6 @@ type Feature = Readonly<{
 
 const rootAdapters = [
   "cache-alert.ts",
-  "clear.ts",
   "tool-visibility.ts",
   "chat-preview.ts",
 ];
@@ -128,6 +127,8 @@ export const classify = (filename: string) => {
   const offset = filename.lastIndexOf(marker);
   if (offset === -1) return;
   const localName = filename.slice(offset + marker.length);
+  if (localName.startsWith("pi/")) return "adapter";
+  if (localName === "clear.ts") return "facade";
   if (rootAdapters.includes(localName)) return "adapter";
   if (features.some(({ entrypoint }) => entrypoint === localName))
     return "facade";
