@@ -1,9 +1,8 @@
-import { createHash } from "node:crypto";
+import * as core from "../../gleam/build/dev/javascript/activity/claude.mjs";
+import { toList } from "../../gleam/boundary/list.ts";
 import { z } from "zod";
 import type { CacheRetention } from "./payload.types.ts";
 
-const billingPrefix = "x-anthropic-billing-header:";
-const claudeCodeVersion = "2.1.280";
 const textBlock = z
   .looseObject({ text: z.string(), type: z.literal("text") })
   .readonly();
@@ -12,61 +11,63 @@ const messageSchema = z
   .readonly();
 const unknownValue = z.unknown();
 const contentBlocks = z.array(unknownValue).readonly();
-const systemBlocksSchema = z.array(textBlock).readonly();
-const systemTextSchema = z.string();
-const systemSchema = z.union([systemTextSchema, systemBlocksSchema]).optional();
+const systemSchema = z
+  .union([z.string(), z.array(textBlock).readonly()])
+  .optional();
 const payloadSchema = z
   .looseObject({ messages: contentBlocks, system: systemSchema })
   .readonly();
 
-const hash = (text: string): string =>
-  createHash("sha256").update(text).digest("hex");
-
-const firstUserText = (content: unknown): string | undefined => {
-  if (typeof content === "string") return content;
+const texts = (content: unknown) => {
+  if (typeof content === "string") return [content];
   const blocks = contentBlocks.safeParse(content);
-  if (!blocks.success) return undefined;
-  return blocks.data
-    .flatMap((block) => {
-      const parsed = textBlock.safeParse(block);
-      return parsed.success ? [parsed.data.text] : [];
-    })
-    .at(0);
+  if (!blocks.success) return [];
+  return blocks.data.flatMap((block) => {
+    const parsed = textBlock.safeParse(block);
+    return parsed.success ? [parsed.data.text] : [];
+  });
+};
+
+const message = (value: unknown) => {
+  const parsed = messageSchema.safeParse(value);
+  if (!parsed.success) return [];
+  const { role, content } = parsed.data;
+  const values = texts(content);
+  const blocks = toList(values);
+  return [core.Message$Message(role, blocks)];
+};
+
+const systemBlocks = (system: z.infer<typeof systemSchema>) => {
+  if (typeof system === "string") return [{ text: system, type: "text" }];
+  return system === undefined ? [] : system;
 };
 
 export const withBillingBlock = (payload: unknown): unknown => {
   const parsed = payloadSchema.safeParse(payload);
   if (!parsed.success) return payload;
-
   const { messages, system } = parsed.data;
-  const firstUser = messages
-    .map((message) => messageSchema.safeParse(message))
-    .find((message) => message.success && message.data.role === "user");
-  const text = firstUser?.success
-    ? firstUserText(firstUser.data.content)
-    : undefined;
-  if (!text) return payload;
-
-  const systemBlocks =
-    typeof system === "string" ? [{ text: system, type: "text" }] : system;
-  const systemTail = systemBlocks === undefined ? [] : systemBlocks;
-  if (systemTail.some((block) => block.text.startsWith(billingPrefix)))
-    return payload;
-
-  const sample = [4, 7, 20]
-    .map((index) => (index < text.length ? text.charAt(index) : "0"))
-    .join("");
-  const versionSuffix = hash(`59cf53e54c78${sample}${claudeCodeVersion}`).slice(
-    0,
-    3,
-  );
-  const billing = `${billingPrefix} cc_version=${claudeCodeVersion}.${versionSuffix}; cc_entrypoint=sdk-cli; cch=${hash(text).slice(0, 5)};`;
+  const blocks = systemBlocks(system);
+  const entries = messages.flatMap(message);
+  const context = blocks.map((block) => block.text);
+  const history = toList(entries);
+  const tail = toList(context);
+  const event = core.Event$PayloadReceived(history, tail);
+  const effect = core.update(event);
+  if (!core.Effect$isPrepend(effect)) return payload;
   return {
     ...parsed.data,
-    system: [{ text: billing, type: "text" }, ...systemTail],
+    system: [
+      { text: core.Effect$Prepend$header(effect), type: "text" },
+      ...blocks,
+    ],
   };
 };
 
+const retentionSchema = z.enum(["none", "long"]);
+
 export const claudeCacheRetention = (
   requested: CacheRetention | undefined,
-): CacheRetention => (requested === "none" ? "none" : "long");
+): CacheRetention => {
+  const cache = core.cache_retention(requested === undefined ? "" : requested);
+  return retentionSchema.parse(cache);
+};

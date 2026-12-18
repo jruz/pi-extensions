@@ -4,6 +4,7 @@ import background_lifecycle_test
 import background_registry_test
 import cache_alert_test
 import chat_preview_test
+import claude_test
 import codex_account_swap_test
 import codex_models_test
 import context_handoff_test
@@ -24,6 +25,7 @@ pub fn main() {
   background_registry_test.main()
   cache_alert_test.main()
   chat_preview_test.main()
+  claude_test.main()
   codex_account_swap_test.main()
   codex_models_test.main()
   context_handoff_test.main()

@@ -1,3 +1,4 @@
+import * as core from "../../gleam/build/dev/javascript/activity/claude.mjs";
 import { z } from "zod";
 import type { UsageFetchResult } from "../shared/usage-cache.ts";
 
@@ -20,11 +21,17 @@ const usageSchema = z
   .partial()
   .readonly();
 
+const remaining = (used: number) => {
+  const event = core.Event$UsageReceived(used);
+  const effect = core.update(event);
+  if (!core.Effect$isRemaining(effect))
+    throw new Error("unexpected Claude usage effect");
+  return core.Effect$Remaining$percent(effect);
+};
+
 const toWindow = (window: z.infer<typeof windowSchema> | null | undefined) => ({
   remainingPercent:
-    window?.utilization == null
-      ? undefined
-      : Math.max(0, 100 - window.utilization),
+    window?.utilization == null ? undefined : remaining(window.utilization),
   resetsAt:
     window?.resets_at == null ? undefined : Date.parse(window.resets_at) / 1000,
   windowMinutes: undefined,
