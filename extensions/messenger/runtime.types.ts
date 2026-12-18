@@ -1,4 +1,4 @@
-import type { AgentRecord, MessageId } from "./protocol.ts";
+import type { AgentRecord } from "./protocol.ts";
 import type { MessengerTransport } from "./transport.types.ts";
 
 export type RuntimeOptions = Readonly<{
@@ -19,10 +19,4 @@ export type SendOutcome =
 export type ContextTexts = Readonly<{
   user: readonly string[];
   tool: readonly string[];
-}>;
-
-export type Delivery = Readonly<{
-  ids: readonly MessageId[];
-  text: string;
-  source: "user" | "tool";
 }>;

@@ -11,20 +11,18 @@ import {
   type AgentRecord,
 } from "../../messenger/protocol.ts";
 import { createRuntime } from "../../messenger/runtime.ts";
-import { updateLifecycle } from "../../messenger/lifecycle.ts";
-import type {
-  LifecycleEvent,
-  Registration,
-} from "../../messenger/lifecycle.types.ts";
+import * as session from "../../../gleam/build/dev/javascript/activity/messenger_session.mjs";
+import { sep } from "node:path";
+import type { Registration } from "../../messenger/lifecycle.types.ts";
 import { createTransport } from "../../messenger/transport.ts";
 
 const home = homedir();
 const projectRoot = resolve(home, "dev/projects");
 const socketDirectory = join(home, ".pi/agent/messenger/v3");
 export function registerMessenger(pi: ExtensionAPI): void {
-  let state: Registration | undefined;
-  const dispatch = (event: LifecycleEvent) => {
-    const { model, effect } = updateLifecycle(state, event);
+  let state: session.Session$<Registration> = session.Session$Offline();
+  const dispatch = (event: session.Event$<Registration>) => {
+    const [model, effect] = session.update(state, event);
     state = model;
     return effect;
   };
@@ -39,10 +37,11 @@ export function registerMessenger(pi: ExtensionAPI): void {
       "Identify your conversation with me, discover online peers, send or reply using full IDs, and read current-runtime history. Normal messages batch while busy; urgent messages steer. Sending with unread incoming messages withholds the draft and returns the waiting batch: review it and retry with an updated response. Offline sends fail. Queues/history disappear on reload or shutdown. History defaults to 20; limit 1–100 and offset page older messages. Text is limited to 8000 characters. Only an explicit reply acknowledges.",
     async execute(_id, params) {
       try {
-        const effect = dispatch({ type: "toolRequested" });
-        if (effect.type !== "execute")
+        const toolEvent = session.Event$Tool<Registration>();
+        const effect = dispatch(toolEvent);
+        if (!session.Effect$isExecute(effect))
           throw new Error("messenger: agent is not registered");
-        const { agent, runtime } = effect.registration;
+        const { agent, runtime } = session.Effect$Execute$registration(effect);
         const text = await executeMessenger(agent, runtime, params);
         return result(text);
       } catch (error) {
@@ -57,17 +56,18 @@ export function registerMessenger(pi: ExtensionAPI): void {
   });
 
   pi.on("session_start", async (_event, ctx) => {
-    const effect = dispatch({
-      cwd: ctx.cwd,
+    const startedEvent = session.Event$Started<Registration>(
+      ctx.cwd,
       projectRoot,
-      type: "sessionStarted",
-    });
-    if (effect.type !== "start") return;
+      sep,
+    );
+    const effect = dispatch(startedEvent);
+    if (!session.Effect$isStart(effect)) return;
     try {
       const agent: AgentRecord = {
         id: ctx.sessionManager.getSessionId(),
         instanceId: randomUUID(),
-        projectPath: effect.projectPath,
+        projectPath: session.Effect$Start$path(effect),
         status: ctx.isIdle() ? "idle" : "busy",
       };
       const runtime = createRuntime({
@@ -79,7 +79,12 @@ export function registerMessenger(pi: ExtensionAPI): void {
       const timer = setInterval(() => {
         runtime.poll().catch(reportError);
       }, POLL_INTERVAL_MS);
-      dispatch({ registration: { agent, runtime, timer }, type: "registered" });
+      const registeredEvent = session.Event$Registered<Registration>({
+        agent,
+        runtime,
+        timer,
+      });
+      dispatch(registeredEvent);
     } catch (error) {
       reportError(error);
       ctx.ui.notify(`Messenger failed to start: ${String(error)}`, "error");
@@ -88,16 +93,18 @@ export function registerMessenger(pi: ExtensionAPI): void {
   });
 
   pi.on("context", (event) => {
-    const effect = dispatch({ type: "context" });
-    if (effect.type !== "recordContext") return;
+    const contextEvent = session.Event$Context<Registration>();
+    const effect = dispatch(contextEvent);
+    if (!session.Effect$isRecord(effect)) return;
     const texts = contextTexts(event.messages);
-    effect.runtime.recordContext(texts);
+    session.Effect$Record$registration(effect).runtime.recordContext(texts);
   });
 
   pi.on("session_shutdown", async () => {
-    const effect = dispatch({ type: "sessionShutdown" });
-    if (effect.type !== "stop") return;
-    const { timer, runtime } = effect.registration;
+    const shutdownEvent = session.Event$Shutdown<Registration>();
+    const effect = dispatch(shutdownEvent);
+    if (!session.Effect$isStop(effect)) return;
+    const { timer, runtime } = session.Effect$Stop$registration(effect);
     clearInterval(timer);
     await runtime.stop();
   });

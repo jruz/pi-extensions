@@ -1,51 +1,60 @@
+import * as session from "../../gleam/build/dev/javascript/activity/messenger_session.mjs";
+import { toList } from "../../gleam/boundary/list.ts";
 import { formatPeers, type AgentRecord } from "./protocol.ts";
-import type { MessengerRuntime, SendOutcome } from "./runtime.ts";
+import type { MessengerRuntime } from "./runtime.ts";
 import type { MessengerRequest } from "./request.ts";
 
-const send = async (
-  runtime: MessengerRuntime,
-  params: MessengerRequest,
-): Promise<SendOutcome> => {
-  if (params.to === undefined) throw new Error("messenger: to is required");
-  if (params.message === undefined)
-    throw new Error("messenger: message is required");
-  if (params.action === "reply" && params.replyTo === undefined)
-    throw new Error("messenger: replyTo is required for replies");
-  const priority = params.priority === undefined ? "normal" : params.priority;
-  return runtime.send(params.to, params.message, priority, params.replyTo);
-};
+const optional = <T>(value: T | undefined) =>
+  toList(value === undefined ? [] : [value]);
 
 export const executeMessenger = async (
   agent: AgentRecord,
   runtime: MessengerRuntime,
   params: MessengerRequest,
 ): Promise<string> => {
-  switch (params.action) {
-    case "me": {
-      const identity = JSON.stringify({
-        agentId: agent.id,
-        display: agent.projectPath,
-        instanceId: agent.instanceId,
-        projectPath: agent.projectPath,
-        sessionId: agent.id,
-      });
-      return identity;
-    }
-    case "peers": {
-      const peers = await runtime.peers();
-      const peerText = formatPeers(peers);
-      return peerText;
-    }
-    case "history": {
-      const limit = params.limit === undefined ? 20 : params.limit;
-      const offset = params.offset === undefined ? 0 : params.offset;
-      const history = runtime.history(limit, offset);
-      return history;
-    }
-    case "send":
-    case "reply": {
-      const response = await send(runtime, params);
-      return response.text;
-    }
+  const to = optional(params.to);
+  const body = optional(params.message);
+  const priority = optional(params.priority);
+  const reply = optional(params.replyTo);
+  const limit = optional(params.limit);
+  const offset = optional(params.offset);
+  const effect = session.action(
+    params.action,
+    to,
+    body,
+    priority,
+    reply,
+    limit,
+    offset,
+  );
+  if (session.Action$isInvalid(effect))
+    throw new Error(session.Action$Invalid$reason(effect));
+  if (session.Action$isSend(effect)) {
+    const recipient = session.Action$Send$to(effect);
+    const message = session.Action$Send$body(effect);
+    const urgent = session.Action$Send$urgent(effect);
+    const response = await runtime.send(
+      recipient,
+      message,
+      urgent ? "urgent" : "normal",
+      params.replyTo,
+    );
+    return response.text;
   }
+  if (session.Action$isReadHistory(effect)) {
+    const size = session.Action$ReadHistory$limit(effect);
+    const start = session.Action$ReadHistory$offset(effect);
+    return runtime.history(size, start);
+  }
+  if (session.Action$isListPeers(effect)) {
+    const peers = await runtime.peers();
+    return formatPeers(peers);
+  }
+  return JSON.stringify({
+    agentId: agent.id,
+    display: agent.projectPath,
+    instanceId: agent.instanceId,
+    projectPath: agent.projectPath,
+    sessionId: agent.id,
+  });
 };

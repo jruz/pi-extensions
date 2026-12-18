@@ -1,4 +1,5 @@
 import { checkpointPages } from "../pi/messenger/checkpoint.ts";
+import { executeMessenger } from "./actions.ts";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -26,6 +27,7 @@ const createPeer = async (directory: string, id: string, errors: unknown[]) => {
   const delivered: Readonly<{ text: string; mode: "steer" | "followUp" }>[] =
     [];
   const transport = createTransport(directory, (error) => errors.push(error));
+  const isIdle = vi.fn<() => boolean>(() => activity.idle);
   const runtime = createRuntime({
     agent,
     checkpointPages,
@@ -33,7 +35,7 @@ const createPeer = async (directory: string, id: string, errors: unknown[]) => {
       if (activity.failDelivery) throw new Error("test: injection failed");
       delivered.push({ mode, text });
     },
-    isIdle: () => activity.idle,
+    isIdle,
     transport,
   });
   await runtime.start();
@@ -41,7 +43,7 @@ const createPeer = async (directory: string, id: string, errors: unknown[]) => {
     const user = delivered.map((entry) => entry.text);
     runtime.recordContext({ tool: [], user });
   };
-  return { activity, agent, delivered, readUser, runtime, transport };
+  return { activity, agent, delivered, isIdle, readUser, runtime, transport };
 };
 
 type Peer = Awaited<ReturnType<typeof createPeer>>;
@@ -116,6 +118,28 @@ describe("ephemeral messenger", () => {
     expect(stopped).toEqual([]);
     const files = await readdir(test.directory);
     expect(files).toEqual([`${test.left.agent.id}.sock`]);
+  });
+
+  it("lists only other agents through the peers action", async () => {
+    const { left, right } = await setup();
+    const listing = await executeMessenger(left.agent, left.runtime, {
+      action: "peers",
+    });
+    expect(listing).toBe(
+      `id: ${right.agent.id}\nproject: ${right.agent.projectPath}\nstatus: idle`,
+    );
+  });
+
+  it("skips idle checks when shutdown interrupts urgent delivery", async () => {
+    const { left, right } = await setup();
+    await left.runtime.send(right.agent.id, "interrupt", "urgent", undefined);
+    right.isIdle.mockClear();
+    const delivery = right.runtime.poll();
+    expect(right.delivered).toHaveLength(1);
+    await right.runtime.stop();
+    await delivery;
+    await right.runtime.poll();
+    expect(right.isIdle).not.toHaveBeenCalled();
   });
 
   it("wakes an idle agent once with a full incoming message", async () => {

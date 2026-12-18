@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
+import * as core from "../../gleam/build/dev/javascript/activity/messenger.mjs";
+import { toList } from "../../gleam/boundary/list.ts";
 import type {
   RuntimeOptions,
   ContextTexts,
-  Delivery,
   SendOutcome,
 } from "./runtime.types.ts";
 export type {
@@ -11,230 +12,125 @@ export type {
   SendOutcome,
 } from "./runtime.types.ts";
 import {
-  conversationIdSchema,
-  formatCheckpoint,
-  formatDelivery,
-  formatHistory,
-  formatSent,
   messageIdSchema,
   messageSchema,
+  toMessage,
   type AgentRecord,
-  type ConversationId,
-  type InboxEntry,
-  type InboxStage,
   type MessageId,
   type MessagePriority,
   type MessageRecord,
 } from "./protocol.ts";
 
-const chronological = (entries: readonly InboxEntry[]): readonly InboxEntry[] =>
-  entries.toSorted((left, right) => left.message.sentAt - right.message.sentAt);
-
-const validateReply = (
-  inbox: ReadonlyMap<MessageId, InboxEntry>,
-  recipientId: ConversationId,
-  replyTo: MessageId | undefined,
-): void => {
-  if (replyTo === undefined) return;
-  const id = messageIdSchema.parse(replyTo);
-  const original = inbox.get(id);
-  if (original?.message.senderId !== recipientId || original.stage !== "read")
-    throw new Error(`messenger: invalid or unread reply target: ${replyTo}`);
+const output = (effect: core.Effect$): string => {
+  if (core.Effect$isOutput(effect)) return core.Effect$Output$text(effect);
+  throw new Error("messenger: expected output");
 };
 
 export const createRuntime = (options: RuntimeOptions) => {
   const { transport, agent } = options;
-  const inbox = new Map<MessageId, InboxEntry>();
-  const history = new Map<MessageId, MessageRecord>();
-  const deliveries = new Set<Delivery>();
-  const state: { phase: "running" | "stopped"; introduced: boolean } = {
-    introduced: false,
-    phase: "running",
+  const state = { model: core.init(agent.id, agent.instanceId) };
+  const paginate = (content: string) => {
+    const parts = options.checkpointPages(content);
+    return toList(parts);
   };
-
+  const dispatch = (event: core.Event$) => {
+    const [model, effect] = core.update(state.model, event, paginate);
+    state.model = model;
+    if (core.Effect$isReject(effect))
+      throw new Error(core.Effect$Reject$reason(effect));
+    return effect;
+  };
   const identity = (): AgentRecord => ({
     ...agent,
     status: options.isIdle() ? "idle" : "busy",
   });
-
-  const stopped = (): boolean => state.phase === "stopped";
-
-  const running = (): void => {
-    if (stopped()) throw new Error("messenger: session stopped");
+  const receive = (instance: string, input: MessageRecord): void => {
+    const record = messageSchema.parse(input);
+    const message = toMessage(record);
+    const receiveEvent = core.Event$Receive(instance, message);
+    dispatch(receiveEvent);
   };
-
-  const receive = (instanceId: string, input: MessageRecord): void => {
-    running();
-    if (instanceId !== agent.instanceId)
-      throw new Error("messenger: recipient runtime replaced");
-    const message = messageSchema.parse(input);
-    if (message.recipientId !== agent.id)
-      throw new Error("messenger: wrong recipient");
-    inbox.set(message.id, { message, stage: "waiting" });
-    history.set(message.id, message);
-  };
-
-  const batchContent = (batch: readonly InboxEntry[]): string => {
-    const messages = batch.map((entry) => entry.message);
-    const introduce =
-      !state.introduced &&
-      messages.some((message) => message.replyTo === undefined);
-    if (introduce) state.introduced = true;
-    return formatDelivery(messages, introduce);
-  };
-
-  const trackBatch = (
-    batch: readonly InboxEntry[],
-    stage: InboxStage,
-    text: string,
-    source: Delivery["source"],
-  ): Delivery => {
-    batch.forEach(({ message }) => inbox.set(message.id, { message, stage }));
-    const delivery = {
-      ids: batch.map((entry) => entry.message.id),
-      source,
-      text,
-    };
-    deliveries.add(delivery);
-    return delivery;
-  };
-
-  const injectBatch = async (
-    batch: readonly InboxEntry[],
-    mode: "steer" | "followUp",
-  ): Promise<void> => {
-    if (batch.length === 0) return;
-    const introduced = state.introduced;
-    const text = batchContent(batch);
-    const delivery = trackBatch(batch, "injected", text, "user");
+  const inject = async (event: core.Event$): Promise<void> => {
+    const effect = dispatch(event);
+    if (!core.Effect$isInject(effect)) return;
+    const text = core.Effect$Inject$text(effect);
+    const urgent = core.Effect$Inject$urgent(effect);
     try {
-      await options.deliver(text, mode);
+      await options.deliver(text, urgent ? "steer" : "followUp");
     } catch (error) {
-      deliveries.delete(delivery);
-      batch.forEach((entry) => inbox.set(entry.message.id, entry));
-      state.introduced = introduced;
+      const introduced = core.Effect$Inject$introduced(effect);
+      const failed = core.Event$Failed(text, introduced);
+      dispatch(failed);
       throw error;
     }
   };
-
-  const inboxEntries = (): readonly InboxEntry[] => {
-    const entries = inbox.values();
-    return Array.from(entries);
-  };
-
-  const checkpoint = (): SendOutcome | undefined => {
-    const queued = Array.from(deliveries).find(
-      (delivery) =>
-        delivery.source === "tool" &&
-        delivery.ids.some((id) => inbox.get(id)?.stage !== "read"),
-    );
-    if (queued !== undefined) return { text: queued.text, type: "withheld" };
-    const unread = inboxEntries().filter((entry) => entry.stage !== "read");
-    const batch = chronological(unread);
-    if (batch.length === 0) return undefined;
-    const content = batchContent(batch);
-    const pages = options.checkpointPages(content);
-    const prepared = pages.map((page, index) => {
-      const part =
-        pages.length === 1
-          ? ""
-          : `Waiting batch part ${index + 1} of ${pages.length}. The draft remains withheld until every part is read.\n\n`;
-      const text = formatCheckpoint(`${part}${page}`);
-      return trackBatch(batch, "checkpoint", text, "tool");
-    });
-    const first = prepared[0];
-    if (first === undefined)
-      throw new Error("messenger: empty checkpoint batch");
-    return { text: first.text, type: "withheld" };
-  };
-
   return {
     history: (limit: number, offset: number): string => {
-      const entries = history.values();
-      const messages = Array.from(entries);
-      return formatHistory(agent.id, messages, limit, offset);
+      const historyEvent = core.Event$History(limit, offset);
+      const effect = dispatch(historyEvent);
+      return output(effect);
     },
     identity,
     peers: async (): Promise<readonly AgentRecord[]> => {
-      running();
+      const discoverEvent = core.Event$Discover();
+      dispatch(discoverEvent);
       const agents = await transport.peers();
-      return agents.filter((peer) => peer.id !== agent.id);
+      const records = toList(agents);
+      const others = core.other_agents(agent.id, records, (peer) => peer.id);
+      return [...others];
     },
     poll: async (): Promise<void> => {
-      if (state.phase === "stopped") return;
-      const waiting = inboxEntries().filter(
-        (entry) => entry.stage === "waiting",
-      );
-      const urgent = waiting.filter(
-        (entry) => entry.message.priority === "urgent",
-      );
-      const orderedUrgent = chronological(urgent);
-      await injectBatch(orderedUrgent, "steer");
-      if (stopped() || !options.isIdle()) return;
-      const normal = inboxEntries().filter(
-        (entry) =>
-          entry.stage === "waiting" && entry.message.priority === "normal",
-      );
-      const orderedNormal = chronological(normal);
-      await injectBatch(orderedNormal, "followUp");
+      const pollUrgentEvent = core.Event$PollUrgent();
+      await inject(pollUrgentEvent);
+      if (core.stopped(state.model)) return;
+      const idle = options.isIdle();
+      const pollNormalEvent = core.Event$PollNormal(idle);
+      await inject(pollNormalEvent);
     },
     recordContext: (texts: ContextTexts): void => {
-      if (state.phase === "stopped") return;
-      Array.from(deliveries).forEach((delivery) => {
-        if (!texts[delivery.source].includes(delivery.text)) return;
-        deliveries.delete(delivery);
-        delivery.ids.forEach((id) => {
-          const remaining = Array.from(deliveries).some(
-            (part) => part.source === "tool" && part.ids.includes(id),
-          );
-          if (delivery.source === "tool" && remaining) return;
-          const entry = inbox.get(id);
-          if (entry !== undefined) inbox.set(id, { ...entry, stage: "read" });
-        });
-      });
+      const user = toList(texts.user);
+      const tool = toList(texts.tool);
+      const contextEvent = core.Event$Context(user, tool);
+      dispatch(contextEvent);
     },
     send: async (
-      recipientId: ConversationId,
+      recipientId: string,
       text: string,
       priority: MessagePriority,
       replyTo: MessageId | undefined,
     ): Promise<SendOutcome> => {
-      running();
-      const recipient = conversationIdSchema.parse(recipientId);
-      if (recipient === agent.id)
-        throw new Error("messenger: cannot send to yourself");
-      const message = messageSchema.parse({
+      const record = messageSchema.parse({
         id: randomUUID(),
         message: text,
         priority,
-        recipientId: recipient,
-        replyTo,
+        recipientId,
+        replyTo:
+          replyTo === undefined ? undefined : messageIdSchema.parse(replyTo),
         senderId: agent.id,
         senderProjectPath: agent.projectPath,
         sentAt: Date.now(),
       });
-      const initial = checkpoint();
-      if (initial !== undefined) return initial;
-      validateReply(inbox, recipient, replyTo);
-      const target = await transport.identity(recipient);
-      running();
-      const waiting = checkpoint();
-      if (waiting !== undefined) return waiting;
-      await transport.send(target, message);
-      running();
-      history.set(message.id, message);
-      return { text: formatSent(target, text, priority), type: "sent" };
+      const message = toMessage(record);
+      const draftEvent = core.Event$Draft(message);
+      const initial = dispatch(draftEvent);
+      if (core.Effect$isWithheld(initial))
+        return { text: core.Effect$Withheld$text(initial), type: "withheld" };
+      const target = await transport.identity(recipientId);
+      const resolvedEvent = core.Event$Resolved(message);
+      const resolved = dispatch(resolvedEvent);
+      if (core.Effect$isWithheld(resolved))
+        return { text: core.Effect$Withheld$text(resolved), type: "withheld" };
+      await transport.send(target, record);
+      const acceptedEvent = core.Event$Accepted(message, target.projectPath);
+      const accepted = dispatch(acceptedEvent);
+      return { text: output(accepted), type: "sent" };
     },
     start: (): Promise<void> => transport.start(identity, receive),
     stop: async (): Promise<void> => {
-      if (state.phase === "stopped") return;
-      state.phase = "stopped";
-      inbox.clear();
-      history.clear();
-      deliveries.clear();
-      await transport.stop();
+      const shutdownEvent = core.Event$Shutdown();
+      const effect = dispatch(shutdownEvent);
+      if (core.Effect$isStop(effect)) await transport.stop();
     },
   };
 };
-
 export type MessengerRuntime = ReturnType<typeof createRuntime>;
