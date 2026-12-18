@@ -14,7 +14,7 @@ import {
   statePreviewSchema,
   statePreviewCard,
 } from "../chat-preview/states.ts";
-import { samplePreview } from "../chat-preview/samples.ts";
+import { previewResultCard, selectPreview } from "../chat-preview/update.ts";
 import { PI_LOG_DIRECTORY } from "../shared/log-path.ts";
 import { createCliRunner } from "../woodpecker/cli.ts";
 import {
@@ -23,6 +23,13 @@ import {
   formatDiagnostics,
 } from "../woodpecker/diagnostics.ts";
 import { updateCard } from "../woodpecker/presentation.ts";
+
+const previewResult = (
+  text: string,
+): AgentToolResult<Record<string, never>> => ({
+  content: [{ text, type: "text" }],
+  details: {},
+});
 
 const reportFailure = () => {
   try {
@@ -61,39 +68,23 @@ export default (pi: ExtensionAPI) => {
             "chat-preview: an interactive Pi session is required",
           );
         try {
-          if (state !== "failure") {
-            const preview = samplePreview(state);
-            pi.appendEntry(preview.type, preview.data);
-            const result: AgentToolResult<Record<string, never>> = {
-              content: [
-                {
-                  text: `Sample ${state} preview rendered. No CI requests made.`,
-                  type: "text",
-                },
-              ],
-              details: {},
-            };
-            return result;
+          const preview = selectPreview(state);
+          if (preview.kind === "sample") {
+            pi.appendEntry(preview.entry.type, preview.entry.data);
+            return previewResult(preview.text);
           }
-          onUpdate?.({
-            content: [
-              {
-                text: "Loading pipeline details and failed-step logs…",
-                type: "text",
-              },
-            ],
-            details: {},
-          });
+          const progress = previewResult(preview.progress);
+          onUpdate?.(progress);
           const exec = pi.exec.bind(pi);
           const run = createCliRunner(exec, signal);
-          const diagnostics = await fetchDiagnostics(run, "jruz/jruz.io", 10);
+          const diagnostics = await fetchDiagnostics(
+            run,
+            preview.repository,
+            preview.pipeline,
+          );
           pi.appendEntry("chat-preview-diagnostics", diagnostics);
           const text = formatDiagnostics(diagnostics);
-          const result: AgentToolResult<Record<string, never>> = {
-            content: [{ text, type: "text" }],
-            details: {},
-          };
-          return result;
+          return previewResult(text);
         } catch (error) {
           reportFailure();
           throw error;
@@ -113,21 +104,15 @@ export default (pi: ExtensionAPI) => {
     },
     {
       result(result, { expanded, isPartial }, context) {
-        const title = "Chat preview";
         const rows = result.content.flatMap((part) =>
           part.type === "text" ? [{ text: part.text }] : [],
         );
-        if (context.isError)
-          return [{ rows, state: "failure", status: "Failed", title }];
-        if (isPartial)
-          return [{ rows, state: "running", status: "Rendering", title }];
         return [
-          {
-            rows: expanded ? rows : [],
-            state: "success",
-            status: "Rendered",
-            title,
-          },
+          previewResultCard(rows, {
+            expanded,
+            isError: context.isError,
+            isPartial,
+          }),
         ];
       },
     },
