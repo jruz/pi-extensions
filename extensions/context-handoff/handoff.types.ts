@@ -10,7 +10,7 @@ export type HandoffEvent =
   | Readonly<{ type: "settled"; failed: boolean }>
   | Readonly<{ type: "continue"; idle: boolean; pending: boolean }>;
 
-export type HandoffTransition = Readonly<{
-  state: HandoffState;
-  effect: "none" | "request" | "queue" | "replace";
-}>;
+export type HandoffTransition = Readonly<
+  | { effect: "request"; state: "requested"; message: string; warning: string }
+  | { effect: "none" | "queue" | "replace"; state: HandoffState }
+>;

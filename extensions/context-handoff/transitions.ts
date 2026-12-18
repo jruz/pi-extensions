@@ -4,12 +4,21 @@ import type {
   HandoffTransition,
 } from "./handoff.types.ts";
 
-export const CONTEXT_HANDOFF_THRESHOLD = 80;
-export const HANDOFF_MESSAGE = `Context usage has reached the ${CONTEXT_HANDOFF_THRESHOLD}% limit. Stop regular work now. Update PLAN.md with the current progress so it can be continued with a fresh start. Do not continue implementation after updating PLAN.md.`;
+const CONTEXT_HANDOFF_THRESHOLD = 80;
+const HANDOFF_MESSAGE = `Context usage has reached the ${CONTEXT_HANDOFF_THRESHOLD}% limit. Stop regular work now. Update PLAN.md with the current progress so it can be continued with a fresh start. Do not continue implementation after updating PLAN.md.`;
 export const CONTINUATION_COMMAND = "context-handoff-continue";
 export const CONTINUATION_MESSAGE = "Read PLAN.md and continue the plan.";
 
-export const handoffTransition = (
+export const createHandoff = () => {
+  const model: { current: HandoffState } = { current: "idle" };
+  return (event: HandoffEvent) => {
+    const result = handoffTransition(model.current, event);
+    model.current = result.state;
+    return result;
+  };
+};
+
+const handoffTransition = (
   state: HandoffState,
   event: HandoffEvent,
 ): HandoffTransition => {
@@ -25,7 +34,12 @@ export const handoffTransition = (
         event.percent < CONTEXT_HANDOFF_THRESHOLD
       )
         return { effect: "none", state };
-      return { effect: "request", state: "requested" };
+      return {
+        effect: "request",
+        message: HANDOFF_MESSAGE,
+        state: "requested",
+        warning: `Context usage reached ${CONTEXT_HANDOFF_THRESHOLD}%; requesting PLAN.md handoff`,
+      };
     case "settled":
       if (state === "idle") return { effect: "none", state };
       if (event.failed) return { effect: "none", state: "idle" };

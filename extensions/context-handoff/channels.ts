@@ -1,22 +1,10 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { lastTurnFailed } from "../shared/settled-turn.ts";
 import { replaceHandoffSession } from "./effects.ts";
-import {
-  CONTEXT_HANDOFF_THRESHOLD,
-  CONTINUATION_COMMAND,
-  HANDOFF_MESSAGE,
-  handoffTransition,
-} from "./transitions.ts";
-import type { HandoffEvent, HandoffState } from "./handoff.types.ts";
+import { CONTINUATION_COMMAND, createHandoff } from "./transitions.ts";
 
 export const registerContextHandoff = (pi: ExtensionAPI): void => {
-  let state: HandoffState = "idle";
-  const dispatch = (event: HandoffEvent) => {
-    const transition = handoffTransition(state, event);
-    state = transition.state;
-    return transition.effect;
-  };
-
+  const dispatch = createHandoff();
   const reset = () => {
     dispatch({ type: "reset" });
   };
@@ -31,7 +19,7 @@ export const registerContextHandoff = (pi: ExtensionAPI): void => {
           idle: ctx.isIdle(),
           pending: ctx.hasPendingMessages(),
           type: "continue",
-        }) !== "replace"
+        }).effect !== "replace"
       )
         return;
       await replaceHandoffSession(ctx);
@@ -39,24 +27,19 @@ export const registerContextHandoff = (pi: ExtensionAPI): void => {
   });
 
   pi.on("turn_end", (event, ctx) => {
-    if (
-      dispatch({
-        completed: event.outcome === "completed",
-        percent: ctx.getContextUsage()?.percent,
-        type: "turn",
-      }) !== "request"
-    )
-      return;
-    ctx.ui.notify(
-      `Context usage reached ${CONTEXT_HANDOFF_THRESHOLD}%; requesting PLAN.md handoff`,
-      "warning",
-    );
+    const result = dispatch({
+      completed: event.outcome === "completed",
+      percent: ctx.getContextUsage()?.percent,
+      type: "turn",
+    });
+    if (result.effect !== "request") return;
+    ctx.ui.notify(result.warning, "warning");
     return {
       continue: true,
       entries: [
         ...event.entries,
         {
-          content: HANDOFF_MESSAGE,
+          content: result.message,
           customType: "context-handoff",
           display: true,
           type: "custom_message" as const,
@@ -71,7 +54,7 @@ export const registerContextHandoff = (pi: ExtensionAPI): void => {
       dispatch({
         failed: event.aborted || lastTurnFailed(branch),
         type: "settled",
-      }) !== "queue"
+      }).effect !== "queue"
     )
       return;
     pi.sendUserMessage(`/${CONTINUATION_COMMAND}`, {
