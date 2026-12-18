@@ -14,6 +14,10 @@ import {
   discoveryFailureMessage,
 } from "../../codex-models/http.ts";
 import type { DiscoveryFailure } from "../../codex-models/http.types.ts";
+import {
+  discoveryUpdate,
+  refreshUpdate,
+} from "../../codex-models/lifecycle.ts";
 import { modelMetadata } from "./metadata.ts";
 import type {
   CatalogState,
@@ -78,10 +82,10 @@ const loadCatalog = async (
   if (!result.success) return result;
   const catalog = catalogModels(metadata, result.data);
   return {
-    data: {
-      failures: [...result.failures, ...catalog.failures],
-      models: catalog.models,
-    },
+    data: discoveryUpdate(catalog.models, [
+      ...result.failures,
+      ...catalog.failures,
+    ]),
     success: true,
   } as const;
 };
@@ -108,13 +112,14 @@ export const createCodexProvider = (request: typeof fetch): Provider => {
     getModels: () => catalog.models,
     name: "OpenAI Codex",
     refreshModels: async (context) => {
-      if (!context.allowNetwork || !context.force) {
-        if (catalog.status === "discovered") return;
-        const restored = restoredCatalog(context, base.id);
-        if (restored === undefined) return;
+      const action = refreshUpdate(catalog, context, () =>
+        restoredCatalog(context, base.id),
+      );
+      if (action === "keep") return;
+      if (action !== "discover") {
         await context.publish({
           update: () => {
-            catalog = { models: restored, status: "restored" };
+            catalog = action;
           },
         });
         return;
@@ -122,13 +127,13 @@ export const createCodexProvider = (request: typeof fetch): Provider => {
       const result = await loadCatalog(request, metadata, context);
       if (!result.success)
         throw new Error(providerFailureMessage(result.error));
-      const { models: discovered, failures } = result.data;
       context.signal.throwIfAborted();
-      if (discovered.length > 0) {
+      const { publication, failures } = result.data;
+      if (publication) {
         await context.publish({
-          persist: { checkedAt: Date.now(), models: discovered },
+          persist: { checkedAt: Date.now(), models: publication.models },
           update: () => {
-            catalog = { models: discovered, status: "discovered" };
+            catalog = publication;
           },
         });
       }
