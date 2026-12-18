@@ -12,7 +12,8 @@ import {
 } from "./config.ts";
 
 export type DeepSeekSession = Readonly<{
-  modelIds: () => readonly string[];
+  models: () => string;
+  status: (configured: boolean, url: string) => string;
   refresh: (ctx: ExtensionCommandContext) => Promise<void>;
 }>;
 
@@ -24,18 +25,14 @@ type DeepSeekAction = (
 const showStatus: DeepSeekAction = async (ctx, session) => {
   const baseUrl = await resolveBaseUrl();
   const auth = ctx.modelRegistry.getProviderAuthStatus(DEEPSEEK_PROVIDER);
-  const lines = [
-    `Auth:   ${auth.configured ? "configured" : "not configured"}`,
-    `Base:   ${baseUrl}`,
-    `Models: ${session.modelIds().join(", ")}`,
-  ];
-  const text = lines.join("\n");
+  const text = session.status(auth.configured, baseUrl);
   ctx.ui.notify(text, "info");
 };
 
 const refreshModels: DeepSeekAction = async (ctx, session) => {
   await session.refresh(ctx);
-  ctx.ui.notify(`Models: ${session.modelIds().join(", ")}`, "info");
+  const text = session.models();
+  ctx.ui.notify(text, "info");
 };
 
 const showBalance: DeepSeekAction = async (ctx) => {

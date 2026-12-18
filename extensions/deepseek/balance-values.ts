@@ -1,3 +1,5 @@
+import * as core from "../../gleam/build/dev/javascript/activity/deepseek.mjs";
+import { toList } from "../../gleam/boundary/list.ts";
 import { z } from "zod";
 
 const BalanceInfoSchema = z
@@ -19,13 +21,15 @@ export const balanceSchema = z
   .readonly();
 
 export type Balance = z.infer<typeof balanceSchema>;
-type BalanceInfo = z.infer<typeof BalanceInfoSchema>;
-
-const formatBalanceInfo = (info: BalanceInfo): string =>
-  `  ${info.currency}: total ${info.total_balance} (granted ${info.granted_balance} + topped-up ${info.topped_up_balance})`;
-
-export const formatBalance = (balance: Balance): string =>
-  [
-    `DeepSeek balance — available: ${balance.is_available ? "yes" : "NO"}`,
-    ...balance.balance_infos.map(formatBalanceInfo),
-  ].join("\n");
+export const formatBalance = (balance: Balance): string => {
+  const entries = balance.balance_infos.map((info) =>
+    core.Balance$Balance(
+      info.currency,
+      info.total_balance,
+      info.granted_balance,
+      info.topped_up_balance,
+    ),
+  );
+  const infos = toList(entries);
+  return core.balance(balance.is_available, infos);
+};

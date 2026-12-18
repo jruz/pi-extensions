@@ -7,9 +7,8 @@ import { logError } from "../../shared/log.ts";
 import { registerCardTool } from "../shared/tool-card.ts";
 import { missingKeyMessage, resolveAccount } from "./account.ts";
 import { fetchBalance, formatBalance } from "../../deepseek/balance.ts";
-import { initialLifecycle, updateLifecycle } from "../../deepseek/lifecycle.ts";
-import type { LifecycleEvent } from "../../deepseek/lifecycle.types.ts";
-import { buildModels, discoverModelIds } from "./catalog.ts";
+import * as core from "../../../gleam/build/dev/javascript/activity/deepseek.mjs";
+import { buildModels, discoverModelIds, type ModelIds } from "./catalog.ts";
 import { registerDeepSeekCommand } from "./command.ts";
 import { DEEPSEEK_PROVIDER, resolveBaseUrl } from "./config.ts";
 
@@ -41,13 +40,13 @@ export default async function deepseek(pi: ExtensionAPI): Promise<void> {
     controller: AbortController;
     result: Promise<boolean>;
   }>;
-  let model = initialLifecycle<Discovery>();
-  const dispatch = (event: LifecycleEvent<Discovery>) => {
-    const next = updateLifecycle(model, event);
-    model = next.model;
-    return next.effect;
+  let model: core.Model$<Discovery> = core.initial();
+  const dispatch = (event: core.Event$<Discovery>) => {
+    const [next, effect] = core.update(model, event);
+    model = next;
+    return effect;
   };
-  const registerProvider = (ids: readonly string[], url: string): void => {
+  const registerProvider = (ids: ModelIds, url: string): void => {
     pi.registerProvider(DEEPSEEK_PROVIDER, {
       api: "openai-completions",
       apiKey: "$DEEPSEEK_API_KEY",
@@ -56,14 +55,18 @@ export default async function deepseek(pi: ExtensionAPI): Promise<void> {
       models: buildModels(ids, url),
       name: "DeepSeek",
     });
-    dispatch({ modelIds: ids, type: "registered" });
+    const event = core.Event$Registered(ids);
+    dispatch(event);
   };
 
-  registerProvider(model.modelIds, baseUrl);
+  const known = core.ids(model);
+  registerProvider(known, baseUrl);
 
   const refresh = (ctx: ExtensionContext): Promise<boolean> => {
-    const effect = dispatch({ type: "refreshRequested" });
-    if (effect.type === "join") return effect.request.result;
+    const requested = core.Event$RefreshRequested<Discovery>();
+    const effect = dispatch(requested);
+    if (core.Effect$isJoin(effect))
+      return core.Effect$Join$request(effect).result;
     const request = new AbortController();
     const discover = async () => {
       const account = await resolveAccount(ctx.modelRegistry);
@@ -75,16 +78,20 @@ export default async function deepseek(pi: ExtensionAPI): Promise<void> {
       return true;
     };
     const result = discover().finally(() => {
-      dispatch({ request: discovery, type: "refreshSettled" });
+      const event = core.Event$RefreshSettled(discovery);
+      dispatch(event);
     });
     const discovery = { controller: request, result };
-    dispatch({ request: discovery, type: "refreshStarted" });
+    const started = core.Event$RefreshStarted(discovery);
+    dispatch(started);
     return result;
   };
 
   pi.on("session_start", (_event, ctx) => {
     ctx.ui.setStatus("deepseek-account", "DeepSeek");
-    if (dispatch({ type: "sessionStarted" }).type !== "refresh") return;
+    const started = core.Event$SessionStarted<Discovery>();
+    const effect = dispatch(started);
+    if (!core.Effect$isRefresh(effect)) return;
     refresh(ctx).catch((error: unknown) => {
       if (error instanceof Error && error.name === "AbortError") return;
       logError("deepseek", error, {
@@ -99,16 +106,19 @@ export default async function deepseek(pi: ExtensionAPI): Promise<void> {
     });
   });
   pi.on("session_shutdown", () => {
-    const effect = dispatch({ type: "sessionShutdown" });
-    if (effect.type === "abort") effect.request.controller.abort();
+    const event = core.Event$SessionShutdown<Discovery>();
+    const effect = dispatch(event);
+    if (core.Effect$isAbort(effect))
+      core.Effect$Abort$request(effect).controller.abort();
   });
 
   registerBalanceTool(pi);
   registerDeepSeekCommand(pi, {
-    modelIds: () => model.modelIds,
+    models: () => core.models(model),
     refresh: async (ctx) => {
       const refreshed = await refresh(ctx);
       if (!refreshed) throw new Error(missingKeyMessage);
     },
+    status: (configured, url) => core.status(model, configured, url),
   });
 }
