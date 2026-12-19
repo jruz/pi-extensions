@@ -114,6 +114,24 @@ const httpFailure = (
 };
 
 describe("local usage subscriptions with a shared store", () => {
+  it("stops publishing when failure reporting unsubscribes", async () => {
+    const onSnapshot = vi.fn<(state: UsageState<Usage>) => void>();
+    const unsubscribe = subscribeUsage({
+      onSnapshot,
+      reportError: vi.fn<(error: unknown) => void>(),
+      reportFailure: () => {
+        unsubscribe();
+      },
+      resolveSource: () => Promise.resolve(undefined),
+      schema,
+    });
+    cleanups.push(unsubscribe);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onSnapshot).toHaveBeenCalledExactlyOnceWith({ status: "loading" });
+    const timers = vi.getTimerCount();
+    expect(timers).toBe(0);
+  });
+
   it("routes asynchronous callback failures to its injected reporter", async () => {
     const failure = new Error("snapshot callback failed");
     const reportError = vi.fn<(error: unknown) => void>();

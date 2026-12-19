@@ -1,189 +1,145 @@
-import type { Notice, NoticeIdentity } from "./notice.types.ts";
+import * as core from "../../gleam/build/dev/javascript/activity/shared_notice.mjs";
+import { toList } from "../../gleam/boundary/list.ts";
+import type { Notice } from "./notice.types.ts";
 import type {
-  NoticeEffect,
   NoticeModel,
   NoticeMsg,
   NoticeSource,
   NoticeTransition,
+  NoticeEffect,
 } from "./notice-model.types.ts";
-
-export const initialNoticeModel = (): NoticeModel => ({
-  outcome: "completed",
-  sources: [],
-  wake: "idle",
-});
-
-export const pendingNotices = (model: NoticeModel): readonly Notice[] =>
-  model.sources.flatMap(({ pending }) =>
-    pending === undefined ? [] : [pending],
+const outcomes = {
+  aborted: core.Outcome$Aborted(),
+  completed: core.Outcome$Completed(),
+  error: core.Outcome$Failed(),
+};
+const keyFor = ({
+  customType,
+  source,
+}: Pick<NoticeSource, "source" | "customType">) =>
+  core.Key$Key(customType, source);
+const report = (n: Notice) => {
+  const key = keyFor(n);
+  return core.Notice$Notice(key, n.revision, n);
+};
+const pending = (notice: Notice | undefined): core.Pending$<Notice> => {
+  if (notice === undefined) return core.Pending$Empty();
+  const item = report(notice);
+  return core.Pending$Report(item);
+};
+const source = (entry: NoticeSource) => {
+  const key = keyFor(entry);
+  const consumed = toList(entry.consumed);
+  const current = pending(entry.pending);
+  return core.Source$Source(key, consumed, current);
+};
+const input = (model: NoticeModel) => {
+  const entries = model.sources.map(source);
+  const sources = toList(entries);
+  return core.Model$Model(
+    sources,
+    outcomes[model.outcome],
+    model.wake === "scheduled",
   );
-
-const sameSource = (
-  first: NoticeSource,
-  second: Pick<NoticeSource, "customType" | "source">,
-) => first.customType === second.customType && first.source === second.source;
-
-const sourceFor = (
-  model: NoticeModel,
-  customType: string,
-  source: string,
-): NoticeSource => {
-  const current = model.sources.find(
-    (entry) => entry.customType === customType && entry.source === source,
-  );
-  return current === undefined ? { consumed: [], customType, source } : current;
 };
-
-const withSource = (model: NoticeModel, source: NoticeSource): NoticeModel => {
-  const present = model.sources.some((entry) => sameSource(entry, source));
-  const sources = present
-    ? model.sources.map((entry) => (sameSource(entry, source) ? source : entry))
-    : [...model.sources, source];
-  return { ...model, sources };
+const value = (n: core.Notice$<Notice>) => core.Notice$Notice$value(n);
+const sourceOutput = (s: core.Source$<Notice>): NoticeSource => {
+  const key = core.Source$Source$key(s);
+  const revisions = core.Source$Source$consumed(s);
+  const base = {
+    consumed: Array.from(revisions),
+    customType: core.Key$Key$channel(key),
+    source: core.Key$Key$source(key),
+  };
+  const current = core.Source$Source$pending(s);
+  if (core.Pending$isEmpty(current)) return base;
+  const notice = core.Pending$Report$notice<Notice>(current);
+  return { ...base, pending: value(notice) };
 };
-
-const consumedSource = (
-  source: NoticeSource,
-  revision: string,
-): NoticeSource => {
-  const { pending, ...identity } = source;
-  const consumed = source.consumed.includes(revision)
-    ? source.consumed
-    : [...source.consumed, revision];
-  return pending === undefined || pending.revision === revision
-    ? { ...identity, consumed }
-    : { ...identity, consumed, pending };
-};
-
-const archived = (notice: Notice | undefined): readonly NoticeEffect[] =>
-  notice === undefined ? [] : [{ notices: [notice], type: "archive" }];
-
-const acknowledge = (
-  model: NoticeModel,
-  customType: string,
-  identity: NoticeIdentity,
-): NoticeTransition => {
-  const source = sourceFor(model, customType, identity.source);
-  const notice =
-    source.pending?.revision === identity.revision ? source.pending : undefined;
-  const consumed = consumedSource(source, identity.revision);
+const output = (model: core.Model$<Notice>): NoticeModel => {
+  const sources = core.Model$Model$sources(model);
+  const outcome = core.Model$Model$outcome(model);
+  const failed = core.Outcome$isAborted(outcome) ? "aborted" : "error";
   return {
-    effects: archived(notice),
-    model: withSource(model, consumed),
+    outcome: core.Outcome$isCompleted(outcome) ? "completed" : failed,
+    sources: Array.from(sources, sourceOutput),
+    wake: core.Model$Model$scheduled(model) ? "scheduled" : "idle",
   };
 };
-
-const schedule = (
-  transition: NoticeTransition,
-  idle: boolean,
-): NoticeTransition => {
-  const { model, effects } = transition;
-  if (
-    !idle ||
-    model.outcome !== "completed" ||
-    model.wake === "scheduled" ||
-    pendingNotices(model).length === 0
-  )
-    return transition;
-  return {
-    effects: [...effects, { type: "schedule" }],
-    model: { ...model, wake: "scheduled" },
-  };
-};
-
-const publish = (model: NoticeModel, notice: Notice): NoticeTransition => {
-  const source = sourceFor(model, notice.customType, notice.source);
-  if (
-    source.consumed.includes(notice.revision) ||
-    source.pending?.revision === notice.revision
-  )
-    return { effects: [], model };
-  const consumed =
-    source.pending === undefined
-      ? source.consumed
-      : [...source.consumed, source.pending.revision];
-  return {
-    effects: archived(source.pending),
-    model: withSource(model, { ...source, consumed, pending: notice }),
-  };
-};
-
-const boundary = (model: NoticeModel): NoticeTransition => {
-  if (model.outcome !== "completed") return { effects: [], model };
-  const notices = pendingNotices(model);
-  if (notices.length === 0) return { effects: [], model };
-  return {
-    effects: [{ notices, type: "continue" }],
-    model: {
-      ...model,
-      sources: model.sources.map((source) =>
-        source.pending === undefined
-          ? source
-          : consumedSource(source, source.pending.revision),
-      ),
-    },
-  };
-};
-
-export const updateNotice = (
-  model: NoticeModel,
-  message: NoticeMsg,
-): NoticeTransition => {
-  switch (message.type) {
+const event = (msg: NoticeMsg): core.Event$<Notice> => {
+  switch (msg.type) {
     case "publish": {
-      const published = publish(model, message.notice);
-      return schedule(published, message.idle);
+      const n = report(msg.notice);
+      return core.Event$Publish(n, msg.idle);
     }
-    case "acknowledge":
-      return acknowledge(model, message.customType, message.identity);
+    case "acknowledge": {
+      const key = core.Key$Key(msg.customType, msg.identity.source);
+      return core.Event$Acknowledge(key, msg.identity.revision);
+    }
     case "invalidate": {
-      const source = sourceFor(model, message.customType, message.source);
-      return source.pending === undefined
-        ? { effects: [], model }
-        : acknowledge(model, message.customType, source.pending);
+      const key = keyFor(msg);
+      return core.Event$Invalidate(key);
     }
     case "delivered": {
-      const source = sourceFor(
-        model,
-        message.notice.customType,
-        message.notice.source,
-      );
-      const consumed = consumedSource(source, message.notice.revision);
-      return { effects: [], model: withSource(model, consumed) };
+      const key = keyFor(msg.notice);
+      return core.Event$Delivered(key, msg.notice.revision);
     }
-    case "reset": {
-      const removed = model.sources.filter(
-        (source) => source.customType === message.customType,
-      );
-      return {
-        effects: removed.flatMap((source) => archived(source.pending)),
-        model: {
-          ...model,
-          sources: model.sources.filter(
-            (source) => source.customType !== message.customType,
-          ),
-        },
-      };
-    }
+    case "reset":
+      return core.Event$Reset(msg.customType);
     case "boundary":
-      return boundary({ ...model, outcome: message.outcome });
+      return core.Event$Boundary(outcomes[msg.outcome]);
     case "schedule":
-      return schedule({ effects: [], model }, message.idle);
-    case "wake": {
-      const next = { ...model, wake: "idle" as const };
-      const notices = pendingNotices(model);
-      return {
-        effects:
-          message.idle && model.outcome === "completed" && notices.length > 0
-            ? [{ notices, type: "send" }]
-            : [],
-        model: next,
-      };
-    }
+      return core.Event$Schedule(msg.idle);
+    case "wake":
+      return core.Event$Wake(msg.idle);
     case "cancel":
-      return {
-        effects: [{ type: "cancel" }],
-        model: { ...model, wake: "idle" },
-      };
+      return core.Event$Cancel();
   }
+};
+const notices = (items: Iterable<core.Notice$<Notice>>) =>
+  Array.from(items, value);
+const effect = (item: core.Effect$<Notice>): NoticeEffect => {
+  if (core.Effect$isArchive(item)) {
+    const n = core.Effect$Archive$0<Notice>(item);
+    return { notices: [value(n)], type: "archive" };
+  }
+  if (core.Effect$isSend(item)) {
+    const batch = core.Effect$Send$0<Notice>(item);
+    return { notices: notices(batch), type: "send" };
+  }
+  if (core.Effect$isContinue(item)) {
+    const batch = core.Effect$Continue$0<Notice>(item);
+    return { notices: notices(batch), type: "continue" };
+  }
+  return { type: core.Effect$isScheduleWake(item) ? "schedule" : "cancel" };
+};
+export const initialNoticeModel = () => {
+  const model = core.initial();
+  return output(model);
+};
+export const pendingNotices = (model: NoticeModel): readonly Notice[] => {
+  const current = input(model);
+  const sources = core.Model$Model$sources(current);
+  const items = core.pending(sources);
+  return notices(items);
+};
+export const workingIds = (
+  outcome: NoticeModel["outcome"],
+  items: readonly Notice[],
+) => {
+  const reports = items.map(report);
+  const batch = toList(reports);
+  const ids = core.working(outcomes[outcome], batch);
+  return Array.from(ids);
+};
+export const updateNotice = (
+  model: NoticeModel,
+  msg: NoticeMsg,
+): NoticeTransition => {
+  const current = input(model);
+  const message = event(msg);
+  const next = core.update(current, message);
+  const effects = core.Transition$Transition$effects(next);
+  const updated = core.Transition$Transition$model(next);
+  return { effects: Array.from(effects, effect), model: output(updated) };
 };

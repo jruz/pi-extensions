@@ -1,3 +1,5 @@
+import * as core from "../../gleam/build/dev/javascript/activity/shared_activity.mjs";
+import { forwarder } from "./activity-forwarder.ts";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 
@@ -44,21 +46,16 @@ export type ActivityBus = Readonly<{
 export const publishActivity =
   (bus: ActivityBus): ActivitySink =>
   (update) => {
-    bus.emit("activity:update", update);
+    bus.emit(core.channel, update);
   };
 
 export const createActivityPublisher = (publish: ActivitySink) => {
   const source = randomUUID();
-  const lifecycle: { phase: "open" | "closed" } = { phase: "open" };
+  const { close, send } = forwarder(publish, [source]);
   return {
-    close: () => {
-      if (lifecycle.phase === "closed") return;
-      lifecycle.phase = "closed";
-      publish({ source, type: "remove" });
-    },
+    close,
     replace: (activities: readonly Activity[], outcome?: ActivityOutcome) => {
-      if (lifecycle.phase === "closed") return;
-      publish({ activities, outcome, source, type: "replace" });
+      send({ activities, outcome, source, type: "replace" });
     },
   };
 };

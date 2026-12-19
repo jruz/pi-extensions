@@ -1,14 +1,8 @@
 import type { z } from "zod";
-import {
-  readUsage,
-  usageCachePaths,
-  type CachedUsage,
-  type UsageSource,
-} from "./usage-cache.ts";
+import { readUsage, usageCachePaths, type UsageSource } from "./usage-cache.ts";
 import { usageFailureMessage } from "./usage-service-request.ts";
 
-const USAGE_TTL_MS = 30_000;
-const CREDENTIAL_CHECK_MS = 30_000;
+import * as core from "../../gleam/build/dev/javascript/activity/shared_usage.mjs";
 
 export type UsageState<T> =
   | Readonly<{ status: "loading" }>
@@ -23,14 +17,6 @@ type UsageSubscription<T> = Readonly<{
   reportError: (error: unknown) => void;
 }>;
 
-const displayState = <T>(usage: CachedUsage<T>): UsageState<T> | undefined => {
-  if (usage.value !== undefined)
-    return { stale: usage.rateLimited, status: "success", value: usage.value };
-  if (usage.error !== undefined || usage.rateLimited)
-    return { status: "error" };
-  return undefined;
-};
-
 export const subscribeUsage = <T>({
   onSnapshot,
   reportError,
@@ -40,34 +26,42 @@ export const subscribeUsage = <T>({
 }: UsageSubscription<T>): (() => void) => {
   const controller = new AbortController();
   const { signal } = controller;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let identity: string | undefined;
-  let localFailure: string | undefined;
-
-  const publish = (snapshot: UsageState<T>): void => {
-    if (!signal.aborted) onSnapshot(snapshot);
-  };
-  const reportLocalFailure = (operation: string, message: string): void => {
+  const state: {
+    timer?: ReturnType<typeof setTimeout>;
+    session: core.Session$;
+  } = { session: core.Session$Initial() };
+  const dispatch = (event: core.Event$, value?: T) => {
     if (signal.aborted) return;
-    if (localFailure !== operation) reportFailure(operation, message);
-    localFailure = operation;
-    identity = undefined;
-    publish({ status: "error" });
+    const next = core.update(state.session, event);
+    state.session = core.Transition$Transition$session(next);
+    const effect = core.Transition$Transition$effect(next);
+    const snapshot = core.Transition$Transition$snapshot(next);
+    if (core.Effect$isReport(effect)) {
+      const operation = core.Effect$Report$operation(effect);
+      const reason = core.Effect$Report$reason(effect);
+      reportFailure(operation, reason);
+      if (controller.signal.aborted) return;
+    }
+    if (core.Snapshot$isLoading(snapshot)) onSnapshot({ status: "loading" });
+    if (core.Snapshot$isErrorState(snapshot)) onSnapshot({ status: "error" });
+    if (core.Snapshot$isSuccess(snapshot) && value !== undefined)
+      onSnapshot({
+        stale: core.Snapshot$Success$stale(snapshot),
+        status: "success",
+        value,
+      });
   };
   const refresh = async (): Promise<number> => {
     const source = await resolveSource();
     if (signal.aborted) return Infinity;
     if (source === undefined) {
-      reportLocalFailure("resolve", "usage credentials unavailable");
+      const missing = core.Event$NoCredentials();
+      dispatch(missing);
       return Infinity;
     }
     const nextIdentity = usageCachePaths(source.identity).cache;
-    if (
-      identity !== nextIdentity &&
-      (identity !== undefined || localFailure !== undefined)
-    )
-      publish({ status: "loading" });
-    identity = nextIdentity;
+    const resolved = core.Event$Resolved(nextIdentity);
+    dispatch(resolved);
     const result = await readUsage({
       onFailure: (failure) => {
         const message = usageFailureMessage(failure);
@@ -76,11 +70,14 @@ export const subscribeUsage = <T>({
       schema,
       signal,
       source,
-      ttlMs: source.ttlMs === undefined ? USAGE_TTL_MS : source.ttlMs,
+      ttlMs: source.ttlMs === undefined ? core.ttl : source.ttlMs,
     });
-    localFailure = undefined;
-    const snapshot = displayState(result);
-    if (snapshot !== undefined) publish(snapshot);
+    const received = core.Event$Received(
+      result.value !== undefined,
+      result.rateLimited,
+      result.error !== undefined,
+    );
+    dispatch(received, result.value);
     return result.refreshAt;
   };
   const poll = async (): Promise<void> => {
@@ -88,22 +85,22 @@ export const subscribeUsage = <T>({
     try {
       nextRefreshAt = await refresh();
     } catch {
-      reportLocalFailure("refresh", "unable to resolve or read usage");
+      const failed = core.Event$ReadFailed();
+      dispatch(failed);
     }
     if (signal.aborted) return;
-    const remaining = Math.ceil(nextRefreshAt - Date.now());
-    const untilRefresh = Math.max(0, remaining);
-    const delay = Math.min(CREDENTIAL_CHECK_MS, untilRefresh);
-    timer = setTimeout(run, delay);
+    const now = Date.now();
+    const delay = core.delay(nextRefreshAt, now);
+    state.timer = setTimeout(run, delay);
   };
 
   const run = (): void => {
     poll().catch(reportError);
   };
-  publish({ status: "loading" });
+  onSnapshot({ status: "loading" });
   run();
   return () => {
     controller.abort();
-    clearTimeout(timer);
+    clearTimeout(state.timer);
   };
 };

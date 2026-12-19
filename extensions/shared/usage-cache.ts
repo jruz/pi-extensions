@@ -15,8 +15,11 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { z } from "zod";
 
-const LOCK_TTL_MS = 30 * 1000;
-const LOCK_RETRY_MS = 1000;
+import * as core from "../../gleam/build/dev/javascript/activity/shared_usage.mjs";
+import {
+  Result$Ok,
+  Result$Error,
+} from "../../gleam/build/dev/javascript/prelude.mjs";
 
 export type UsageFetchFailure =
   | Readonly<{ code: "rate-limited"; retryAt: number }>
@@ -104,45 +107,61 @@ export const usageCachePaths = (
   return { cache, lock: `${cache}.lock` };
 };
 
-const parseHttpDate = (header: string): number | undefined => {
-  const date = Date.parse(header);
-  return Number.isNaN(date) ? undefined : date;
-};
-
-const parseRetryAfter = (header: string, now: number): number | undefined => {
+const parseRetryAfter = (header: string, now: number): number => {
   if (/^\d+$/u.test(header)) {
-    const retryAt = now + Number(header) * 1000;
-    return retryAt <= 8.64e15 ? retryAt : undefined;
+    const seconds = Number(header);
+    return core.after_seconds(now, seconds);
   }
   const asctime =
     /^[A-Z][a-z]{2} [A-Z][a-z]{2} [ \d]\d \d{2}:\d{2}:\d{2} \d{4}$/u;
-  if (asctime.test(header)) return parseHttpDate(`${header} GMT`);
-  if (!header.endsWith(" GMT")) return undefined;
+  if (asctime.test(header)) return Date.parse(`${header} GMT`);
+  if (!header.endsWith(" GMT")) return now;
   const rfc850 = /-([0-9]{2})(?= \d{2}:\d{2}:\d{2} GMT$)/u;
   const shortYear = rfc850.exec(header)?.[1];
-  if (shortYear === undefined) return parseHttpDate(header);
+  if (shortYear === undefined) return Date.parse(header);
   const future = new Date(now);
   const futureYear = future.getUTCFullYear() + 50;
   const cutoff = future.setUTCFullYear(futureYear);
-  const year = Math.floor(futureYear / 100) * 100 + Number(shortYear);
-  const expanded = header.replace(rfc850, `-${year}`);
-  const date = parseHttpDate(expanded);
-  if (date === undefined || date <= cutoff) return date;
-  const previousCentury = header.replace(rfc850, `-${year - 100}`);
-  return parseHttpDate(previousCentury);
+  const short = Number(shortYear);
+  return core.short_year(futureYear, short, cutoff, (year) => {
+    const expanded = header.replace(rfc850, `-${year}`);
+    return Date.parse(expanded);
+  });
 };
 
+const responseFailure = (response: Response) =>
+  core.http(response.status, () => {
+    const now = Date.now();
+    const header = response.headers.get("retry-after");
+    if (header === null) return now;
+    const trimmed = header.trim();
+    const date = parseRetryAfter(trimmed, now);
+    return core.retry_at(now, date);
+  });
 export const rateLimitFailure = (
   response: Response,
 ): UsageFetchFailure | undefined => {
-  if (response.status !== 429) return undefined;
-  const header = response.headers.get("retry-after");
-  const now = Date.now();
-  const trimmed = header === null ? undefined : header.trim();
-  const parsed =
-    trimmed === undefined ? undefined : parseRetryAfter(trimmed, now);
-  const retryAt = parsed === undefined || parsed <= now ? now : parsed;
-  return { code: "rate-limited", retryAt };
+  const failure = responseFailure(response);
+  return core.Failure$isLimited(failure)
+    ? { code: "rate-limited", retryAt: core.Failure$Limited$until(failure) }
+    : undefined;
+};
+
+export const failureEvent = (error: UsageFetchFailure) => {
+  switch (error.code) {
+    case "rate-limited":
+      return core.Failure$Limited(error.retryAt);
+    case "http":
+      return core.Failure$Http(error.status);
+    case "unauthorized":
+      return core.Failure$Unauthorized();
+    case "timeout":
+      return core.Failure$Timeout();
+    case "transport":
+      return core.Failure$Transport();
+    case "invalid-response":
+      return core.Failure$Invalid();
+  }
 };
 
 const parseEntry = <T>(data: unknown, schema: z.ZodType<T>): Entry<T> => {
@@ -247,7 +266,8 @@ const isReclaimable = async (
   if (pid.success) return !isProcessAlive(pid.data);
   const owned = resolve(path, marker);
   const stats = await readLockStats(owned);
-  return stats === undefined || Date.now() - stats.mtimeMs > LOCK_TTL_MS;
+  const now = Date.now();
+  return stats === undefined || core.expired(now, stats.mtimeMs);
 };
 
 const clearExpiredLock = async (path: string): Promise<boolean> => {
@@ -280,62 +300,79 @@ const acquireLock = async (path: string): Promise<string | undefined> => {
   return undefined;
 };
 
+const decision = (previous: FailureDecision | undefined) => {
+  switch (previous?.code) {
+    case "unauthorized":
+      return core.Decision$Denied();
+    case "backoff":
+      return core.Decision$Backoff(previous.failures, previous.retryAt);
+    case "rate-limited":
+      return core.Decision$Rate(
+        previous.failures === undefined ? 1 : previous.failures,
+        previous.retryAt,
+      );
+    case undefined:
+      return core.Decision$Ready();
+  }
+};
 const settledUsage = <T>(
   entry: Entry<T> | undefined,
   ttlMs: number,
 ): CachedUsage<T> | undefined => {
+  const snapshot = entry?.snapshot;
+  const prior = decision(entry?.decision);
   const now = Date.now();
-  const value = entry?.snapshot?.value;
-  const decision = entry?.decision;
-  if (decision?.code === "unauthorized")
+  const fetched =
+    snapshot === undefined
+      ? Result$Error<number, undefined>(undefined)
+      : Result$Ok<number, undefined>(snapshot.fetchedAt);
+  const read = core.settle(prior, now, fetched, ttlMs);
+  if (core.Read$isFetch(read)) return undefined;
+  if (core.Read$isBlocked(read))
     return {
       error: "unauthorized",
       rateLimited: false,
       refreshAt: Infinity,
       value: undefined,
     };
-  if (decision !== undefined) {
-    if (decision.retryAt <= now) return undefined;
-    if (decision.code === "rate-limited")
-      return { rateLimited: true, refreshAt: decision.retryAt, value };
+  if (core.Read$isUnavailable(read))
     return {
       error: "backoff",
       rateLimited: false,
-      refreshAt: decision.retryAt,
+      refreshAt: core.Read$Unavailable$at(read),
       value: undefined,
     };
-  }
-  const fetchedAt = entry?.snapshot?.fetchedAt;
-  if (fetchedAt !== undefined && now - fetchedAt < ttlMs)
-    return { rateLimited: false, refreshAt: fetchedAt + ttlMs, value };
-  return undefined;
+  return {
+    rateLimited: core.Read$isStale(read),
+    refreshAt: core.Read$isStale(read)
+      ? core.Read$Stale$at(read)
+      : core.Read$Fresh$at(read),
+    value: snapshot?.value,
+  };
 };
 
 const failureDecision = (
-  failure: UsageFetchFailure,
+  error: UsageFetchFailure,
   previous: FailureDecision | undefined,
 ): FailureDecision => {
-  if (failure.code === "unauthorized") return failure;
-  if (failure.code === "rate-limited") {
-    const previousFailures = (() => {
-      if (previous?.code !== "rate-limited") return 0;
-      return previous.failures === undefined ? 1 : previous.failures;
-    })();
-    const failures = previousFailures + 1;
-    const delay = Math.min(900_000, 180_000 * 2 ** (failures - 1));
+  const prior = decision(previous);
+  const failure = failureEvent(error);
+  const now = Date.now();
+  const jitter = Math.random();
+  const next = core.failure(prior, failure, now, jitter);
+  if (core.Decision$isRate(next))
     return {
       code: "rate-limited",
-      failures,
-      retryAt: Math.max(failure.retryAt, Date.now() + delay),
+      failures: core.Decision$Rate$count(next),
+      retryAt: core.Decision$Rate$retry(next),
     };
-  }
-  const failures =
-    previous?.code === "backoff" ? Math.min(5, previous.failures + 1) : 1;
-  const delay = Math.min(
-    300_000,
-    30_000 * 2 ** (failures - 1) * (1 + Math.random() / 10),
-  );
-  return { code: "backoff", failures, retryAt: Date.now() + delay };
+  if (core.Decision$isBackoff(next))
+    return {
+      code: "backoff",
+      failures: core.Decision$Backoff$count(next),
+      retryAt: core.Decision$Backoff$retry(next),
+    };
+  return { code: "unauthorized" };
 };
 
 const fetchIntoCache = async <T>(
@@ -414,7 +451,7 @@ export const readUsage = async <T>(
     signal.throwIfAborted();
     return {
       rateLimited: false,
-      refreshAt: Date.now() + LOCK_RETRY_MS,
+      refreshAt: Date.now() + core.lock_retry,
       value: undefined,
     };
   }

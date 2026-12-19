@@ -1,30 +1,43 @@
+import * as core from "../../gleam/build/dev/javascript/activity/shared.mjs";
+import {
+  Result$Ok,
+  Result$Error,
+} from "../../gleam/build/dev/javascript/prelude.mjs";
 import { z } from "zod";
-
-export const visibilityEvent = "tools:visibility";
+export const visibilityEvent = core.visibility_event;
 export const visibilityLevel = z.literal([0, 1, 2]);
-
 const keySchema = z.string();
 const valueSchema = z.unknown();
 const fields = z.record(keySchema, valueSchema);
-const keys = ["command", "path", "query", "url", "action", "name", "id"];
 export const argumentLabel = (args: unknown): string => {
   const parsed = fields.safeParse(args);
   if (!parsed.success) return typeof args === "string" ? args : "";
-  const values = keys.map((key) => parsed.data[key]);
-  const label = values.find((value) => typeof value === "string");
-  return label === undefined ? "" : label;
+  return core.argument(core.label_keys, (key) => {
+    const value = parsed.data[key];
+    return typeof value === "string"
+      ? Result$Ok(value)
+      : Result$Error(undefined);
+  });
 };
-
-export const previewLabel = (preview: string) => {
-  if (!preview.startsWith("{")) return preview;
-  try {
-    const args: unknown = JSON.parse(preview);
-    return argumentLabel(args);
-  } catch (error) {
-    if (!(error instanceof SyntaxError)) throw error;
-    const match = /"(?:command|path|query|url|action)"\s*:\s*"([^"]*)/u.exec(
-      preview,
-    );
-    return match?.[1] === undefined ? "" : match[1];
-  }
-};
+export const previewLabel = (preview: string) =>
+  core.preview(
+    preview,
+    (value) => {
+      try {
+        const args: unknown = JSON.parse(value);
+        const label = argumentLabel(args);
+        return Result$Ok(label);
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        return Result$Error(undefined);
+      }
+    },
+    (value, keys) => {
+      const pattern = new RegExp(
+        `"(?:${Array.from(keys).join("|")})"\\s*:\\s*"([^"]*)`,
+        "u",
+      );
+      const match = pattern.exec(value)?.[1];
+      return match === undefined ? "" : match;
+    },
+  );

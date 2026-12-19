@@ -1,81 +1,73 @@
+import * as core from "../../gleam/build/dev/javascript/activity/shared_hooks.mjs";
 import type {
-  HookStatusContext,
   HookStatus,
+  HookStatusContext,
   Schedule,
   Cancel,
 } from "./agent-hooks-status.types.ts";
-
 export type { HookStatus } from "./agent-hooks-status.types.ts";
-
-const HOOK_STATUS_KEY = "agent-hooks";
-const HOOK_STATUS_DURATION_MS = 3000;
-
 export const createHookStatus = <Timer>(
   schedule: Schedule<Timer>,
   cancel: Cancel<Timer>,
 ): HookStatus => {
-  let timer: Timer | undefined;
-  let generation = 0;
-  let active = false;
-
-  const clearTimer = (): void => {
-    if (timer !== undefined) cancel(timer);
-    timer = undefined;
+  const state: { session: core.Session$; timer?: Timer } = {
+    session: core.Session$Session(0, false),
   };
-
-  const isSessionActive = (candidate: number): boolean =>
-    active && candidate === generation;
-
-  const startSession = (ctx: HookStatusContext): void => {
-    clearTimer();
-    generation += 1;
-    active = true;
-    ctx.ui.setStatus(HOOK_STATUS_KEY, "");
+  const dispatch = (event: core.Event$, ctx?: HookStatusContext): void => {
+    const [session, effect] = core.update(state.session, event);
+    state.session = session;
+    if (core.Effect$isIgnore(effect)) return;
+    if (state.timer !== undefined && !core.Event$isExpire(event))
+      cancel(state.timer);
+    delete state.timer;
+    if (ctx === undefined) return;
+    if (!core.Effect$isDisplay(effect)) {
+      ctx.ui.setStatus(core.key, "");
+      return;
+    }
+    const status = core.Effect$Display$1(effect);
+    const pending = core.Status$isPending(status);
+    const resultColor = core.Status$isSuccess(status) ? "success" : "error";
+    const color = pending ? "warning" : resultColor;
+    const symbol = core.Effect$Display$2(effect);
+    const label =
+      core.Effect$Display$0(effect) + ctx.ui.theme.fg(color, symbol);
+    ctx.ui.setStatus(core.key, label);
+    if (pending) return;
+    const id = core.Session$Session$generation(session);
+    const expire = core.Event$Expire(id);
+    state.timer = schedule(() => {
+      dispatch(expire, ctx);
+    }, core.duration);
   };
-
-  const stopSession = (): void => {
-    clearTimer();
-    generation += 1;
-    active = false;
-  };
-
-  const showPending = (
+  const show = (
     ctx: HookStatusContext,
-    candidate: number,
+    id: number,
     name: string,
-  ): void => {
-    if (!isSessionActive(candidate)) return;
-    clearTimer();
-    const symbol = ctx.ui.theme.fg("warning", "●");
-    ctx.ui.setStatus(HOOK_STATUS_KEY, `${name} ${symbol}`);
+    status: core.Status$,
+  ) => {
+    const event = core.Event$Show(id, name, status);
+    dispatch(event, ctx);
   };
-
-  const showResult = (
-    ctx: HookStatusContext,
-    candidate: number,
-    name: string,
-    status: "success" | "failure",
-  ): void => {
-    if (!isSessionActive(candidate)) return;
-    clearTimer();
-    const symbol =
-      status === "success"
-        ? ctx.ui.theme.fg("success", "✓")
-        : ctx.ui.theme.fg("error", "✗");
-    ctx.ui.setStatus(HOOK_STATUS_KEY, `${name} ${symbol}`);
-    timer = schedule(() => {
-      if (!isSessionActive(candidate)) return;
-      timer = undefined;
-      ctx.ui.setStatus(HOOK_STATUS_KEY, "");
-    }, HOOK_STATUS_DURATION_MS);
-  };
-
+  const start = core.Event$Start();
+  const shutdown = core.Event$Shutdown();
+  const pending = core.Status$Pending();
   return {
-    currentGeneration: () => generation,
-    isSessionActive,
-    showPending,
-    showResult,
-    startSession,
-    stopSession,
+    currentGeneration: () => core.Session$Session$generation(state.session),
+    isSessionActive: (id) => core.active(state.session, id),
+    showPending: (ctx, id, name) => {
+      show(ctx, id, name, pending);
+    },
+    showResult: (ctx, id, name, status) => {
+      const result =
+        status === "success" ? core.Status$Success() : core.Status$Failure();
+      show(ctx, id, name, result);
+    },
+    startSession: (ctx) => {
+      dispatch(start, ctx);
+    },
+    stopSession: () => {
+      dispatch(shutdown);
+    },
   };
 };

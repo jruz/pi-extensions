@@ -1,25 +1,23 @@
 import type { z } from "zod";
 import {
+  failureEvent,
   rateLimitFailure,
   type UsageFetchFailure,
   type UsageFetchResult,
 } from "./usage-cache.ts";
 
+import * as core from "../../gleam/build/dev/javascript/activity/shared_usage.mjs";
+
 export const usageFailureMessage = (failure: UsageFetchFailure): string => {
-  switch (failure.code) {
-    case "unauthorized":
-      return "request failed: HTTP 401";
-    case "http":
-      return `request failed: HTTP ${failure.status}`;
-    case "rate-limited":
-      return `request rate limited until ${new Date(failure.retryAt).toISOString()}`;
-    case "timeout":
-      return "request timed out";
-    case "transport":
-      return "request transport failed";
-    case "invalid-response":
-      return "response is invalid";
-  }
+  const event = failureEvent(failure);
+  return core.message(event, (at) => new Date(at).toISOString());
+};
+const requestError = (failure: core.Failure$): UsageFetchFailure => {
+  if (core.Failure$isUnauthorized(failure)) return { code: "unauthorized" };
+  if (core.Failure$isHttp(failure))
+    return { code: "http", status: core.Failure$Http$0(failure) };
+  if (core.Failure$isInvalid(failure)) return { code: "invalid-response" };
+  return { code: core.Failure$isTimeout(failure) ? "timeout" : "transport" };
 };
 
 const readResponse = async <T>(
@@ -27,11 +25,10 @@ const readResponse = async <T>(
   schema: z.ZodType<T>,
 ): Promise<UsageFetchResult<T>> => {
   if (!response.ok) {
-    if (response.status === 401)
-      return { error: { code: "unauthorized" }, success: false };
-    const rateLimit = rateLimitFailure(response);
-    if (rateLimit !== undefined) return { error: rateLimit, success: false };
-    return { error: { code: "http", status: response.status }, success: false };
+    const limited = rateLimitFailure(response);
+    if (limited !== undefined) return { error: limited, success: false };
+    const failure = core.http_error(response.status);
+    return { error: requestError(failure), success: false };
   }
   const body: unknown = await response.json();
   const parsed = schema.safeParse(body);
@@ -39,24 +36,26 @@ const readResponse = async <T>(
   return { error: { code: "invalid-response" }, success: false };
 };
 
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-const MAX_REDIRECTS = 5;
-
 const fetchSameOrigin = async (
   url: URL,
   init: Readonly<RequestInit>,
   redirectsLeft: number,
 ): Promise<Response | undefined> => {
   const response = await fetch(url.href, init);
-  if (!REDIRECT_STATUSES.has(response.status)) return response;
+  if (!core.redirect(response.status)) return response;
   await response.body?.cancel();
   const location = response.headers.get("location");
-  if (redirectsLeft === 0 || location === null) return undefined;
+  if (location === null) return undefined;
   const next = URL.parse(location, url.href);
   if (
     next === null ||
-    next.protocol !== url.protocol ||
-    next.origin !== url.origin
+    !core.allowed(
+      redirectsLeft,
+      url.protocol,
+      url.origin,
+      next.protocol,
+      next.origin,
+    )
   )
     return undefined;
   return fetchSameOrigin(next, init, redirectsLeft - 1);
@@ -82,7 +81,7 @@ export const requestUsage = async <T>(
       redirect: "manual" as const,
       signal: requestSignal,
     };
-    const maxRedirects = redirect === "error" ? 0 : MAX_REDIRECTS;
+    const maxRedirects = core.redirects(redirect === "error");
     const response = await fetchSameOrigin(new URL(url), init, maxRedirects);
     requestSignal.throwIfAborted();
     if (response === undefined)
@@ -92,9 +91,10 @@ export const requestUsage = async <T>(
     return result;
   } catch (error) {
     signal?.throwIfAborted();
-    if (timeout.aborted) return { error: { code: "timeout" }, success: false };
-    const code =
-      error instanceof SyntaxError ? "invalid-response" : "transport";
-    return { error: { code }, success: false };
+    const failure = core.exception(
+      timeout.aborted,
+      error instanceof SyntaxError,
+    );
+    return { error: requestError(failure), success: false };
   }
 };
