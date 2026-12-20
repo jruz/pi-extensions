@@ -1,1 +1,1 @@
-export { default } from "./channels.ts";
+export { default } from "../pi/codex-models/channels.ts";

@@ -1,1 +1,1 @@
-export { registerAgentHooks as default } from "./agent-hooks/channels.ts";
+export { registerAgentHooks as default } from "./pi/agent-hooks/channels.ts";

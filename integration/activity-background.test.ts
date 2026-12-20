@@ -20,7 +20,7 @@ import {
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createActivityRegistry } from "../extensions/activity-status/model.ts";
-import { registerActivitySource } from "../extensions/activity-status/source.ts";
+import { registerActivitySource } from "../extensions/pi/activity-status/source.ts";
 import background from "../extensions/background/index.ts";
 import {
   activityUpdateSchema,

@@ -1,4 +1,4 @@
-export { default, sessionSpend } from "./status-line/channels.ts";
+export { default, sessionSpend } from "./pi/status-line/channels.ts";
 export {
   formatDuration,
   formatMoney,
@@ -13,4 +13,4 @@ export {
   renderColoredBar,
   formatDisplayPath,
 } from "./status-line/values.ts";
-export { renderPlanLine } from "./status-line/rendering.ts";
+export { renderPlanLine } from "./pi/status-line/rendering.ts";

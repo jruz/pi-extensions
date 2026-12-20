@@ -21,11 +21,11 @@ export default defineRule({
   create(context) {
     const path = context.filename.replaceAll("\\", "/");
     if (
-      path.endsWith("/extensions/shared/tool-card.ts") ||
+      path.endsWith("/extensions/pi/shared/tool-card.ts") ||
       path.endsWith(".test.ts")
     )
       return {};
-    const allowVisibility = path.endsWith("/extensions/tool-visibility.ts");
+    const allowVisibility = path.endsWith("/extensions/pi/tool-visibility.ts");
     return {
       MemberExpression(node) {
         const { property, computed } = node;
@@ -49,7 +49,7 @@ export default defineRule({
   meta: {
     messages: {
       boundary:
-        "Register transcript cards through extensions/shared/tool-card.ts.",
+        "Register transcript cards through extensions/pi/shared/tool-card.ts.",
     },
     schema: [],
     type: "problem",

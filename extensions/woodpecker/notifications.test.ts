@@ -1,5 +1,5 @@
 import { createEventBus } from "@earendil-works/pi-coding-agent";
-import { createWatchEffects } from "./effects.ts";
+import { createWatchEffects } from "../pi/woodpecker/effects.ts";
 import { describe, expect, it, vi } from "vitest";
 import { publishUpdates, type Notification } from "./notifications.ts";
 import type { RunCli } from "./diagnostics.ts";

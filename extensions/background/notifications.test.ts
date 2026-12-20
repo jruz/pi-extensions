@@ -17,15 +17,15 @@ import type {
   acknowledgeCardNotice,
   invalidateCardNotice,
   SendCardNotice,
-} from "../shared/tool-card.ts";
+} from "../pi/shared/tool-card.ts";
 
 const { acknowledge, invalidate, notice } = vi.hoisted(() => ({
   acknowledge: vi.fn<typeof acknowledgeCardNotice>(),
   invalidate: vi.fn<typeof invalidateCardNotice>(),
   notice: vi.fn<SendCardNotice>(),
 }));
-vi.mock("../shared/tool-card.ts", async (original) => ({
-  ...(await original<typeof import("../shared/tool-card.ts")>()),
+vi.mock("../pi/shared/tool-card.ts", async (original) => ({
+  ...(await original<typeof import("../pi/shared/tool-card.ts")>()),
   acknowledgeCardNotice: acknowledge,
   invalidateCardNotice: invalidate,
   registerCardNotice: () => notice,

@@ -24,7 +24,10 @@ import {
   type ActivityUpdate,
 } from "../shared/activity.ts";
 import { createActivityRegistry } from "./model.ts";
-import { registerActivitySource, registerChildActivity } from "./source.ts";
+import {
+  registerActivitySource,
+  registerChildActivity,
+} from "../pi/activity-status/source.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
 

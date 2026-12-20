@@ -1,1 +1,1 @@
-export { default } from "./claude/provider.ts";
+export { default } from "./pi/claude/provider.ts";

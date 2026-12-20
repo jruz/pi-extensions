@@ -37,13 +37,13 @@ import {
   it,
   vi,
 } from "vitest";
-import { writeBaseUrl } from "../extensions/deepseek/config.ts";
+import { writeBaseUrl } from "../extensions/pi/deepseek/config.ts";
 import statusLine from "../extensions/status-line.ts";
-import { subscribeFooterUsage } from "../extensions/status-line/usage.ts";
+import { subscribeFooterUsage } from "../extensions/pi/status-line/usage.ts";
 import {
   reportStatusError,
   statusWarningReporter,
-} from "../extensions/status-line/effects.ts";
+} from "../extensions/pi/status-line/effects.ts";
 import { usageCachePaths } from "../extensions/shared/usage-cache.ts";
 
 const home = await vi.hoisted(async () => {

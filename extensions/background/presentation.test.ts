@@ -5,7 +5,7 @@ import {
   renderNoticeCards,
   renderToolCards,
   type ToolCardTheme as BackgroundCardTheme,
-} from "../shared/tool-card-rendering.ts";
+} from "../pi/shared/tool-card-rendering.ts";
 
 const renderBackgroundResult = (
   ...[details, text, view, theme]: [

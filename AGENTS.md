@@ -35,7 +35,7 @@ Global Pi extensions, loaded explicitly from `~/dev/projects/agent-config/pi/set
 
 ## Tool cards
 
-- Use `registerCardTool` from `extensions/shared/tool-card.ts` for extension tools.
+- Use `registerCardTool` from `extensions/pi/shared/tool-card.ts` for extension tools.
 - Use `registerCardNotice` for notices that wake the agent.
 - Use `registerCardPreview` for transcript previews.
 - Provide a semantic state, a short status label, and plain-text details.

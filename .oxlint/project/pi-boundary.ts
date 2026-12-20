@@ -117,12 +117,12 @@ export default defineRule({
   meta: {
     messages: {
       adapter:
-        "Keep feature core SDK-free; dependencies must not reach declared adapters, composition facades, or Pi SDK packages.",
+        "Keep feature core SDK-free; dependencies must not reach extensions/pi/**, composition facades, or Pi SDK packages.",
       dynamic:
-        "Use literal module specifiers outside declared feature adapters so Pi dependencies can be checked.",
+        "Use literal module specifiers outside extensions/pi/** so Pi dependencies can be checked.",
       loader:
-        "Keep CommonJS loader capabilities inside declared feature adapters; do not extract require/module or depend on node:module.",
-      sdk: "Import Pi SDK packages only in declared feature adapters.",
+        "Keep CommonJS loader capabilities inside extensions/pi/**; do not extract require/module or depend on node:module.",
+      sdk: "Import Pi SDK packages only in extensions/pi/**.",
     },
     schema: [],
     type: "problem",

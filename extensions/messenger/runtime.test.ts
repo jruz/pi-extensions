@@ -1,4 +1,4 @@
-import { checkpointPages } from "./checkpoint.ts";
+import { checkpointPages } from "../pi/messenger/checkpoint.ts";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";

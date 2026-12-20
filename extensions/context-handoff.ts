@@ -1,1 +1,1 @@
-export { registerContextHandoff as default } from "./context-handoff/channels.ts";
+export { registerContextHandoff as default } from "./pi/context-handoff/channels.ts";

@@ -7,5 +7,6 @@ export default defineConfig({
       "integration/**/*.test.ts",
       ".oxlint/project/**/*.test.ts",
     ],
+    maxWorkers: 3,
   },
 });

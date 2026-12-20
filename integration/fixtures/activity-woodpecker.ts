@@ -5,7 +5,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import activityStatus from "../../extensions/activity-status/index.ts";
-import { registerWoodpecker } from "../../extensions/woodpecker/channels.ts";
+import { registerWoodpecker } from "../../extensions/pi/woodpecker/channels.ts";
 
 export default function fixture(pi: ExtensionAPI) {
   const server = { failed: false };

@@ -34,11 +34,11 @@ it("requires extension transcript cards to use the shared library", () => {
         },
         {
           code: "pi.registerTool(tool);",
-          filename: "/app/extensions/shared/tool-card.ts",
+          filename: "/app/extensions/pi/shared/tool-card.ts",
         },
         {
           code: "pi.registerToolRenderer(renderer);",
-          filename: "/app/extensions/tool-visibility.ts",
+          filename: "/app/extensions/pi/tool-visibility.ts",
         },
       ],
     });

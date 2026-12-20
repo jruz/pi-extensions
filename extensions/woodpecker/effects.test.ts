@@ -1,6 +1,6 @@
 import { createEventBus } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, it, vi } from "vitest";
-import { createWatchEffects } from "./effects.ts";
+import { createWatchEffects } from "../pi/woodpecker/effects.ts";
 
 afterEach(() => {
   vi.restoreAllMocks();

@@ -1,6 +1,9 @@
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import { logStatusError, reportStatusError } from "./effects.ts";
+import {
+  logStatusError,
+  reportStatusError,
+} from "../pi/status-line/effects.ts";
 
 vi.mock("node:fs/promises", () => ({
   appendFile: vi.fn<typeof appendFile>().mockResolvedValue(undefined),

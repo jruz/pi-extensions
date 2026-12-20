@@ -27,7 +27,7 @@ import {
   acknowledgeCardNotice,
   invalidateCardNotice,
   registerCardNotice,
-} from "./tool-card.ts";
+} from "../pi/shared/tool-card.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 10));

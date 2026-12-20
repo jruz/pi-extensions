@@ -1,7 +1,7 @@
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { describe, expect, test, vi } from "vitest";
-import { readContextBudget } from "./context-budget-effects.ts";
+import { readContextBudget } from "../pi/shared/context-budget-effects.ts";
 
 describe("context budget projection adapter", () => {
   test.each([

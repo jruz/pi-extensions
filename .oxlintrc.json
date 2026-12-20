@@ -29,7 +29,10 @@
       }
     },
     {
-      "files": ["extensions/background/**/*.ts"],
+      "files": [
+        "extensions/background/**/*.ts",
+        "extensions/pi/background/**/*.ts"
+      ],
       "rules": {
         "no-restricted-imports": [
           "error",
@@ -48,7 +51,7 @@
               {
                 "name": "@earendil-works/pi-tui",
                 "importNames": ["Box", "Spacer"],
-                "message": "Use extensions/shared/tool-card.ts for background card layout."
+                "message": "Use extensions/pi/shared/tool-card.ts for background card layout."
               }
             ]
           }

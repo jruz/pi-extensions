@@ -7,7 +7,7 @@ import {
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import * as codexProviders from "@earendil-works/pi-ai/providers/openai-codex";
 import { describe, expect, it, vi } from "vitest";
-import { createCodexProvider } from "../extensions/codex-models/provider.ts";
+import { createCodexProvider } from "../extensions/pi/codex-models/provider.ts";
 import {
   backendModel,
   catalogResponse as catalog,

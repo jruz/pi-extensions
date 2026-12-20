@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createWatchEffects } from "../../extensions/woodpecker/effects.ts";
+import { createWatchEffects } from "../../extensions/pi/woodpecker/effects.ts";
 
 export default (pi: ExtensionAPI): void => {
   pi.registerCommand("diagnostic-output", {

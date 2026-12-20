@@ -6,7 +6,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { createCodexProvider } from "../extensions/codex-models/provider.ts";
+import { createCodexProvider } from "../extensions/pi/codex-models/provider.ts";
 import {
   backendModel,
   catalogResponse,

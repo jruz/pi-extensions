@@ -1,7 +1,7 @@
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { z } from "zod";
-import { registerCardNotice } from "../../extensions/shared/tool-card.ts";
+import { registerCardNotice } from "../../extensions/pi/shared/tool-card.ts";
 
 const reportSchema = z
   .object({ detail: z.string(), title: z.string() })

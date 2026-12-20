@@ -7,7 +7,7 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { checkpointPages } from "../../extensions/messenger/checkpoint.ts";
+import { checkpointPages } from "../../extensions/pi/messenger/checkpoint.ts";
 import { createRuntime } from "../../extensions/messenger/runtime.ts";
 import { createTransport } from "../../extensions/messenger/transport.ts";
 

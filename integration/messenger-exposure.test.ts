@@ -1,4 +1,4 @@
-import { checkpointPages } from "../extensions/messenger/checkpoint.ts";
+import { checkpointPages } from "../extensions/pi/messenger/checkpoint.ts";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";

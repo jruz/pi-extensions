@@ -17,7 +17,7 @@ import {
   type ExtensionUIContext,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, it, vi } from "vitest";
-import codexModels from "../extensions/codex-models/channels.ts";
+import codexModels from "../extensions/pi/codex-models/channels.ts";
 import { logError } from "../extensions/shared/log.ts";
 import {
   catalogResponse,

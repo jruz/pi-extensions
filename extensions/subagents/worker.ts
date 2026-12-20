@@ -1,1 +1,1 @@
-export { openWorker } from "./worker-effects.ts";
+export { openWorker } from "../pi/subagents/worker-effects.ts";

@@ -4,7 +4,7 @@ import {
   renderNoticeCards,
   renderToolCards,
   type ToolCardTheme as CardTheme,
-} from "../shared/tool-card-rendering.ts";
+} from "../pi/shared/tool-card-rendering.ts";
 import {
   monitoringCard,
   notificationCards,

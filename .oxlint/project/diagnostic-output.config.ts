@@ -1,10 +1,10 @@
 export const reportingAdapters: readonly string[] = [
-  "agent-hooks/channels.ts",
-  "context-handoff/effects.ts",
-  "messenger/channels.ts",
+  "pi/agent-hooks/channels.ts",
+  "pi/context-handoff/effects.ts",
+  "pi/messenger/channels.ts",
   "shared/log.ts",
-  "status-line/effects.ts",
-  "status-line/usage.ts",
-  "subagents/effects.ts",
-  "woodpecker/effects.ts",
+  "pi/status-line/effects.ts",
+  "pi/status-line/usage.ts",
+  "pi/subagents/effects.ts",
+  "pi/woodpecker/effects.ts",
 ];

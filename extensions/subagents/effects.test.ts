@@ -11,8 +11,8 @@ import {
   type ExtensionUIContext,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, it, vi } from "vitest";
-import type { SendCardNotice } from "../shared/tool-card.ts";
-import { createParentEffects } from "./effects.ts";
+import type { SendCardNotice } from "../pi/shared/tool-card.ts";
+import { createParentEffects } from "../pi/subagents/effects.ts";
 
 afterEach(() => {
   vi.restoreAllMocks();
