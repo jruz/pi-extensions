@@ -19,4 +19,4 @@ test:
         --workdir /app/gleam/build/dev/javascript/activity \
         -- node \
         --input-type=module \
-        --eval 'import { main } from "./activity_test.mjs"; main()'
+        --eval 'import { main } from "./suite.mjs"; main()'

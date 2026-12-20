@@ -2,67 +2,70 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { toList } from "../../gleam/boundary/list.ts";
+import * as core from "../../gleam/build/dev/javascript/activity/cache_alert.mjs";
 
-import { init, update } from "../cache-alert/model.ts";
-
-const deadline = (ctx: ExtensionContext, model: ExtensionContext["model"]) => {
-  if (!model) return;
-  const last = ctx.sessionManager
-    .getBranch()
-    .findLast(
-      (entry) =>
-        entry.type === "message" &&
-        entry.message.role === "assistant" &&
-        entry.message.provider === model.provider &&
-        entry.message.model === model.id &&
-        ["stop", "length", "toolUse"].includes(entry.message.stopReason),
-    );
-  if (last?.type !== "message" || last.message.role !== "assistant") return;
-  const { usage, timestamp } = last.message;
-  return init({
-    cached: Boolean(usage.cacheRead || usage.cacheWrite),
-    provider: model.provider,
-    timestamp,
+const replies = (ctx: ExtensionContext) => {
+  const branch = ctx.sessionManager.getBranch();
+  const messages = branch.flatMap((entry) => {
+    if (entry.type !== "message" || entry.message.role !== "assistant")
+      return [];
+    const { provider, model, stopReason, usage, timestamp } = entry.message;
+    const cached = Boolean(usage.cacheRead || usage.cacheWrite);
+    return [core.Reply$Reply(provider, model, stopReason, cached, timestamp)];
   });
+  const newest = messages.toReversed();
+  return toList(newest);
 };
 
 export default function cacheAlert(pi: ExtensionAPI) {
   const timers = new Set<NodeJS.Timeout>();
-  const clear = (ctx: ExtensionContext) => {
-    timers.forEach((timer) => {
-      clearTimeout(timer);
-    });
-    timers.clear();
-    if (ctx.mode === "tui") ctx.ui.setWidget("cache-alert", undefined);
-  };
-
-  const refresh = (ctx: ExtensionContext, model = ctx.model) => {
-    clear(ctx);
-    if (ctx.mode !== "tui") return;
-    const end = deadline(ctx, model);
-    if (end === undefined) return;
-
-    const render = () => {
-      const now = Date.now();
-      const countdown = update(end, now);
-      if (countdown.state === "expired") {
-        ctx.ui.setWidget("cache-alert", [
-          ctx.ui.theme.fg("error", "Prompt cache expired!"),
-          ctx.ui.theme.fg("error", "run /reference to continue"),
-        ]);
+  const dispatch = (ctx: ExtensionContext, event: core.Event$) => {
+    const now = Date.now();
+    const effects = core.update(event, now);
+    [...effects].forEach((effect) => {
+      if (core.Effect$isClear(effect)) {
+        timers.forEach((timer) => {
+          clearTimeout(timer);
+        });
+        timers.clear();
+        if (ctx.mode === "tui") ctx.ui.setWidget("cache-alert", undefined);
         return;
       }
-      if (countdown.state === "warning") {
-        const warning = `Prompt cache may expire in ${countdown.minutes} min`;
-        ctx.ui.setWidget("cache-alert", [ctx.ui.theme.fg("warning", warning)]);
+      if (core.Effect$isSchedule(effect)) {
+        const deadline = core.Effect$Schedule$deadline(effect);
+        const delay = core.Effect$Schedule$delay(effect);
+        const tick = core.Event$Tick(deadline);
+        const timer = setTimeout(() => {
+          timers.delete(timer);
+          dispatch(ctx, tick);
+        }, delay);
+        timers.add(timer);
+        return;
       }
-      const timer = setTimeout(() => {
-        timers.delete(timer);
-        render();
-      }, countdown.delay);
-      timers.add(timer);
-    };
-    render();
+      if (core.Effect$isWarning(effect)) {
+        const warning = core.Effect$Warning$message(effect);
+        ctx.ui.setWidget("cache-alert", [ctx.ui.theme.fg("warning", warning)]);
+        return;
+      }
+      const message = core.Effect$Expired$message(effect);
+      const hint = core.Effect$Expired$hint(effect);
+      ctx.ui.setWidget("cache-alert", [
+        ctx.ui.theme.fg("error", message),
+        ctx.ui.theme.fg("error", hint),
+      ]);
+    });
+  };
+
+  const shutdown = core.Event$Shutdown();
+  const refresh = (ctx: ExtensionContext, model = ctx.model) => {
+    if (ctx.mode !== "tui" || !model) {
+      dispatch(ctx, shutdown);
+      return;
+    }
+    const history = replies(ctx);
+    const event = core.Event$Refresh(model.provider, model.id, history);
+    dispatch(ctx, event);
   };
 
   pi.on("session_start", (_, ctx) => {
@@ -75,12 +78,12 @@ export default function cacheAlert(pi: ExtensionAPI) {
     refresh(ctx, event.model);
   });
   pi.on("agent_start", (_, ctx) => {
-    clear(ctx);
+    dispatch(ctx, shutdown);
   });
   pi.on("agent_end", (_, ctx) => {
     refresh(ctx);
   });
   pi.on("session_shutdown", (_, ctx) => {
-    clear(ctx);
+    dispatch(ctx, shutdown);
   });
 }
