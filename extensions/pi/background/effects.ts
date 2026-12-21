@@ -3,10 +3,6 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import {
-  createActivityPublisher,
-  publishActivity,
-} from "../../shared/activity.ts";
-import {
   acknowledgeCardNotice,
   invalidateCardNotice,
   registerCardNotice,
@@ -41,13 +37,8 @@ export const createBackgroundEffects = (
   { mode, ui }: Pick<ExtensionContext, "mode" | "ui">,
   notices: ReturnType<typeof createBackgroundNotices>,
 ) => {
-  const publish = publishActivity(pi.events);
-  const activity = createActivityPublisher(publish);
   return {
     ...notices,
-    close: () => {
-      activity.close();
-    },
     count: (count: number) => {
       if (mode === "tui")
         ui.setStatus("background-jobs", count === 0 ? undefined : `${count}`);
@@ -57,11 +48,6 @@ export const createBackgroundEffects = (
     },
     pending: (effect: PendingEffect) => {
       pi.events.emit("background:pending", { count: effect.count });
-      const activities = effect.ids.map((id) => ({
-        id,
-        state: "working" as const,
-      }));
-      activity.replace(activities);
     },
   };
 };

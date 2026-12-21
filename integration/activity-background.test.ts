@@ -40,6 +40,7 @@ const heldCommand = (name: string) =>
 const createPi = async (directory: string) => {
   const registry = createActivityRegistry();
   const updates: ActivityUpdate[] = [];
+  const pending: number[] = [];
   const errors: ExtensionError[] = [];
   const api = Promise.withResolvers<ExtensionAPI>();
   const settingsManager = SettingsManager.inMemory({
@@ -55,6 +56,9 @@ const createPi = async (directory: string) => {
           const update = activityUpdateSchema.parse(value);
           updates.push(update);
           registry.send(update);
+        });
+        pi.events.on("background:pending", (value) => {
+          pending.push(z.object({ count: z.number() }).parse(value).count);
         });
         const publish = publishActivity(pi.events);
         registerActivitySource(pi, publish);
@@ -119,13 +123,21 @@ const createPi = async (directory: string) => {
     }
     expect(errors).toEqual([]);
   };
-  return { close, pi: await api.promise, registry, run, session, updates };
+  return {
+    close,
+    pending,
+    pi: await api.promise,
+    registry,
+    run,
+    session,
+    updates,
+  };
 };
 
 const latestSource = (updates: readonly ActivityUpdate[], source: string) =>
   updates.findLast((update) => update.source === source);
 
-it("keeps the second finite job working after parent settlement and the first completion", async () => {
+it("keeps finite jobs out of header activity while delivering both completions", async () => {
   const root = tmpdir();
   const prefix = join(root, "pi-activity-background-");
   const directory = await mkdtemp(prefix);
@@ -147,29 +159,23 @@ it("keeps the second finite job working after parent settlement and the first co
     await vi.waitFor(() => readFile(secondStartedPath));
     expect(test.session.isStreaming).toBe(false);
     const overlappingStatus = test.registry.status();
-    expect(overlappingStatus).toEqual({ state: "working" });
-    const snapshot = test.updates.findLast(
-      (update) =>
-        update.type === "replace" &&
-        update.activities.some(({ id }) => id === first),
+    expect(overlappingStatus).toEqual({ state: "done" });
+    const overlappingPending = test.pending.at(-1);
+    expect(overlappingPending).toBe(2);
+    const activityIds = test.updates.flatMap((update) =>
+      update.type === "replace" ? update.activities.map(({ id }) => id) : [],
     );
-    assert(snapshot?.type === "replace");
-    const activityIds = snapshot.activities.map(({ id }) => id);
-    expect(activityIds).toEqual([first, second]);
+    expect(activityIds).not.toContain(first);
+    expect(activityIds).not.toContain(second);
     const firstReleasePath = join(directory, "first.release");
     await writeFile(firstReleasePath, "");
+    await expect.poll(() => test.pending.at(-1), { timeout: 5000 }).toBe(1);
     await expect
-      .poll(() => latestSource(test.updates, snapshot.source), {
-        timeout: 5000,
-      })
-      .toMatchObject({
-        activities: [{ id: second, state: "working" }],
-        type: "replace",
-      });
-    const remainingJobStatus = test.registry.status();
-    expect(remainingJobStatus).toEqual({ state: "working" });
+      .poll(() => test.registry.status(), { timeout: 5000 })
+      .toEqual({ state: "done" });
     const secondReleasePath = join(directory, "second.release");
     await writeFile(secondReleasePath, "");
+    await expect.poll(() => test.pending.at(-1), { timeout: 5000 }).toBe(0);
     await expect
       .poll(() => test.registry.status(), { timeout: 5000 })
       .toEqual({ state: "done" });
@@ -215,7 +221,7 @@ it.each([{}, { notify_on_exit: false }])(
   15000,
 );
 
-it("removes a batch source on shutdown and restores its pending activity on reload", async () => {
+it("keeps batches out of header activity across reload while retaining completion delivery", async () => {
   const root = tmpdir();
   const prefix = join(root, "pi-activity-reload-");
   const directory = await mkdtemp(prefix);
@@ -230,23 +236,16 @@ it("removes a batch source on shutdown and restores its pending activity on relo
     } = batchStarted.parse(response);
     const batchStartedPath = join(directory, "batch.started");
     await vi.waitFor(() => readFile(batchStartedPath));
-    const before = test.updates.findLast(
-      (update) =>
-        update.type === "replace" &&
-        update.activities.some(({ id }) => id === jobId),
-    );
-    assert(before?.type === "replace");
+    const batchPending = test.pending.at(-1);
+    expect(batchPending).toBe(1);
     const pendingBatchStatus = test.registry.status();
-    expect(pendingBatchStatus).toEqual({ state: "working" });
+    expect(pendingBatchStatus).toEqual({ state: "done" });
     await test.session.extensionRunner.emit({
       reason: "reload",
       type: "session_shutdown",
     });
-    const removedSource = latestSource(test.updates, before.source);
-    expect(removedSource).toEqual({
-      source: before.source,
-      type: "remove",
-    });
+    const shutdownPending = test.pending.at(-1);
+    expect(shutdownPending).toBe(0);
     const shutdownStatus = test.registry.status();
     expect(shutdownStatus).toEqual({ state: "done" });
     await test.session.extensionRunner.emit({
@@ -254,16 +253,16 @@ it("removes a batch source on shutdown and restores its pending activity on relo
       type: "session_start",
     });
     const reloadedStatus = test.registry.status();
-    expect(reloadedStatus).toEqual({ state: "working" });
-    const after = test.updates.findLast(
-      (update) =>
-        update.type === "replace" &&
-        update.activities.some(({ id }) => id === jobId),
+    expect(reloadedStatus).toEqual({ state: "done" });
+    const reloadedPending = test.pending.at(-1);
+    expect(reloadedPending).toBe(1);
+    const activityIds = test.updates.flatMap((update) =>
+      update.type === "replace" ? update.activities.map(({ id }) => id) : [],
     );
-    assert(after?.type === "replace");
-    expect(after.source).not.toBe(before.source);
+    expect(activityIds).not.toContain(jobId);
     const batchReleasePath = join(directory, "batch.release");
     await writeFile(batchReleasePath, "");
+    await expect.poll(() => test.pending.at(-1), { timeout: 5000 }).toBe(0);
     await expect
       .poll(() => test.registry.status(), { timeout: 5000 })
       .toEqual({ state: "done" });
@@ -273,7 +272,7 @@ it("removes a batch source on shutdown and restores its pending activity on relo
   }
 }, 15000);
 
-it("forwards a real child worker's finite background activity through the parent bus", async () => {
+it("preserves real child worker activity without adding a background activity source", async () => {
   const root = tmpdir();
   const prefix = join(root, "pi-activity-child-");
   const directory = await mkdtemp(prefix);
@@ -318,7 +317,7 @@ it("forwards a real child worker's finite background activity through the parent
         : [],
     );
     const workingSources = new Set(sources);
-    expect(workingSources.size).toBeGreaterThanOrEqual(2);
+    expect(workingSources.size).toBe(1);
     const childReleasePath = join(directory, "child.release");
     await writeFile(childReleasePath, "");
     const result = await turn;

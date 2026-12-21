@@ -1,7 +1,69 @@
-import { resolve } from "node:path";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { withPiTmux } from "./fixtures/pi-tmux.ts";
+
+it("leaves Herdr done while the footer counts a running background job", async () => {
+  const root = tmpdir();
+  const prefix = join(root, "pi-background-header-");
+  const directory = await mkdtemp(prefix);
+  const log = join(directory, "terminal.log");
+  vi.stubEnv("PI_TUI_WRITE_LOG", log);
+  vi.stubEnv("PI_PROGRAM_STATUS", "0");
+  vi.stubEnv("HC_TERMINAL_ID", "test");
+  try {
+    await withPiTmux(
+      {
+        args: [
+          "--provider",
+          "probe",
+          "--model",
+          "probe",
+          "--extension",
+          "./extensions/background/index.ts",
+          "--extension",
+          "./extensions/activity-status/index.ts",
+          "--extension",
+          "./extensions/status-line.ts",
+          "--extension",
+          "./integration/fixtures/background/activity-tui.ts",
+        ],
+        cols: 120,
+        cwd: resolve(import.meta.dirname, ".."),
+        rows: 40,
+      },
+      async ({ capture, submit }) => {
+        await expect
+          .poll(() => capture(false), { timeout: 6000 })
+          .toContain("Press ctrl+o");
+        await submit("Start a background job");
+        await expect
+          .poll(() => capture(false), { timeout: 6000 })
+          .toContain("Background job running");
+        await expect
+          .poll(() => capture(false), { timeout: 6000 })
+          .toContain("Process: 1");
+        await expect
+          .poll(
+            async () => {
+              const output = await readFile(log, "utf8");
+              return output.split("\x1b]7501;").at(-1)?.split("\x1b\\")[0];
+            },
+            { timeout: 6000 },
+          )
+          .toContain("state=done");
+        const screen = await capture(false);
+        expect(screen).not.toContain("Working (esc to interrupt)");
+        expect(screen).not.toContain("Extension error");
+      },
+    );
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(directory, { force: true, recursive: true });
+  }
+}, 16000);
 
 const blankWidth = (row: string | undefined) => {
   if (row === undefined) return 0;

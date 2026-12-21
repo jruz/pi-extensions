@@ -69,7 +69,6 @@ export const registerBackground = (pi: ExtensionAPI) => {
   const session: {
     runtime?: Runtime;
     watcher?: ReturnType<typeof watchJobs>;
-    effects?: ReturnType<typeof createBackgroundEffects>;
   } = {};
   pi.on("session_start", async ({ reason }, ctx) => {
     const effects = createBackgroundEffects(pi, ctx, notices);
@@ -81,7 +80,6 @@ export const registerBackground = (pi: ExtensionAPI) => {
       effects.pending,
     );
     session.runtime = runtime;
-    session.effects = effects;
     runtime.pending.send({ type: "activated" });
     const watcher = watchJobs(runtime, effects);
     session.watcher = watcher;
@@ -92,14 +90,12 @@ export const registerBackground = (pi: ExtensionAPI) => {
       throw new Error(`background recovery failed: ${failures.join("; ")}`);
   });
   pi.on("session_shutdown", async ({ reason, targetSessionFile }, ctx) => {
-    const { runtime, watcher, effects } = session;
+    const { runtime, watcher } = session;
     delete session.runtime;
     delete session.watcher;
-    delete session.effects;
     watcher?.close();
     if (runtime === undefined) return;
     runtime.pending.send({ type: "deactivated" });
-    effects?.close();
     const file =
       reason === "reload"
         ? ctx.sessionManager.getSessionFile()
