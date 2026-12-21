@@ -48,7 +48,7 @@ export default function cacheAlert(pi: ExtensionAPI) {
       if (countdown.state === "expired") {
         ctx.ui.setWidget("cache-alert", [
           ctx.ui.theme.fg("error", "Prompt cache expired!"),
-          ctx.ui.theme.fg("error", "run /reference to continue"),
+          ctx.ui.theme.fg("error", "run /reference-this to continue"),
         ]);
         return;
       }

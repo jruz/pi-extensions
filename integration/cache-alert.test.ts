@@ -117,7 +117,7 @@ it.for([
     vi.advanceTimersByTime(300_000);
     const expired = runtime.alert();
     expect(expired).toMatch(
-      /Prompt cache expired!.*\n.*run \/reference to continue/,
+      /Prompt cache expired!.*\n.*run \/reference-this to continue/,
     );
     await runtime.runner.emit({ type: "agent_start" });
     const dismissed = runtime.alert();

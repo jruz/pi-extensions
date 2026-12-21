@@ -79,14 +79,17 @@ const start = async (
     });
     return { ...result, diagnostics: [], services };
   });
+  const sessionDir = join(directory, "sessions");
+  const sessionManager = SessionManager.create(directory, sessionDir);
   const runtime = await createAgentSessionRuntime(factory, {
     agentDir: directory,
     cwd: directory,
-    sessionManager: SessionManager.inMemory(directory),
+    sessionManager,
   });
   const errors = vi.fn<(error: ExtensionError) => void>();
   const shutdown = vi.fn<() => void>();
   const notify = vi.fn<ExtensionUIContext["notify"]>();
+  const select = vi.fn<ExtensionUIContext["select"]>();
   const rebind = async () => {
     await runtime.session.bindExtensions({
       commandContextActions: {
@@ -101,7 +104,11 @@ const start = async (
       mode,
       onError: errors,
       shutdownHandler: shutdown,
-      uiContext: { ...runtime.session.extensionRunner.getUIContext(), notify },
+      uiContext: {
+        ...runtime.session.extensionRunner.getUIContext(),
+        notify,
+        select,
+      },
     });
   };
   runtime.setRebindSession(rebind);
@@ -117,6 +124,7 @@ const start = async (
     faux,
     notify,
     runtime,
+    select,
     sessions,
     shutdown,
   };
@@ -168,7 +176,7 @@ it("references the outgoing session in a fresh conversation", async () => {
   const id = original.sessionManager.getSessionId();
   faux.setResponses([fauxAssistantMessage("old"), fauxAssistantMessage("new")]);
   await original.prompt("original request");
-  await original.prompt("/reference");
+  await original.prompt("/reference-this");
   expect(runtime.session).not.toBe(original);
   const messages = runtime.session.messages.filter(
     (message) => message.role === "user",
@@ -183,6 +191,146 @@ it("references the outgoing session in a fresh conversation", async () => {
     ],
     role: "user",
   });
+});
+
+const saveReferenceSession = (
+  directory: string,
+  sessionDir: string,
+  name: string,
+) => {
+  const session = SessionManager.create(directory, sessionDir);
+  session.appendMessage({
+    content: `Question about ${name}`,
+    role: "user",
+    timestamp: Date.now(),
+  });
+  const answer = fauxAssistantMessage(`Answer about ${name}`);
+  session.appendMessage(answer);
+  session.appendSessionInfo(name);
+  return session.getSessionId();
+};
+
+it("references a saved ID without replacing the current conversation", async () => {
+  const { directory, runtime, faux, select, errors } = await start(
+    [clear],
+    "tui",
+  );
+  const original = runtime.session;
+  const sessionDir = original.sessionManager.getSessionDir();
+  const id = saveReferenceSession(directory, sessionDir, "Saved reference");
+  faux.setResponses([
+    fauxAssistantMessage("old"),
+    fauxAssistantMessage("referenced"),
+  ]);
+  await original.prompt("current request");
+  await original.prompt(`/reference ${id}`);
+  await original.waitForIdle();
+  expect(runtime.session).toBe(original);
+  const messages = JSON.stringify(original.messages);
+  expect(messages).toContain("current request");
+  expect(messages).toContain(`agent-sessions read ${id} --jsonl`);
+  expect(select).not.toHaveBeenCalled();
+  expect(errors).not.toHaveBeenCalled();
+});
+
+it("offers saved project sessions and references the selection over RPC", async () => {
+  const { directory, runtime, faux, select, errors } = await start(
+    [clear],
+    "rpc",
+  );
+  const original = runtime.session;
+  const sessionDir = original.sessionManager.getSessionDir();
+  const id = saveReferenceSession(directory, sessionDir, "Picker reference");
+  const currentId = original.sessionManager.getSessionId();
+  select.mockImplementation((_title, options) => {
+    expect(options).toHaveLength(1);
+    expect(options[0]).toContain("Picker reference");
+    expect(options[0]).not.toContain(id);
+    expect(options[0]).not.toContain(currentId);
+    return Promise.resolve(options[0]);
+  });
+  faux.setResponses([
+    fauxAssistantMessage("old"),
+    fauxAssistantMessage("referenced"),
+  ]);
+  await original.prompt("current request");
+  await original.prompt("/reference");
+  await original.waitForIdle();
+  expect(runtime.session).toBe(original);
+  expect(select).toHaveBeenCalledOnce();
+  const messages = JSON.stringify(original.messages);
+  expect(messages).toContain(`agent-sessions read ${id} --jsonl`);
+  expect(errors).not.toHaveBeenCalled();
+});
+
+it("orders picker sessions by activity and labels unnamed sessions with their first message", async () => {
+  const { directory, runtime, select, errors } = await start([clear], "rpc");
+  const sessionDir = runtime.session.sessionManager.getSessionDir();
+  const seeds = [
+    { content: "Older question", name: "Older named session", timestamp: 1000 },
+    { content: "Newer unnamed question", name: undefined, timestamp: 2000 },
+  ];
+  seeds.forEach(({ content, name, timestamp }) => {
+    const saved = SessionManager.create(directory, sessionDir);
+    saved.appendMessage({ content, role: "user", timestamp });
+    const answer = fauxAssistantMessage("Saved answer");
+    saved.appendMessage({ ...answer, timestamp });
+    if (name !== undefined) saved.appendSessionInfo(name);
+  });
+  select.mockImplementation((_title, options) => {
+    expect(options).toHaveLength(2);
+    expect(options[0]).toContain("Newer unnamed question");
+    expect(options[1]).toContain("Older named session");
+    return Promise.resolve(undefined);
+  });
+  await runtime.session.prompt("/reference");
+  expect(select).toHaveBeenCalledOnce();
+  expect(runtime.session.messages).toHaveLength(0);
+  expect(errors).not.toHaveBeenCalled();
+});
+
+it("leaves the conversation unchanged when the picker is cancelled over RPC", async () => {
+  const { directory, runtime, faux, select, errors } = await start(
+    [clear],
+    "rpc",
+  );
+  const original = runtime.session;
+  const sessionDir = original.sessionManager.getSessionDir();
+  saveReferenceSession(directory, sessionDir, "Cancelled");
+  const response = fauxAssistantMessage("old");
+  faux.setResponses([response]);
+  await original.prompt("current request");
+  const messages = [...original.messages];
+  select.mockResolvedValue(undefined);
+  await original.prompt("/reference");
+  expect(select).toHaveBeenCalledOnce();
+  expect(runtime.session).toBe(original);
+  expect(original.messages).toEqual(messages);
+  expect(errors).not.toHaveBeenCalled();
+});
+
+it("reports an unknown session without sending a reference prompt", async () => {
+  const { runtime, notify, select, errors } = await start([clear], "tui");
+  const original = runtime.session;
+  await original.prompt("/reference unknown");
+  expect(notify).toHaveBeenCalledWith(
+    "Session not found in this project: unknown",
+    "error",
+  );
+  expect(select).not.toHaveBeenCalled();
+  expect(original.messages).toHaveLength(0);
+  expect(errors).not.toHaveBeenCalled();
+});
+
+it("reports an empty project without opening the picker", async () => {
+  const { runtime, notify, select, errors } = await start([clear], "tui");
+  await runtime.session.prompt("/reference");
+  expect(notify).toHaveBeenCalledWith(
+    "No other saved sessions in this project",
+    "info",
+  );
+  expect(select).not.toHaveBeenCalled();
+  expect(errors).not.toHaveBeenCalled();
 });
 
 describe("automatic context handoff", () => {
