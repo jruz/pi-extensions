@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   fauxProvider,
+  InMemoryModelsStore,
   type AssistantMessage,
   type Credential,
   type OAuthCredential,
@@ -201,7 +202,7 @@ const setup = async (provider = "faux", options: SetupOptions = {}) => {
   const modelRuntime = await ModelRuntime.create({
     authPath,
     modelsPath,
-    modelsStorePath: join(directory, "models-cache.json"),
+    modelsStore: new InMemoryModelsStore(),
     refreshOnCreate: false,
   });
   const faux = fauxProvider({
