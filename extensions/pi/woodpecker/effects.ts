@@ -7,10 +7,6 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { registerCardNotice } from "../shared/tool-card.ts";
 import { PI_LOG_DIRECTORY } from "../../shared/log-path.ts";
-import {
-  createActivityPublisher,
-  publishActivity,
-} from "../../shared/activity.ts";
 import { notificationSchema } from "../../woodpecker/notifications.ts";
 import {
   monitoringCard,
@@ -71,14 +67,14 @@ export const createWatchEffects =
   ): CreateWatchEffects =>
   (key, repo, controller) => {
     const loadingKey = `woodpecker-logs:${key}`;
-    const publish = publishActivity(pi.events);
-    const activity = createActivityPublisher(publish);
+    const watchKey = `woodpecker-watch:${key}`;
     const exec = pi.exec.bind(pi);
     const run = createCliRunner(exec, controller.signal);
     return {
       close: () => {
-        activity.close();
-        if (ctx.hasUI) ctx.ui.setStatus(loadingKey, undefined);
+        if (!ctx.hasUI) return;
+        ctx.ui.setStatus(watchKey, undefined);
+        ctx.ui.setStatus(loadingKey, undefined);
       },
       limit: limitNotification,
       loading: (active) => {
@@ -100,7 +96,7 @@ export const createWatchEffects =
       run,
       send: notify,
       start: () => {
-        activity.replace([{ id: key, state: "working" }]);
+        if (ctx.hasUI) ctx.ui.setStatus(watchKey, "1");
       },
     };
   };

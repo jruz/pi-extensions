@@ -303,10 +303,11 @@ export const renderFooter = (
       : `${theme.fg("muted", "Account:")} ${accountValue}`;
   const accountColumn = renderColumn(account, LEFT_COLUMN_WIDTH);
   const background = extensionStatuses.get("background-jobs");
-  const processCount =
-    background === undefined
-      ? activeNestedCallCount
-      : Number(background) + activeNestedCallCount;
+  const ciWatches = [...extensionStatuses.keys()].filter((key) =>
+    key.startsWith("woodpecker-watch:"),
+  ).length;
+  const backgroundCount = background === undefined ? 0 : Number(background);
+  const processCount = backgroundCount + activeNestedCallCount + ciWatches;
   const processLabel = theme.fg("muted", "Process:");
   const process =
     processCount === 0

@@ -54,7 +54,7 @@ it.each<keyof typeof endings | "quit">([
   "replace",
   "quit",
 ])(
-  "keeps idle CI subscriptions working until %s",
+  "counts idle CI subscriptions without keeping Herdr working until %s",
   async (action) => {
     const root = tmpdir();
     const prefix = join(root, "pi-activity-ci-");
@@ -75,6 +75,8 @@ it.each<keyof typeof endings | "quit">([
             "activity-ci",
             "--extension",
             "./integration/fixtures/activity-woodpecker.ts",
+            "--extension",
+            "./extensions/status-line.ts",
           ],
           cols: 120,
           cwd: resolve(import.meta.dirname, ".."),
@@ -88,16 +90,27 @@ it.each<keyof typeof endings | "quit">([
           await expect
             .poll(() => capture(false), { timeout: 6000 })
             .toContain("Watching both targets");
+          await expect
+            .poll(() => capture(false), { timeout: 6000 })
+            .toContain("Process: 2");
           await submit("Watch the first target again");
           await expect
             .poll(() => capture(false), { timeout: 6000 })
             .toContain("Duplicate watch checked");
+          const duplicateScreen = await capture(false);
+          expect(duplicateScreen).toContain("Process: 2");
           await submit("Stop the first watch");
           await expect
             .poll(() => capture(false), { timeout: 6000 })
             .toContain("First watch stopped");
-          const overlapping = await readStates(log);
-          expect(overlapping).toEqual(["idle", "working"]);
+          await expect
+            .poll(() => capture(false), { timeout: 6000 })
+            .toContain("Process: 1");
+          await expect
+            .poll(async () => (await readStates(log)).at(-1), {
+              timeout: 6000,
+            })
+            .toBe("done");
           const idleParent = await capture(false);
           expect(idleParent).not.toContain("Working (esc to interrupt)");
           if (action === "quit") return;
@@ -117,8 +130,9 @@ it.each<keyof typeof endings | "quit">([
             .toBe(ending.state);
           const settled = await readStates(log);
           const completions = settled.filter((state) => state === "done");
-          expect(completions).toHaveLength(ending.count);
+          expect(completions).toHaveLength(3 + ending.count);
           const screen = await capture(false);
+          expect(screen).not.toMatch(/Process: \d/u);
           expect(screen).not.toContain("Extension error");
         },
       );

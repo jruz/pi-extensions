@@ -1312,6 +1312,14 @@ describe("status line lifecycle", () => {
     expect(plainCombined).toMatch(/Process: 6$/u);
     expect(combinedWarningCount).toBe(true);
 
+    runtime.statuses.set("woodpecker-watch:owner/repo:main", "1");
+    runtime.statuses.set("woodpecker-watch:owner/repo:release", "1");
+    const withCi = renderFooter(runtime.footers);
+    const plainWithCi = stripVTControlCharacters(withCi);
+    expect(plainWithCi).toMatch(/Process: 8$/u);
+    runtime.statuses.delete("woodpecker-watch:owner/repo:main");
+    runtime.statuses.delete("woodpecker-watch:owner/repo:release");
+
     await endCall("nested-bash", "bash", true);
     const afterFailure = renderFooter(runtime.footers);
     const plainAfterFailure = stripVTControlCharacters(afterFailure);
