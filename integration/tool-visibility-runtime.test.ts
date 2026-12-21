@@ -31,10 +31,12 @@ it(
       async (pane) => {
         const capture = () => pane.capture(false);
         await waitForStartup(capture);
+        await pane.key("C-t");
         await pane.submit("First question");
         await expect.poll(capture, render).toContain("Fixture settled");
         const firstReply = await capture();
         expect(firstReply).toContain("First reply");
+        expect(firstReply).toContain("Thinking...");
         expect(firstReply).toMatch(
           /✓ bash +[\d.]+m?s printf 'native-%s' output/u,
         );
@@ -55,6 +57,7 @@ it(
         await pane.key("M-o");
         await expect.poll(capture, render).toContain("Tool text hidden");
         const hidden = await capture();
+        expect(hidden).not.toContain("Thinking...");
         expect(hidden).not.toContain("native-output");
         expect(hidden).not.toContain("printf 'native-%s'");
         expect(hidden).toContain("First question");
@@ -63,23 +66,27 @@ it(
         await pane.submit("Second question");
         await expect.poll(capture, render).toContain("Fixture streaming");
         const streaming = await capture();
+        expect(streaming).not.toContain("Thinking...");
         expect(streaming).not.toContain("Fixture call");
         expect(streaming).not.toContain("Fixture partial");
         await pane.key("M-o");
         await expect.poll(capture, render).toContain("Fixture partial");
         const revealedWhileStreaming = await capture();
+        expect(revealedWhileStreaming).toContain("Thinking...");
         expect(revealedWhileStreaming).toContain("Fixture streaming");
         expect(revealedWhileStreaming).toContain("Fixture call");
         expect(revealedWhileStreaming).not.toContain("Tool text hidden");
         await pane.key("M-o");
         await expect.poll(capture, render).toContain("Tool text hidden");
         const hiddenWhileStreaming = await capture();
+        expect(hiddenWhileStreaming).not.toContain("Thinking...");
         expect(hiddenWhileStreaming).toContain("Fixture streaming");
         expect(hiddenWhileStreaming).not.toContain("Fixture call");
         expect(hiddenWhileStreaming).not.toContain("Fixture partial");
         await pane.key("F8");
         await expect.poll(capture, render).toContain("Fixture settled");
         const completed = await capture();
+        expect(completed).not.toContain("Thinking...");
         expect(completed).toContain("Second reply");
         expect(completed).not.toContain("Fixture done");
         expect(completed).toMatch(
@@ -88,6 +95,7 @@ it(
         await pane.key("M-o");
         await expect.poll(capture, render).toContain("Fixture done expanded");
         const restored = await capture();
+        expect(restored).toContain("Thinking...");
         expect(restored).toContain("Fixture call");
         expect(restored).toContain("native-output");
         expect(restored).not.toContain("Tool text hidden");
@@ -101,6 +109,7 @@ it(
         await pane.submit("/reload");
         await expect.poll(capture, render).toContain("Reloaded keybindings");
         const reloaded = await capture();
+        expect(reloaded).toContain("Thinking...");
         expect(reloaded).toContain("✓ fixture");
         expect(reloaded).not.toContain("Fixture done");
         expect(reloaded).not.toContain("Tool text hidden");
@@ -133,11 +142,13 @@ it(
       async (pane) => {
         const capture = () => pane.capture(false);
         await waitForStartup(capture);
+        await pane.key("C-t");
         await pane.submit("Nested question");
         await expect.poll(capture, startup).toContain("… fixture");
         await pane.key("F8");
         await expect.poll(capture, render).toContain("✓ fixture");
         const compact = await capture();
+        expect(compact).toContain("Thinking...");
         expect(compact).toMatch(
           /^( *)code *\n\1✓ fixture.*\n\1✗ script +Error: probe failed/mu,
         );
@@ -145,14 +156,24 @@ it(
         expect(compact).not.toContain("Fixture payload");
         await pane.key("\u001b[48;5u");
         await expect.poll(capture, render).not.toContain("✓ fixture");
+        const hidden = await capture();
+        expect(hidden).not.toContain("Thinking...");
         await pane.key("\u001b[50;5u");
         await expect.poll(capture, render).toContain("Fixture payload");
         const full = await capture();
+        expect(full).toContain("Thinking...");
         expect(full).toContain("tools.fixture");
         await pane.key("\u001b[49;5u");
         await expect.poll(capture, render).toContain("✓ fixture");
         const restored = await capture();
+        expect(restored).toContain("Thinking...");
         expect(restored).not.toContain("Fixture payload");
+        await pane.key("C-t");
+        await expect
+          .poll(capture, render)
+          .toContain("Fixture reasoning before the first tool");
+        await pane.key("C-t");
+        await expect.poll(capture, render).toContain("Thinking...");
       },
     );
   },
@@ -203,6 +224,10 @@ it(
         if (payload === undefined) throw new Error("missing HTML session data");
         const bytes = Buffer.from(payload, "base64");
         const transcript = bytes.toString("utf8");
+        expect(transcript).toContain("Fixture reasoning before the first tool");
+        expect(transcript).toContain(
+          "Fixture reasoning before the streaming tool",
+        );
         expect(transcript).toContain("Fixture call");
         expect(transcript).toContain("Fixture done expanded");
       });

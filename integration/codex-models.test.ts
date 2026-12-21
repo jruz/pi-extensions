@@ -461,7 +461,10 @@ describe("native Codex model discovery", () => {
     "isolates unavailable supplements when $removed is missing",
     async ({ removed, usable, missing }) => {
       const builtin = codexProviders.openaiCodexProvider();
-      const builtins = builtin.getModels().filter(({ id }) => id !== removed);
+      const builtins = builtin
+        .getModels()
+        .filter(({ id }) => id === "gpt-6-astra" || id === "gpt-6.1-sol")
+        .filter(({ id }) => id !== removed);
       vi.mocked(builtinProviders).mockReturnValueOnce([
         { ...builtin, getModels: () => builtins },
       ]);
@@ -486,14 +489,15 @@ describe("native Codex model discovery", () => {
       const builtins = builtin.getModels();
       const astra = builtins.find(({ id }) => id === "gpt-6-astra");
       if (astra === undefined) throw new Error("missing built-in Astra");
-      const future = {
+      const authoritative = {
         ...astra,
         cost: { cacheRead: 0.3, cacheWrite: 0, input: 3, output: 15 },
         id: backendModel.slug,
         maxTokens: 64000,
       };
+      const templates = builtins.filter(({ id }) => id !== authoritative.id);
       const getModels = vi.fn<typeof builtin.getModels>(() =>
-        includeTemplates ? [...builtins, future] : [future],
+        includeTemplates ? [...templates, authoritative] : [authoritative],
       );
       vi.mocked(builtinProviders).mockReturnValueOnce([
         { ...builtin, getModels },
@@ -506,8 +510,8 @@ describe("native Codex model discovery", () => {
       expect(result.errors.size).toBe(0);
       expect(published).toHaveLength(1);
       expect(model).toMatchObject({
-        cost: future.cost,
-        maxTokens: future.maxTokens,
+        cost: authoritative.cost,
+        maxTokens: authoritative.maxTokens,
       });
     },
   );

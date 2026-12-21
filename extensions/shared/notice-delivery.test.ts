@@ -12,6 +12,8 @@ import {
   createAgentSession,
   DefaultResourceLoader,
   initTheme,
+  keyHint,
+  keyText,
   ModelRuntime,
   SessionManager,
   SettingsManager,
@@ -455,7 +457,11 @@ it("rebinds grouped retained reports to fresh renderers across extension factori
   );
   if (renderer === undefined) throw new Error("missing grouped renderer");
   const theme = runtime.session.extensionRunner.getUIContext().theme;
-  const component = renderer(message, { expanded: true, outputPad: 1 }, theme);
+  const component = renderer(
+    message,
+    { expanded: true, keyHint, keyText, outputPad: 1 },
+    theme,
+  );
   expect(component).toBeDefined();
   expect(rendered).toEqual([3, 4]);
 });
@@ -650,10 +656,14 @@ it("renders saved reports without the original channel and keeps current sibling
   if (message === undefined) throw new Error("missing saved grouped delivery");
   const theme = runner.getUIContext().theme;
   [false, true].forEach((expanded) => {
-    const history = historyRenderer(entry, { expanded }, theme);
+    const history = historyRenderer(
+      entry,
+      { expanded, keyHint, keyText },
+      theme,
+    );
     const delivery = deliveryRenderer(
       message,
-      { expanded, outputPad: 1 },
+      { expanded, keyHint, keyText, outputPad: 1 },
       theme,
     );
     [history, delivery].forEach((component) => {

@@ -87,7 +87,8 @@ export default function toolVisibility(pi: ExtensionAPI): void {
   let rows = new WeakMap<object, Row>();
   const redraw = new Set<WeakRef<Row>>();
 
-  pi.on("session_start", () => {
+  pi.on("session_start", (_event, ctx) => {
+    if (ctx.mode === "tui") ctx.ui.setHiddenThinkingLabel();
     pi.events.emit(visibilityEvent, initialVisibility.level);
   });
   pi.on("session_shutdown", () => {
@@ -209,6 +210,7 @@ export default function toolVisibility(pi: ExtensionAPI): void {
     const next = updateVisibility(view, action);
     pi.events.emit(visibilityEvent, next.level);
     view = next;
+    ctx.ui.setHiddenThinkingLabel(view.level === 0 ? "" : undefined);
     redraw.forEach((reference) => {
       const row = reference.deref();
       if (row === undefined) redraw.delete(reference);

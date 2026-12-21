@@ -2,6 +2,7 @@ import { EventEmitter, once } from "node:events";
 import {
   fauxAssistantMessage,
   fauxProvider,
+  fauxThinking,
   fauxToolCall,
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -24,12 +25,16 @@ export default function fixture(pi: ExtensionAPI): void {
       );
       const code =
         'text(await tools.fixture({})); throw new Error("probe failed")';
-      return fauxAssistantMessage(
+      return fauxAssistantMessage([
+        fauxThinking("Fixture reasoning before the first tool"),
         nested ? fauxToolCall("codemode", { code }) : shell,
-      );
+      ]);
     },
     fauxAssistantMessage("First reply"),
-    fauxAssistantMessage(text),
+    fauxAssistantMessage([
+      fauxThinking("Fixture reasoning before the streaming tool"),
+      text,
+    ]),
     (ctx) => {
       const result = ctx.messages.find(
         (message) =>
