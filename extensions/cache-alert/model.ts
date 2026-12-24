@@ -17,8 +17,15 @@ export const init = (request: Request) => {
 
 export const update = (deadline: number, now: number): Countdown => {
   const remaining = deadline - now;
+  if (remaining <= 0) {
+    const elapsed = now - deadline;
+    return {
+      delay: minute - (elapsed % minute),
+      elapsedMinutes: Math.floor(elapsed / minute),
+      state: "expired",
+    };
+  }
   const minutes = Math.ceil(remaining / minute);
-  if (minutes <= 0) return { state: "expired" };
   if (minutes > 5) return { delay: remaining - 5 * minute, state: "waiting" };
   const delay = remaining - (minutes - 1) * minute;
   return { delay, minutes, state: "warning" };

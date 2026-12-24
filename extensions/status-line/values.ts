@@ -1,6 +1,7 @@
 import { basename, resolve } from "node:path";
 import { CLAUDE_PROVIDER } from "../claude/usage-values.ts";
 import type { ContextBudget } from "../shared/context-budget.types.ts";
+import { formatMinutes } from "../shared/duration.ts";
 import type { BarColor, ModelColor, PlanProgress } from "./footer.types.ts";
 
 const CURRENCY_PREFIXES: Readonly<Record<string, string>> = {
@@ -63,17 +64,7 @@ export const formatDuration = (resetsAt: number, now = Date.now()): string => {
   const untilReset = (resetsAt * 1000 - now) / 60_000;
   const roundedMinutes = Math.ceil(untilReset);
   const minutes = Math.max(0, roundedMinutes);
-  if (minutes < 60) return `${minutes}m`;
-  if (minutes < 24 * 60) {
-    const hours = Math.floor(minutes / 60);
-    const remainingMinutes = minutes % 60;
-    return remainingMinutes === 0
-      ? `${hours}h`
-      : `${hours}h ${remainingMinutes}m`;
-  }
-  const days = Math.floor(minutes / (24 * 60));
-  const remainingHours = Math.floor((minutes % (24 * 60)) / 60);
-  return remainingHours === 0 ? `${days}d` : `${days}d ${remainingHours}h`;
+  return formatMinutes(minutes);
 };
 
 const CLAUDE_OPUS = "opus";

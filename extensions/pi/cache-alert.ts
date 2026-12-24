@@ -4,6 +4,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 
 import { init, update } from "../cache-alert/model.ts";
+import { formatMinutes } from "../shared/duration.ts";
 
 const deadline = (ctx: ExtensionContext, model: ExtensionContext["model"]) => {
   if (!model) return;
@@ -46,13 +47,15 @@ export default function cacheAlert(pi: ExtensionAPI) {
       const now = Date.now();
       const countdown = update(end, now);
       if (countdown.state === "expired") {
+        const age =
+          countdown.elapsedMinutes === 0
+            ? "just now"
+            : `${formatMinutes(countdown.elapsedMinutes)} ago`;
         ctx.ui.setWidget("cache-alert", [
-          ctx.ui.theme.fg("error", "Prompt cache expired!"),
-          ctx.ui.theme.fg("error", "run /reference-this to continue"),
+          ctx.ui.theme.fg("error", `Prompt cache expired! (${age})`),
+          ctx.ui.theme.fg("text", "run /reference-this to continue"),
         ]);
-        return;
-      }
-      if (countdown.state === "warning") {
+      } else if (countdown.state === "warning") {
         const warning = `Prompt cache may expire in ${countdown.minutes} min`;
         ctx.ui.setWidget("cache-alert", [ctx.ui.theme.fg("warning", warning)]);
       }

@@ -5,7 +5,7 @@ export type Request = Readonly<{
 }>;
 
 export type Countdown = Readonly<
-  | { state: "expired" }
+  | { state: "expired"; delay: number; elapsedMinutes: number }
   | { state: "waiting"; delay: number }
   | { state: "warning"; delay: number; minutes: number }
 >;
