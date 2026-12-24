@@ -2,6 +2,7 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { refreshMessage } from "../../codex-models/refresh-message.ts";
 import { logError } from "../../shared/log.ts";
 import { createCodexProvider } from "./provider.ts";
 
@@ -24,13 +25,16 @@ const reportFailure = async (
 export default function codexModels(pi: ExtensionAPI): void {
   const provider = createCodexProvider(fetch);
   pi.registerProvider(provider);
-  let controller: AbortController | undefined;
+  const active: { request?: AbortController } = {};
+  const widget = "codex-models-refresh";
 
   const refresh = async (ctx: ExtensionContext): Promise<void> => {
-    controller?.abort();
+    active.request?.abort();
     const request = new AbortController();
-    controller = request;
+    active.request = request;
+    ctx.ui.setWidget(widget, ["Refreshing Codex models…"]);
     try {
+      const previous = provider.getModels();
       const auth = ctx.modelRegistry.getProviderAuthStatus("openai-codex");
       if (!auth.configured)
         throw new Error("Codex discovery: ChatGPT login required");
@@ -39,19 +43,33 @@ export default function codexModels(pi: ExtensionAPI): void {
         providers: ["openai-codex"],
         signal: request.signal,
       });
-      if (result.aborted) return;
+      if (request.signal.aborted || result.aborted) return;
       const error = result.errors.get("openai-codex");
-      if (error !== undefined) await reportFailure(error, ctx);
+      if (error !== undefined) {
+        await reportFailure(error, ctx);
+        return;
+      }
+      const current = provider.getModels();
+      const message = refreshMessage(previous, current);
+      ctx.ui.notify(message, "info");
     } catch (error) {
       if (request.signal.aborted) return;
       await reportFailure(error, ctx);
+    } finally {
+      if (active.request === request) {
+        delete active.request;
+        ctx.ui.setWidget(widget, undefined);
+      }
     }
   };
 
-  pi.on("session_shutdown", () => {
-    controller?.abort();
+  pi.on("session_shutdown", (_event, ctx) => {
+    if (active.request === undefined) return;
+    active.request.abort();
+    delete active.request;
+    ctx.ui.setWidget(widget, undefined);
   });
-  pi.registerCommand("codex-models-refresh", {
+  pi.registerCommand(widget, {
     description: "Refresh Codex models directly from OpenAI",
     handler: async (_args, ctx) => {
       await refresh(ctx);

@@ -1,3 +1,9 @@
+export type CatalogModel = Readonly<{
+  contextWindow: number;
+  id: string;
+  name: string;
+}>;
+
 export type CatalogErrorCode =
   | "metadata"
   | "input"
