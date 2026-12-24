@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import {
   type AgentSession,
@@ -83,8 +83,14 @@ const createWorker = async (
   publish: ActivitySink | undefined,
 ): Promise<Worker> => {
   const lifecycle = createWorkerLifecycle();
+  const globalDir = resolve(agentDir);
   const resourceLoader = new DefaultResourceLoader({
     agentDir,
+    agentsFilesOverride: ({ agentsFiles }) => ({
+      agentsFiles: agentsFiles.filter(
+        ({ path }) => dirname(path) !== globalDir,
+      ),
+    }),
     appendSystemPromptOverride: (base) => [...base, rolePrompt],
     cwd,
     extensionFactories: [
