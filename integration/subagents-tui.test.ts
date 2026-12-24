@@ -47,7 +47,7 @@ it("renders subagent notices and keeps the transcript across correction and clos
         const workingCard = await capture(false);
         expect(workingCard).toContain("… expand to view details");
         expect(workingCard).not.toContain("Draft the work");
-        expect(workingCard).not.toContain("subagent-sessions/");
+        expect(workingCard).not.toContain("/subagents/");
         expect(workingCard).not.toContain("Transcript:");
         expect(workingCard).not.toContain("AGENT_SCRIPTED_TOOL_OUTPUT");
         await expect
@@ -104,12 +104,10 @@ it("renders subagent notices and keeps the transcript across correction and clos
           "is ready for review. Review the workspace diff and transcript before accepting the work or sending feedback.\\nCorrected draft",
         );
         expect(parent).toContain("Which API should this use?");
-        const paths = parent.match(
-          /Transcript: \/[^\s"\\]+\/subagent-sessions\//gu,
-        );
+        const paths = parent.match(/Transcript: \/[^\s"\\]+\/subagents\//gu);
         expect(paths).toHaveLength(2);
         const path =
-          /Transcript: (\/[^\s"\\]+\/subagent-sessions\/[^\s"\\]+\.jsonl)/u.exec(
+          /Transcript: (\/[^\s"\\]+\/subagents\/[^\s"\\]+\.jsonl)/u.exec(
             parent,
           )?.[1];
         expect(path).toBeDefined();
@@ -126,7 +124,7 @@ it("renders subagent notices and keeps the transcript across correction and clos
         expect(transcript).toContain("AGENT_SCRIPTED_TOOL_OUTPUT");
         const transcriptPaths = [
           ...parent.matchAll(
-            /Transcript: (\/[^\s"\\]+\/subagent-sessions\/[^\s"\\]+\.jsonl)/gu,
+            /Transcript: (\/[^\s"\\]+\/subagents\/[^\s"\\]+\.jsonl)/gu,
           ),
         ].map((match) => match[1]);
         const reads = transcriptPaths.map(async (file) => {

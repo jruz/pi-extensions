@@ -13,6 +13,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import background from "../../background/index.ts";
 import type { ActivitySink } from "../../shared/activity.ts";
+import { registerWorkerHandoff } from "../context-handoff/channels.ts";
 import { readContextBudget } from "../shared/context-budget-effects.ts";
 import { lastTurnFailed } from "../../shared/settled-turn.ts";
 import {
@@ -88,6 +89,7 @@ const createWorker = async (
     cwd,
     extensionFactories: [
       createWorkerChannels(lifecycle),
+      ...(role === "worker" ? [registerWorkerHandoff] : []),
       background,
       createCodemodeExtension({ mode: "on" }),
       ...(publish === undefined ? [] : [createWorkerActivity(publish)]),
@@ -105,7 +107,8 @@ const createWorker = async (
           compaction: { ...settings.compaction, enabled: false },
         })
       : sessionSettings;
-  const directory = join(agentDir, "subagent-sessions");
+  const projectSessions = SessionManager.create(cwd).getSessionDir();
+  const directory = join(projectSessions, "subagents");
   const manager = SessionManager.create(cwd, directory);
   const transcript = manager.getSessionFile();
   if (transcript === undefined)

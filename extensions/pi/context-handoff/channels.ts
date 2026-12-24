@@ -1,67 +1,63 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { lastTurnFailed } from "../../shared/settled-turn.ts";
-import { replaceHandoffSession } from "./effects.ts";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import {
-  CONTINUATION_COMMAND,
-  createHandoff,
+  handoffPrompt,
+  workerHandoffPrompt,
 } from "../../context-handoff/transitions.ts";
+import { readContextBudget } from "../shared/context-budget-effects.ts";
+import { readWorkerRoster } from "./effects.ts";
 
-export const registerContextHandoff = (pi: ExtensionAPI): void => {
-  const dispatch = createHandoff();
-  const reset = () => {
-    dispatch({ type: "reset" });
-  };
-  pi.on("session_start", reset);
-  pi.on("session_shutdown", reset);
+const initialAssignment = (ctx: ExtensionContext): string => {
+  const entry = ctx.sessionManager
+    .getBranch()
+    .find((item) => item.type === "message" && item.message.role === "user");
+  if (entry?.type !== "message" || entry.message.role !== "user")
+    throw new Error("Context handoff: missing original assignment");
+  const { content } = entry.message;
+  if (typeof content === "string") return content;
+  return content
+    .filter((part) => part.type === "text")
+    .map((part) => part.text)
+    .join("\n");
+};
 
-  pi.registerCommand(CONTINUATION_COMMAND, {
-    description: "Continue a completed context handoff in a fresh session",
-    handler: async (_args, ctx) => {
-      if (
-        dispatch({
-          idle: ctx.isIdle(),
-          pending: ctx.hasPendingMessages(),
-          type: "continue",
-        }).effect !== "replace"
-      )
-        return;
-      await replaceHandoffSession(ctx);
-    },
-  });
-
+const registerHandoff = (
+  pi: ExtensionAPI,
+  prompt: (id: string, ctx: ExtensionContext) => string,
+): void => {
   pi.on("turn_end", (event, ctx) => {
-    const result = dispatch({
-      completed: event.outcome === "completed",
-      percent: ctx.getContextUsage()?.percent,
-      type: "turn",
-    });
-    if (result.effect !== "request") return;
-    ctx.ui.notify(result.warning, "warning");
+    if (event.outcome !== "completed") return;
+    if (event.entries.some((entry) => entry.type === "compaction")) return;
+    const budget = readContextBudget(ctx);
+    if (budget?.level !== "stop") return;
+    if (ctx.sessionManager.getSessionFile() === undefined) {
+      ctx.ui.notify("Context handoff requires a saved session", "warning");
+      return;
+    }
+    const id = ctx.sessionManager.getSessionId();
+    const summary = prompt(id, ctx);
     return {
       continue: true,
       entries: [
+        { firstKeptEntryId: null, summary, type: "compaction" as const },
         ...event.entries,
-        {
-          content: result.message,
-          customType: "context-handoff",
-          display: true,
-          type: "custom_message" as const,
-        },
       ],
     };
   });
+};
 
-  pi.on("agent_settled", (event, ctx) => {
-    const branch = ctx.sessionManager.getBranch();
-    if (
-      dispatch({
-        failed: event.aborted || lastTurnFailed(branch),
-        type: "settled",
-      }).effect !== "queue"
-    )
-      return;
-    pi.sendUserMessage(`/${CONTINUATION_COMMAND}`, {
-      expandPromptTemplates: true,
-    });
+export const registerContextHandoff = (pi: ExtensionAPI): void => {
+  registerHandoff(pi, (id) => {
+    const workers = readWorkerRoster(pi.events);
+    return handoffPrompt(id, workers);
+  });
+};
+
+export const registerWorkerHandoff = (pi: ExtensionAPI): void => {
+  registerHandoff(pi, (id, ctx) => {
+    const assignment = initialAssignment(ctx);
+    return workerHandoffPrompt(id, assignment);
   });
 };

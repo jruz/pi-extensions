@@ -12,7 +12,8 @@ describe("context budget", () => {
     [199_999, "normal"],
     [200_000, "warning"],
     [299_999, "warning"],
-    [300_000, "stop"],
+    [300_000, "warning"],
+    [399_999, "warning"],
     [400_000, "stop"],
   ])("classifies %i input tokens as %s", (tokens, level) => {
     const turns = [turn(tokens, "stop")];
@@ -29,7 +30,7 @@ describe("context budget", () => {
     const turns = [turn(75_000, "stop")];
     const budget = contextBudget(100_000, turns);
     expect(budget).toEqual({
-      level: "stop",
+      level: "warning",
       percent: 75,
       tokens: 75_000,
       window: 100_000,

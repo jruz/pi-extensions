@@ -11,6 +11,7 @@ import { createParentEffects } from "./effects.ts";
 import {
   describe,
   errors,
+  handoffWorker,
   result,
   runtimeError,
   statusRoster,
@@ -91,6 +92,12 @@ export const registerSubagents = (
     } finally {
       current?.effects.close();
     }
+  });
+  pi.events.on("subagents:request-handoff", () => {
+    const current = owner.current;
+    if (current === undefined) return;
+    const roster = current.runtime.status().map(handoffWorker);
+    pi.events.emit("subagents:handoff", roster);
   });
   pi.registerCommand("subagents", {
     description: "Show the current subagent roster",

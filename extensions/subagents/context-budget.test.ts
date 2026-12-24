@@ -9,12 +9,12 @@ import {
   fauxToolCall,
   InMemoryCredentialStore,
 } from "@earendil-works/pi-ai";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
 import { createSubagentRuntime } from "./runtime.ts";
 import { openWorker } from "./worker.ts";
 
-it("reports warning in status and stops after the limit turn's tools without another request", async () => {
+it("keeps the original assignment, worker ID and queued steering through two 400k handoffs", async () => {
   const root = tmpdir();
   const prefix = join(root, "pi-worker-budget-");
   const directory = await mkdtemp(prefix);
@@ -52,14 +52,15 @@ it("reports warning in status and stops after the limit turn's tools without ano
         cacheWrite: 5_000,
         cost: { cacheRead: 0, cacheWrite: 0, input: 0, output: 0, total: 0 },
         input: 100_000,
-        output: cached === 195_000 ? 200_000 : 100_001,
-        totalTokens: (cached === 195_000 ? 305_000 : 205_001) + cached,
+        output: 100,
+        totalTokens: 105_100 + cached,
       },
     });
+    const read = fauxToolCall("read", { path: "second.txt" });
     const responses = [
       response(95_000, "Warning"),
-      response(194_999, "Below stop"),
-      response(195_000, [
+      response(294_999, "Below handoff"),
+      response(295_000, [
         fauxToolCall("bash", {
           command:
             "touch tool-started; while ! test -f tool-release; do sleep 0.02; done; printf first > first.txt",
@@ -67,7 +68,9 @@ it("reports warning in status and stops after the limit turn's tools without ano
         }),
         fauxToolCall("write", { content: "second", path: "second.txt" }),
       ]),
-      response(0, "Fresh worker"),
+      response(295_000, read),
+      response(0, "Finished"),
+      response(0, "Corrected"),
     ];
     const streamSimple = vi.fn<typeof faux.provider.streamSimple>(() => {
       const message = responses.shift();
@@ -93,7 +96,8 @@ it("reports warning in status and stops after the limit turn's tools without ano
       report,
     );
     try {
-      await runtime.start("Start", "worker");
+      const assignment = "Implement Phase 3.\nKeep all public APIs stable.";
+      await runtime.start(assignment, "worker");
       await vi.waitFor(() => {
         const status = runtime.status();
         expect(status).toMatchObject([
@@ -107,7 +111,7 @@ it("reports warning in status and stops after the limit turn's tools without ano
       await vi.waitFor(() => {
         const status = runtime.status();
         expect(status).toMatchObject([
-          { context: { level: "warning", tokens: 299_999 }, state: "review" },
+          { context: { tokens: 399_999 }, state: "review" },
         ]);
       });
       notify.mockClear();
@@ -115,15 +119,18 @@ it("reports warning in status and stops after the limit turn's tools without ano
       const toolStarted = join(directory, "tool-started");
       const toolRelease = join(directory, "tool-release");
       await vi.waitFor(() => readFile(toolStarted));
-      const queued = await runtime.steer(1, "Discard queued feedback");
+      const queued = await runtime.steer(1, "Keep queued feedback");
       expect(queued).toMatchObject({ action: "Steered", success: true });
       await writeFile(toolRelease, "");
       await vi.waitFor(() => {
         const status = runtime.status();
         expect(status).toMatchObject([
           {
-            context: { level: "stop", tokens: 300_000 },
-            state: "context-stop",
+            assignment,
+            context: { tokens: 105_000 },
+            id: 1,
+            replies: ["Finished"],
+            state: "review",
           },
         ]);
       });
@@ -133,27 +140,51 @@ it("reports warning in status and stops after the limit turn's tools without ano
       const second = await readFile(secondPath, "utf8");
       expect(first).toBe("first");
       expect(second).toBe("second");
-      const late = await runtime.steer(1, "Never resume");
-      expect(late).toMatchObject({
-        error: { code: "context-stopped" },
-        success: false,
-      });
       expect(notify).toHaveBeenCalledTimes(1);
-      expect(streamSimple).toHaveBeenCalledTimes(3);
-      const stopped = runtime.status().find(({ id }) => id === 1);
-      assert(stopped?.state === "context-stop", "Worker did not stop");
-      const transcript = await readFile(stopped.transcript, "utf8");
-      expect(transcript).not.toContain("Discard queued feedback");
-      expect(transcript).not.toContain('"type":"compaction"');
-      await runtime.start("Fresh assignment", "worker");
+      expect(report).not.toHaveBeenCalled();
+      expect(streamSimple).toHaveBeenCalledTimes(5);
+      const worker = runtime.status()[0];
+      assert(worker?.state === "review");
+      const manager = SessionManager.open(worker.transcript);
+      const id = manager.getSessionId();
+      const sessionDir = SessionManager.create(directory).getSessionDir();
+      const workerDir = join(sessionDir, "subagents");
+      const sessions = await SessionManager.list(directory);
+      expect(worker.transcript).toContain(workerDir);
+      expect(sessions).toEqual([]);
+      const summaries = manager
+        .getBranch()
+        .filter((entry) => entry.type === "compaction");
+      expect(summaries).toHaveLength(2);
+      summaries.forEach((entry) => {
+        expect(entry.summary).toContain(assignment);
+        expect(entry.summary).toContain(`agent-sessions read ${id} --jsonl`);
+        expect(entry.firstKeptEntryId).toBe(entry.id);
+      });
+      const requests = streamSimple.mock.calls
+        .slice(3)
+        .map(([, context]) => JSON.stringify(context.messages));
+      expect(requests[0]).toContain("Keep queued feedback");
+      requests.forEach((request) => {
+        expect(request).toContain(`agent-sessions read ${id} --jsonl`);
+        expect(request).not.toContain("Below handoff");
+      });
+      const transcript = await readFile(worker.transcript, "utf8");
+      expect(transcript).toContain("Keep queued feedback");
+      expect(transcript).toContain("Continue again");
+      const late = await runtime.steer(1, "Review correction");
+      expect(late).toMatchObject({ action: "Reply sent", success: true });
       await vi.waitFor(() => {
         const status = runtime.status();
         expect(status).toMatchObject([
-          { id: 1, state: "context-stop" },
-          { id: 2, replies: ["Fresh worker"], state: "review" },
+          {
+            id: 1,
+            replies: ["Corrected"],
+            state: "review",
+            transcript: worker.transcript,
+          },
         ]);
       });
-      expect(streamSimple).toHaveBeenCalledTimes(4);
       const savedGlobal = await readFile(globalSettings, "utf8");
       const savedProject = await readFile(projectSettings, "utf8");
       expect(savedGlobal).toBe(settings);

@@ -24,7 +24,7 @@ export const contextBudget = (
       : 0;
   const percent = (tokens / window) * 100;
   const level = (() => {
-    if (tokens * 4 >= window * 3) return "stop";
+    if (tokens >= window) return "stop";
     if (tokens * 2 >= window) return "warning";
     return "normal";
   })();

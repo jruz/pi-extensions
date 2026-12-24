@@ -102,6 +102,15 @@ const summarizeState = (status: SubagentStatus): string => {
   }
 };
 
+export const handoffWorker = (status: SubagentStatus): string => {
+  const summary = summarizeState(status);
+  if (status.state === "opening") return summary;
+  const assignment = status.assignment.replaceAll(/\s+/gu, " ").trim();
+  const brief =
+    assignment.length > 300 ? `${assignment.slice(0, 300)}…` : assignment;
+  return `${summary} Assignment: ${brief}\nTranscript: ${status.transcript}`;
+};
+
 export const summarize = (status: SubagentStatus): string => {
   const summary = summarizeState(status);
   if (status.state === "opening" || status.context === undefined)

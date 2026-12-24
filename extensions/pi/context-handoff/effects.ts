@@ -1,25 +1,20 @@
-import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { CONTINUATION_MESSAGE } from "../../context-handoff/transitions.ts";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { z } from "zod";
 
-export const replaceHandoffSession = async (
-  ctx: ExtensionCommandContext,
-): Promise<void> => {
-  const parentSession = ctx.sessionManager.getSessionFile();
+const workerSummary = z.string();
+const rosterSchema = z.array(workerSummary).readonly();
+
+export const readWorkerRoster = (
+  events: ExtensionAPI["events"],
+): readonly string[] => {
+  const roster: { workers: readonly string[] } = { workers: [] };
+  const unsubscribe = events.on("subagents:handoff", (value) => {
+    roster.workers = rosterSchema.parse(value);
+  });
   try {
-    const result = await ctx.newSession({
-      ...(parentSession === undefined ? {} : { parentSession }),
-      withSession: async (replacementCtx) => {
-        await replacementCtx.sendUserMessage(CONTINUATION_MESSAGE);
-      },
-    });
-    if (result.cancelled) {
-      ctx.ui.notify("Context handoff session replacement cancelled", "warning");
-    }
-  } catch (error) {
-    const warning = new Error("Context handoff session replacement failed", {
-      cause: error,
-    });
-    process.emitWarning(warning);
-    throw error;
+    events.emit("subagents:request-handoff", undefined);
+    return roster.workers;
+  } finally {
+    unsubscribe();
   }
 };

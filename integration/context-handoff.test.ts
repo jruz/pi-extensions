@@ -1,14 +1,11 @@
-import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setImmediate as nextImmediate } from "node:timers/promises";
 import {
   fauxAssistantMessage,
   fauxProvider,
   fauxToolCall,
   InMemoryCredentialStore,
-  type AssistantMessage,
 } from "@earendil-works/pi-ai";
 import {
   createAgentSession,
@@ -18,40 +15,47 @@ import {
   SettingsManager,
   type ExtensionFactory,
   type ExtensionError,
-  type ExtensionCommandContextActions,
 } from "@earendil-works/pi-coding-agent";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import contextHandoff from "../extensions/context-handoff.ts";
+import { registerSubagents } from "../extensions/subagents/index.ts";
+import type { WorkerTurn } from "../extensions/subagents/worker.types.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
-const failedStopReasons: AssistantMessage["stopReason"][] = [
-  "error",
-  "aborted",
-];
 
-const expectPlan = (path: string, expected: string): void => {
-  try {
-    const content = readFileSync(path, "utf8");
-    expect(content).toBe(expected);
-  } catch (error) {
-    const warning = new Error("handoff verification failed", { cause: error });
-    process.emitWarning(warning);
-    throw error;
-  }
-};
+afterEach(async () => {
+  const actions = cleanups.splice(0).map((cleanup) => cleanup());
+  await Promise.all(actions);
+});
 
-const start = async (extensions: ExtensionFactory[] = [contextHandoff]) => {
-  const temporaryDirectory = tmpdir();
-  const prefix = join(temporaryDirectory, "pi-handoff-");
+const start = async (tokens: number, extensions: ExtensionFactory[]) => {
+  const root = tmpdir();
+  const prefix = join(root, "pi-handoff-");
   const directory = await mkdtemp(prefix);
   const settingsManager = SettingsManager.inMemory({
     compaction: { enabled: false },
     retry: { enabled: false },
   });
+  const meter: ExtensionFactory = (pi) => {
+    const inputs = [tokens];
+    pi.on("message_end", ({ message }) => {
+      if (message.role !== "assistant") return;
+      const input = inputs.shift();
+      if (input === undefined) return;
+      const usage = {
+        ...message.usage,
+        cacheRead: 0,
+        cacheWrite: 0,
+        input,
+        totalTokens: input,
+      };
+      return { message: { ...message, usage } };
+    });
+  };
   const resourceLoader = new DefaultResourceLoader({
     agentDir: directory,
     cwd: directory,
-    extensionFactories: extensions,
+    extensionFactories: [meter, ...extensions],
     noContextFiles: true,
     noExtensions: true,
     noPromptTemplates: true,
@@ -66,41 +70,22 @@ const start = async (extensions: ExtensionFactory[] = [contextHandoff]) => {
     modelsStorePath: join(directory, "models-cache.json"),
     refreshOnCreate: false,
   });
-  const faux = fauxProvider({ models: [{ id: "handoff-test" }] });
+  const faux = fauxProvider({
+    models: [{ contextWindow: 872_000, id: "handoff-test" }],
+  });
   modelRuntime.registerNativeProvider(faux.provider);
+  const sessionDir = join(directory, "sessions");
   const { session } = await createAgentSession({
     agentDir: directory,
     cwd: directory,
     model: faux.getModel(),
     modelRuntime,
     resourceLoader,
-    sessionManager: SessionManager.inMemory(directory),
+    sessionManager: SessionManager.create(directory, sessionDir),
     settingsManager,
   });
-  const replacement = vi.fn<() => void>();
   const errors = vi.fn<(error: ExtensionError) => void>();
-  await session.bindExtensions({
-    commandContextActions: {
-      fork: vi
-        .fn<ExtensionCommandContextActions["fork"]>()
-        .mockRejectedValue(new Error("unexpected fork")),
-      navigateTree: vi
-        .fn<ExtensionCommandContextActions["navigateTree"]>()
-        .mockRejectedValue(new Error("unexpected navigation")),
-      newSession: () => {
-        replacement();
-        return Promise.resolve({ cancelled: false });
-      },
-      reload: () => session.reload(),
-      switchSession: vi
-        .fn<ExtensionCommandContextActions["switchSession"]>()
-        .mockRejectedValue(new Error("unexpected switch")),
-      waitForIdle: () => session.waitForIdle(),
-    },
-    onError: errors,
-  });
-  const usage = vi.spyOn(session, "getContextUsage");
-  usage.mockReturnValue({ contextWindow: 1000, percent: 80, tokens: 800 });
+  await session.bindExtensions({ onError: errors });
   cleanups.push(async () => {
     await session.extensionRunner.emit({
       reason: "quit",
@@ -109,246 +94,116 @@ const start = async (extensions: ExtensionFactory[] = [contextHandoff]) => {
     session.dispose();
     await rm(directory, { force: true, recursive: true });
   });
-  return { directory, errors, faux, replacement, session, usage };
+  return { errors, faux, session };
 };
 
-const writePlan = (content: string) => {
-  const call = fauxToolCall("write", { content, path: "PLAN.md" });
-  return fauxAssistantMessage(call);
-};
+it.each<"error" | "aborted" | "stop">(["error", "aborted", "stop"])(
+  "does not hand off on %s when failed or under budget",
+  async (stopReason) => {
+    const input = stopReason === "stop" ? 399_999 : 400_000;
+    const { session, faux, errors } = await start(input, [contextHandoff]);
+    faux.setResponses([fauxAssistantMessage("not continued", { stopReason })]);
+    await session.prompt("work");
+    const entries = session.sessionManager.getBranch();
+    const compacted = entries.some((entry) => entry.type === "compaction");
+    expect(compacted).toBe(false);
+    expect(errors).not.toHaveBeenCalled();
+  },
+);
 
-const expectHandoffCount = (
-  runtime: Awaited<ReturnType<typeof start>>,
-  count: number,
-): void => {
-  const entries = runtime.session.sessionManager.getBranch();
-  const handoffs = entries.filter(
-    (entry) =>
-      entry.type === "custom_message" && entry.customType === "context-handoff",
-  );
-  expect(handoffs).toHaveLength(count);
-};
-
-const finish = async (runtime: Awaited<ReturnType<typeof start>>) => {
-  await runtime.session.prompt("continue implementation");
-  await nextImmediate();
-  expect(runtime.errors).not.toHaveBeenCalled();
-};
-
-afterEach(async () => {
-  const actions = cleanups.splice(0).map((cleanup) => cleanup());
-  await Promise.all(actions);
-});
-
-describe("context handoff", () => {
-  it("finishes writing PLAN.md before requesting replacement", async () => {
-    const runtime = await start();
-    const planPath = join(runtime.directory, "PLAN.md");
-    runtime.replacement.mockImplementation(() => {
-      expectPlan(planPath, "handoff saved");
-    });
-    runtime.faux.setResponses([
-      fauxAssistantMessage("regular work"),
-      (context) => {
-        expect(runtime.replacement).not.toHaveBeenCalled();
-        const messages = JSON.stringify(context.messages);
-        expect(messages).toContain("Stop regular work now");
-        return writePlan("handoff saved");
-      },
-      fauxAssistantMessage("handoff complete"),
-    ]);
-    await finish(runtime);
-    expectPlan(planPath, "handoff saved");
-    expect(runtime.replacement).toHaveBeenCalledOnce();
-    expectHandoffCount(runtime, 1);
-  });
-
-  it.each([79, null, undefined])(
-    "does not hand off at %s percent",
-    async (percent) => {
-      const runtime = await start();
-      const usage =
-        percent === undefined
-          ? undefined
-          : { contextWindow: 1000, percent, tokens: null };
-      runtime.usage.mockReturnValue(usage);
-      runtime.faux.setResponses([fauxAssistantMessage("done")]);
-      await finish(runtime);
-      expect(runtime.replacement).not.toHaveBeenCalled();
-      expectHandoffCount(runtime, 0);
-      expect(runtime.faux.state.callCount).toBe(1);
-    },
-  );
-
-  it("preserves earlier boundary entries without reinjecting the handoff", async () => {
-    const earlier: ExtensionFactory = (pi) => {
-      pi.on("turn_end", (event) => ({
+it("retains earlier turn boundary notices after a handoff", async () => {
+  const earlier: ExtensionFactory = (pi) => {
+    pi.on("turn_end", (event) => {
+      if (event.turnIndex !== 0) return;
+      return {
         entries: [
           ...event.entries,
-          { customType: "earlier-boundary", type: "custom" },
+          {
+            content: "Check the diff",
+            customType: "report",
+            display: true,
+            type: "custom_message" as const,
+          },
         ],
-      }));
-    };
-    const runtime = await start([earlier, contextHandoff]);
-    runtime.faux.setResponses([
-      fauxAssistantMessage("done"),
-      writePlan("saved"),
-      fauxAssistantMessage("saved"),
-    ]);
-    await finish(runtime);
-    const entries = runtime.session.sessionManager.getBranch();
-    const earlierEntries = entries.filter(
-      (entry) =>
-        entry.type === "custom" && entry.customType === "earlier-boundary",
+      };
+    });
+  };
+  const { session, faux, errors } = await start(400_000, [
+    earlier,
+    contextHandoff,
+  ]);
+  faux.setResponses([
+    fauxAssistantMessage("working"),
+    fauxAssistantMessage("done"),
+  ]);
+  await session.prompt("work");
+  const messages = JSON.stringify(session.messages);
+  expect(messages).toContain("agent-sessions read");
+  expect(messages).toContain("Check the diff");
+  expect(errors).not.toHaveBeenCalled();
+});
+
+it("keeps a running worker steerable across handoff and delivers its settlement once", async () => {
+  const close = vi.fn<() => void>();
+  const steer = vi
+    .fn<(message: string) => Promise<boolean>>()
+    .mockResolvedValue(true);
+  const result = Promise.withResolvers<WorkerTurn>();
+  const agents: ExtensionFactory = (pi) => {
+    registerSubagents(pi, () =>
+      Promise.resolve({
+        close,
+        isStreaming: () => true,
+        prompt: () => result.promise,
+        steer,
+        transcript: "/project/subagents/worker.jsonl",
+      }),
     );
-    expect(earlierEntries).toHaveLength(3);
-    expectHandoffCount(runtime, 1);
-    expect(runtime.replacement).toHaveBeenCalledOnce();
+  };
+  const { session, faux, errors } = await start(400_000, [
+    contextHandoff,
+    agents,
+  ]);
+  const spawn = fauxToolCall("subagents", {
+    action: "spawn",
+    message: "Phase 3",
   });
-
-  it.each(failedStopReasons)(
-    "does not start a handoff after an %s turn",
-    async (stopReason) => {
-      const runtime = await start();
-      runtime.faux.setResponses([
-        fauxAssistantMessage("failed", {
-          errorMessage: "test failure",
-          stopReason,
-        }),
-      ]);
-      await finish(runtime);
-      expectHandoffCount(runtime, 0);
-      expect(runtime.replacement).not.toHaveBeenCalled();
-      expect(runtime.faux.state.callCount).toBe(1);
+  const feedback = fauxToolCall("subagents", {
+    action: "steer",
+    id: 1,
+    message: "Use the updated scope",
+  });
+  const requests: string[] = [];
+  faux.setResponses([
+    fauxAssistantMessage(spawn),
+    ({ messages }) => {
+      const request = JSON.stringify(messages);
+      requests.push(request);
+      return fauxAssistantMessage(feedback);
     },
-  );
-
-  it.each(failedStopReasons)(
-    "does not replace or restart after handoff %s",
-    async (stopReason) => {
-      const runtime = await start();
-      runtime.faux.setResponses([
-        fauxAssistantMessage("done"),
-        fauxAssistantMessage("failed", {
-          errorMessage: "test failure",
-          stopReason,
-        }),
-      ]);
-      await finish(runtime);
-      expectHandoffCount(runtime, 1);
-      expect(runtime.replacement).not.toHaveBeenCalled();
-      expect(runtime.faux.state.callCount).toBe(2);
+    () => {
+      result.resolve({ replies: ["Phase complete"] });
+      return fauxAssistantMessage("Waiting");
     },
-  );
-
-  it("honors Stop during the handoff request", async () => {
-    const runtime = await start();
-    const aborts: Promise<void>[] = [];
-    runtime.faux.setResponses([
-      fauxAssistantMessage("done"),
-      () => {
-        const aborted = runtime.session.abort();
-        aborts.push(aborted);
-        return fauxAssistantMessage("cancelled", { stopReason: "aborted" });
-      },
-    ]);
-    await finish(runtime);
-    await Promise.all(aborts);
-    expect(runtime.replacement).not.toHaveBeenCalled();
-    expect(runtime.faux.state.callCount).toBe(2);
+    fauxAssistantMessage("Reviewed"),
+  ]);
+  await session.prompt("Start work");
+  await vi.waitFor(() => {
+    const messages = JSON.stringify(session.messages);
+    expect(messages).toContain("Reviewed");
   });
-
-  it("waits for existing stop-hook corrective follow-ups before replacement", async () => {
-    let checks = 0;
-    const stopHook: ExtensionFactory = (pi) => {
-      pi.on("agent_settled", async () => {
-        await nextImmediate();
-        checks += 1;
-        if (checks !== 1) return;
-        pi.sendUserMessage(
-          "The stop checks failed. Correct PLAN.md before finishing.",
-        );
-      });
-    };
-    const runtime = await start([stopHook, contextHandoff]);
-    const planPath = join(runtime.directory, "PLAN.md");
-    runtime.replacement.mockImplementation(() => {
-      expectPlan(planPath, "corrected handoff");
-    });
-    runtime.faux.setResponses([
-      fauxAssistantMessage("done"),
-      writePlan("initial handoff"),
-      fauxAssistantMessage("handoff saved"),
-      () => {
-        expect(runtime.replacement).not.toHaveBeenCalled();
-        return writePlan("corrected handoff");
-      },
-      fauxAssistantMessage("corrected"),
-    ]);
-    await finish(runtime);
-    expect(checks).toBe(2);
-    expect(runtime.replacement).toHaveBeenCalledOnce();
-    expectHandoffCount(runtime, 1);
-  });
-
-  it("resets for session replacement", async () => {
-    const runtime = await start();
-    runtime.faux.setResponses([
-      fauxAssistantMessage("done"),
-      writePlan("old session handoff"),
-      fauxAssistantMessage("saved"),
-    ]);
-    await finish(runtime);
-    expect(runtime.replacement).toHaveBeenCalledOnce();
-    runtime.replacement.mockClear();
-    runtime.session.sessionManager.newSession();
-    runtime.session.agent.state.messages = [];
-    await runtime.session.extensionRunner.emit({
-      reason: "new",
-      type: "session_start",
-    });
-    runtime.faux.setResponses([
-      fauxAssistantMessage("new work"),
-      writePlan("new session handoff"),
-      fauxAssistantMessage("saved"),
-    ]);
-    await finish(runtime);
-    expectHandoffCount(runtime, 1);
-    expect(runtime.replacement).toHaveBeenCalledOnce();
-  });
-
-  it("cancels a queued replacement when the session closes", async () => {
-    const closeSession: ExtensionFactory = (pi) => {
-      pi.on("agent_settled", async () => {
-        await runtime.session.extensionRunner.emit({
-          reason: "quit",
-          type: "session_shutdown",
-        });
-      });
-    };
-    const runtime = await start([contextHandoff, closeSession]);
-    runtime.faux.setResponses([
-      fauxAssistantMessage("done"),
-      fauxAssistantMessage("saved"),
-    ]);
-    await finish(runtime);
-    expect(runtime.replacement).not.toHaveBeenCalled();
-  });
-
-  it("keeps independent extension instances isolated", async () => {
-    const first = await start();
-    const second = await start();
-    const run = async (runtime: Awaited<ReturnType<typeof start>>) => {
-      runtime.faux.setResponses([
-        fauxAssistantMessage("done"),
-        writePlan("saved"),
-        fauxAssistantMessage("saved"),
-      ]);
-      await finish(runtime);
-      expectHandoffCount(runtime, 1);
-      expect(runtime.replacement).toHaveBeenCalledOnce();
-    };
-    await run(first);
-    await run(second);
-  });
+  expect(requests[0]).toContain("Subagent #1 (worker) is working");
+  expect(requests[0]).toContain("Assignment: Phase 3");
+  expect(requests[0]).toContain("/project/subagents/worker.jsonl");
+  expect(steer).toHaveBeenCalledWith("Use the updated scope");
+  expect(close).not.toHaveBeenCalled();
+  const reports = session.sessionManager
+    .getBranch()
+    .filter(
+      (entry) =>
+        entry.type === "custom_message" &&
+        entry.customType === "subagents:review",
+    );
+  expect(reports).toHaveLength(1);
+  expect(errors).not.toHaveBeenCalled();
 });

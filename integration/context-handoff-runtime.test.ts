@@ -1,10 +1,9 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   fauxAssistantMessage,
   fauxProvider,
-  fauxToolCall,
   InMemoryCredentialStore,
 } from "@earendil-works/pi-ai";
 import {
@@ -26,7 +25,6 @@ import clear from "../extensions/clear.ts";
 import contextHandoff from "../extensions/context-handoff.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
-const continuation = "Read PLAN.md and continue the plan.";
 
 const start = async (
   extensions: ExtensionFactory[],
@@ -45,7 +43,9 @@ const start = async (
     modelsStorePath: join(directory, "models-cache.json"),
     refreshOnCreate: false,
   });
-  const faux = fauxProvider({ models: [{ id: "handoff-runtime" }] });
+  const faux = fauxProvider({
+    models: [{ contextWindow: 872_000, id: "handoff-runtime" }],
+  });
   modelRuntime.registerNativeProvider(faux.provider);
   const sessions: AgentSession[] = [];
   const factory = vi.fn<CreateAgentSessionRuntimeFactory>(async (options) => {
@@ -72,11 +72,6 @@ const start = async (
       model: faux.getModel(),
     });
     sessions.push(result.session);
-    vi.spyOn(result.session, "getContextUsage").mockReturnValue({
-      contextWindow: 1000,
-      percent: 80,
-      tokens: 800,
-    });
     return { ...result, diagnostics: [], services };
   });
   const sessionDir = join(directory, "sessions");
@@ -128,41 +123,6 @@ const start = async (
     sessions,
     shutdown,
   };
-};
-
-const writeFileMessage = (path: string, content: string) => {
-  const call = fauxToolCall("write", { content, path });
-  return fauxAssistantMessage(call);
-};
-
-const writePlan = (content: string) => writeFileMessage("PLAN.md", content);
-
-const readPlan = () => {
-  const call = fauxToolCall("read", { path: "PLAN.md" });
-  return fauxAssistantMessage(call);
-};
-
-const expectFile = async (path: string, expected: string) => {
-  try {
-    const content = await readFile(path, "utf8");
-    expect(content).toBe(expected);
-  } catch (error) {
-    const warning = new Error("handoff verification failed", { cause: error });
-    process.emitWarning(warning);
-    throw error;
-  }
-};
-
-const expectNoContinuation = (session: AgentSession) => {
-  const messages = JSON.stringify(session.messages);
-  expect(messages).not.toContain(continuation);
-};
-
-const expectFreshContext = (messages: unknown) => {
-  const text = JSON.stringify(messages);
-  expect(text).toContain(continuation);
-  expect(text).not.toContain("old conversation secret marker");
-  expect(text).not.toContain("Stop regular work now");
 };
 
 afterEach(async () => {
@@ -335,173 +295,55 @@ it("reports an empty project without opening the picker", async () => {
 
 describe("automatic context handoff", () => {
   it.each<ExtensionContext["mode"]>(["tui", "rpc", "print", "json"])(
-    "saves the plan before a fresh %s session reads it and continues twice",
+    "continues twice without replacing the %s session",
     async (mode) => {
-      const test = await start([contextHandoff], mode);
-      const original = test.runtime.session;
-      const planPath = join(test.directory, "PLAN.md");
-      test.faux.setResponses([
-        fauxAssistantMessage("old conversation secret marker"),
-        writePlan("first saved plan"),
-        fauxAssistantMessage("first handoff complete"),
-        async (context) => {
-          expectFreshContext(context.messages);
-          await expectFile(planPath, "first saved plan");
-          expect(test.runtime.session).not.toBe(original);
-          return readPlan();
-        },
-        writeFileMessage("next-task.txt", "continued first task"),
-        writePlan("second saved plan"),
-        fauxAssistantMessage("second handoff complete"),
-        async (context) => {
-          expectFreshContext(context.messages);
-          await expectFile(planPath, "second saved plan");
-          vi.spyOn(test.runtime.session, "getContextUsage").mockReturnValue({
-            contextWindow: 1000,
-            percent: 10,
-            tokens: 100,
-          });
-          return readPlan();
-        },
-        writeFileMessage("next-task.txt", "continued second task"),
-        fauxAssistantMessage("continued successfully"),
-      ]);
-      await original.prompt("old conversation secret marker");
-      expect(test.sessions).toHaveLength(3);
-      const ids = test.sessions.map((session) =>
-        session.sessionManager.getSessionId(),
-      );
-      const distinctIds = new Set(ids);
-      expect(distinctIds.size).toBe(3);
-      test.sessions.slice(1).forEach((session) => {
-        const users = session.messages.filter(
-          (message) => message.role === "user",
-        );
-        expect(users).toHaveLength(1);
-        const serialized = JSON.stringify(users);
-        expect(serialized).toContain(continuation);
-      });
-      const taskPath = join(test.directory, "next-task.txt");
-      await expectFile(taskPath, "continued second task");
-      expect(test.errors).not.toHaveBeenCalled();
-      expect(test.shutdown).not.toHaveBeenCalled();
-    },
-  );
-
-  it("finishes corrective follow-ups before replacing the session", async () => {
-    let checks = 0;
-    const stopHook: ExtensionFactory = (pi) => {
-      pi.on("agent_settled", () => {
-        checks += 1;
-        if (checks > 2) return;
-        pi.sendUserMessage("Stop checks failed: correct PLAN.md.");
-      });
-    };
-    const test = await start([stopHook, contextHandoff], "tui");
-    test.faux.setResponses([
-      fauxAssistantMessage("work"),
-      writePlan("initial"),
-      fauxAssistantMessage("saved"),
-      writePlan("first correction"),
-      fauxAssistantMessage("corrected"),
-      writePlan("final correction"),
-      fauxAssistantMessage("corrected again"),
-      async () => {
-        const planPath = join(test.directory, "PLAN.md");
-        await expectFile(planPath, "final correction");
-        vi.spyOn(test.runtime.session, "getContextUsage").mockReturnValue(
-          undefined,
-        );
-        return fauxAssistantMessage("continued");
-      },
-    ]);
-    await test.runtime.session.prompt("work");
-    expect(test.sessions).toHaveLength(2);
-    expect(test.errors).not.toHaveBeenCalled();
-    expect(test.shutdown).not.toHaveBeenCalled();
-  });
-
-  it.each<"error" | "aborted">(["error", "aborted"])(
-    "does not replace after a corrective follow-up ends with %s",
-    async (stopReason) => {
-      let checks = 0;
-      const stopHook: ExtensionFactory = (pi) => {
-        pi.on("agent_settled", () => {
-          checks += 1;
-          if (checks !== 1) return;
-          pi.sendUserMessage("Correct the plan before continuing.");
+      const meter: ExtensionFactory = (pi) => {
+        pi.on("message_end", ({ message }) => {
+          if (message.role !== "assistant") return;
+          const part = message.content[0];
+          if (part?.type !== "text" || part.text === "finished") return;
+          return {
+            message: {
+              ...message,
+              usage: { ...message.usage, input: 400_000, totalTokens: 400_000 },
+            },
+          };
         });
       };
-      const test = await start([stopHook, contextHandoff], "tui");
+      const test = await start([meter, contextHandoff], mode);
       const original = test.runtime.session;
+      const id = original.sessionManager.getSessionId();
+      const requests: string[] = [];
       test.faux.setResponses([
-        fauxAssistantMessage("work"),
-        writePlan("saved"),
-        fauxAssistantMessage("saved"),
-        fauxAssistantMessage("failed correction", {
-          errorMessage: "scripted failure",
-          stopReason,
-        }),
+        fauxAssistantMessage("first marker"),
+        ({ messages }) => {
+          const request = JSON.stringify(messages);
+          requests.push(request);
+          return fauxAssistantMessage("second marker");
+        },
+        ({ messages }) => {
+          const request = JSON.stringify(messages);
+          requests.push(request);
+          return fauxAssistantMessage("finished");
+        },
       ]);
-      await original.prompt("work");
-      expect(test.sessions).toHaveLength(1);
+      await original.prompt("original marker");
       expect(test.runtime.session).toBe(original);
+      expect(test.sessions).toHaveLength(1);
+      expect(requests).toHaveLength(2);
+      requests.forEach((request) => {
+        expect(request).toContain(`agent-sessions read ${id} --jsonl`);
+        expect(request).not.toContain("marker");
+        expect(request).not.toContain("coordinating these subagents");
+        expect(request).not.toContain("PLAN.md");
+      });
+      const entries = original.sessionManager.getBranch();
+      const handoffs = entries.filter((entry) => entry.type === "compaction");
+      const transcript = JSON.stringify(entries);
+      expect(handoffs).toHaveLength(2);
+      expect(transcript).toContain("original marker");
       expect(test.errors).not.toHaveBeenCalled();
       expect(test.shutdown).not.toHaveBeenCalled();
-      expectNoContinuation(original);
     },
   );
-
-  it("reports replacement creation failure without using the invalidated context", async () => {
-    const test = await start([contextHandoff], "rpc");
-    const original = test.runtime.session;
-    const log = vi
-      .spyOn(process, "emitWarning")
-      .mockImplementation(() => undefined);
-    const failure = new Error("scripted creation failure");
-    test.factory.mockRejectedValueOnce(failure);
-    test.faux.setResponses([
-      fauxAssistantMessage("work"),
-      writePlan("saved"),
-      fauxAssistantMessage("saved"),
-    ]);
-    try {
-      await original.prompt("work");
-      expect(test.sessions).toHaveLength(1);
-      expect(test.errors).toHaveBeenCalledOnce();
-      const reportedError: unknown = expect.objectContaining({
-        error: "scripted creation failure",
-        event: "command",
-      });
-      expect(test.errors).toHaveBeenCalledWith(reportedError);
-      expect(log).toHaveBeenCalledOnce();
-      expectNoContinuation(original);
-      expect(test.shutdown).not.toHaveBeenCalled();
-    } finally {
-      log.mockRestore();
-    }
-  });
-
-  it("surfaces replacement cancellation without prompting the old session", async () => {
-    const cancel: ExtensionFactory = (pi) => {
-      pi.on("session_before_switch", () => ({ cancel: true }));
-    };
-    const test = await start([contextHandoff, cancel], "tui");
-    test.faux.setResponses([
-      fauxAssistantMessage("work"),
-      writePlan("saved"),
-      fauxAssistantMessage("saved"),
-    ]);
-    const original = test.runtime.session;
-    await original.prompt("work");
-    expect(test.runtime.session).toBe(original);
-    expect(test.sessions).toHaveLength(1);
-    expect(test.notify).toHaveBeenCalledWith(
-      "Context handoff session replacement cancelled",
-      "warning",
-    );
-    expectNoContinuation(original);
-    expect(test.errors).not.toHaveBeenCalled();
-    expect(test.shutdown).not.toHaveBeenCalled();
-  });
 });

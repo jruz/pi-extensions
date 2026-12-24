@@ -130,25 +130,9 @@ it("returns a typed failure when the configured model is unavailable", async () 
   }
 });
 
-it.each([
-  {
-    calls: 2,
-    level: undefined,
-    replies: ["Done"],
-    scenario: "unnotified",
-    status: "fulfilled",
-  },
-  {
-    calls: 1,
-    level: "stop",
-    replies: [],
-    scenario: "budget-stop",
-    status: "rejected",
-  },
-])(
-  "cleans up owned processes after $scenario settlement",
-  async (expected) => {
-    const { scenario } = expected;
+it.each([false, true])(
+  "keeps owned processes until worker close with handoff: %s",
+  async (handoff) => {
     const root = tmpdir();
     const prefix = join(root, "pi-worker-close-");
     const directory = await mkdtemp(prefix);
@@ -165,20 +149,20 @@ it.each([
             code: `
             await tools.background({
               action: "start",
-              notify_on_exit: ${scenario === "budget-stop"},
+              notify_on_exit: false,
               command: "printf '%s' $$ > owned.pid; exec sleep 60",
             });
             return await tools.bash({ command: "while ! test -s owned.pid; do sleep 0.02; done" });
           `,
           });
           const message = fauxAssistantMessage(call);
-          if (scenario !== "budget-stop") return message;
+          if (!handoff) return message;
           return {
             ...message,
             usage: {
               ...message.usage,
-              input: 1_000_000,
-              totalTokens: 1_000_000,
+              input: 400_000,
+              totalTokens: 400_000,
             },
           };
         },
@@ -192,12 +176,11 @@ it.each([
         const pidPath = join(directory, "owned.pid");
         const pidText = await readFile(pidPath, "utf8");
         const pid = Number(pidText);
-        const alive = Promise.resolve().then(() => process.kill(pid, 0));
-        const outcomes = await Promise.allSettled([alive]);
-        expect(outcomes[0].status).toBe(expected.status);
-        expect(turn.contextStop?.level).toBe(expected.level);
-        expect(turn.replies).toEqual(expected.replies);
-        expect(calls).toHaveLength(expected.calls);
+        expect(() => process.kill(pid, 0)).not.toThrow();
+        expect(turn).toEqual({ replies: ["Done"] });
+        expect(calls).toHaveLength(2);
+        const continued = calls[1]?.includes("agent-sessions read");
+        expect(continued).toBe(handoff);
         await opened.data.close();
         expect(() => process.kill(pid, 0)).toThrow(/ESRCH/u);
       } finally {
