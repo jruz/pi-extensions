@@ -121,7 +121,7 @@ describe("native Codex model discovery", () => {
     if (!model) throw new Error(`missing model: ${backendModel.slug}`);
     expect(model).toMatchObject({
       api: "openai-codex-responses",
-      contextWindow: 272000,
+      contextWindow: 872000,
       cost: { cacheRead: 0.4, cacheWrite: 10, input: 8, output: 40 },
       id: backendModel.slug,
       input: ["text", "image"],

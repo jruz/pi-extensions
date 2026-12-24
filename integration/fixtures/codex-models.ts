@@ -10,6 +10,7 @@ export const backendModel = {
   context_window: 272000,
   display_name: "GPT-6.3 Astra",
   input_modalities: ["text", "image", "audio"],
+  max_context_window: 872000,
   slug: "gpt-6.3-astra",
   supported_in_api: true,
   supported_reasoning_levels: [

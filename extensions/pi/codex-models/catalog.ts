@@ -59,7 +59,7 @@ const catalogModel = (
   return {
     data: {
       ...template,
-      contextWindow: model.context_window,
+      contextWindow: model.max_context_window ?? model.context_window,
       id: model.slug,
       input,
       name: model.display_name,

@@ -21,6 +21,7 @@ export const modelSchema = z
     context_window: z.number().int().positive(),
     display_name: z.string().min(1),
     input_modalities: z.array(modalitySchema).readonly(),
+    max_context_window: z.number().int().positive().nullish(),
     slug: z.string().min(1),
     supported_in_api: z.boolean(),
     supported_reasoning_levels: z.array(effortSchema).readonly(),
