@@ -17,7 +17,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, it, vi } from "vitest";
 import subagents, { registerSubagents } from "./index.ts";
-import type { Worker, WorkerTurn } from "./worker.types.ts";
+import type { Subagent, SubagentTurn } from "./subagent.types.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 10));
@@ -31,11 +31,11 @@ const setup = async (astra?: ReturnType<typeof fauxProvider>) => {
   const prefix = join(root, "pi-subagent-notices-");
   const directory = await mkdtemp(prefix);
   const rounds = Array.from({ length: 3 }, () =>
-    Promise.withResolvers<WorkerTurn>(),
+    Promise.withResolvers<SubagentTurn>(),
   );
   const prompts: string[] = [];
   const closed: boolean[] = [];
-  const worker: Worker = {
+  const subagent: Subagent = {
     close: () => {
       closed.push(true);
       return Promise.resolve();
@@ -43,12 +43,12 @@ const setup = async (astra?: ReturnType<typeof fauxProvider>) => {
     isStreaming: () => true,
     prompt: (message) => {
       const round = rounds[prompts.length];
-      if (round === undefined) throw new Error("unexpected worker prompt");
+      if (round === undefined) throw new Error("unexpected subagent prompt");
       prompts.push(message);
       return round.promise;
     },
     steer: () => Promise.resolve(true),
-    transcript: join(directory, "worker.jsonl"),
+    transcript: join(directory, "subagent.jsonl"),
   };
   const settingsManager = SettingsManager.inMemory({
     compaction: { enabled: false },
@@ -60,7 +60,7 @@ const setup = async (astra?: ReturnType<typeof fauxProvider>) => {
     extensionFactories: [
       (pi) => {
         if (astra === undefined) {
-          registerSubagents(pi, () => Promise.resolve(worker));
+          registerSubagents(pi, () => Promise.resolve(subagent));
           return;
         }
         pi.registerProvider(astra.provider);
@@ -104,9 +104,9 @@ const setup = async (astra?: ReturnType<typeof fauxProvider>) => {
     await rm(directory, { force: true, recursive: true });
     expect(errors).toEqual([]);
   });
-  const settle = async (index: number, outcome: WorkerTurn) => {
+  const settle = async (index: number, outcome: SubagentTurn) => {
     const round = rounds[index];
-    if (round === undefined) throw new Error("missing worker round");
+    if (round === undefined) throw new Error("missing subagent round");
     round.resolve(outcome);
     await tick();
   };
@@ -173,7 +173,7 @@ it("wakes an idle parent once for each settlement without polling or replay afte
   const runtime = await setup();
   runtime.faux.setResponses([
     call("spawn", { message: "Implement the correction" }),
-    fauxAssistantMessage("Waiting for the worker."),
+    fauxAssistantMessage("Waiting for the subagent."),
     call("steer", { id: 1, message: "Use the public SDK" }),
     fauxAssistantMessage("Waiting for the correction."),
     call("close", { id: 1 }),
@@ -213,7 +213,7 @@ it("rejects the legacy status action", async () => {
   expect(results[0]).toMatchObject({ isError: true });
 });
 
-it("consumes several settled rounds of one worker through feedback and close without replay", async () => {
+it("consumes several settled rounds of one subagent through feedback and close without replay", async () => {
   const runtime = await setup();
   runtime.faux.setResponses([
     call("spawn", { message: "Implement the feature" }),

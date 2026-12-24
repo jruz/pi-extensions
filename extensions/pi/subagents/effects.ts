@@ -37,11 +37,11 @@ export const createParentEffects = (
       activity.close();
       if (mode === "tui") ui.setStatus(statusKey, undefined);
     },
-    count: (count, workers) => {
+    count: (count, subagents) => {
       if (mode === "tui") ui.setStatus(statusKey, `${count}`);
-      const activities = workers.flatMap((worker) =>
-        worker.state === "running"
-          ? [{ id: `${worker.id}`, state: "working" as const }]
+      const activities = subagents.flatMap((subagent) =>
+        subagent.state === "running"
+          ? [{ id: `${subagent.id}`, state: "working" as const }]
           : [],
       );
       turns.replace(activities);

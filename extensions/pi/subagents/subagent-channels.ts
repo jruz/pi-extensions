@@ -5,14 +5,14 @@ import type {
 import { z } from "zod";
 import { registerChildActivity } from "../activity-status/source.ts";
 import type { ActivitySink } from "../../shared/activity.ts";
-import type { WorkerLifecycle } from "../../subagents/worker-lifecycle.types.ts";
+import type { SubagentLifecycle } from "../../subagents/subagent-lifecycle.types.ts";
 
 const pendingSchema = z
   .object({ count: z.number().int().nonnegative() })
   .readonly();
 
-export const createWorkerChannels =
-  (lifecycle: WorkerLifecycle) => (pi: ExtensionAPI) => {
+export const createSubagentChannels =
+  (lifecycle: SubagentLifecycle) => (pi: ExtensionAPI) => {
     const unsubscribe = pi.events.on("background:pending", (value) => {
       const pending = pendingSchema.safeParse(value);
       if (!pending.success) {
@@ -30,14 +30,14 @@ export const createWorkerChannels =
     });
   };
 
-export const createWorkerActivity =
+export const createSubagentActivity =
   (publish: ActivitySink) => (pi: ExtensionAPI) => {
     registerChildActivity(pi, publish);
   };
 
-export const bindWorkerErrors = (
+export const bindSubagentErrors = (
   session: AgentSession,
-  lifecycle: WorkerLifecycle,
+  lifecycle: SubagentLifecycle,
 ) =>
   session.bindExtensions({
     onError: ({ extensionPath, event, error }) => {
@@ -45,7 +45,7 @@ export const bindWorkerErrors = (
     },
   });
 
-export const subscribeWorkerReplies = (
+export const subscribeSubagentReplies = (
   session: AgentSession,
   reply: (text: string) => void,
 ) =>

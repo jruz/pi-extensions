@@ -19,7 +19,7 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import contextHandoff from "../extensions/context-handoff.ts";
 import { registerSubagents } from "../extensions/subagents/index.ts";
-import type { WorkerTurn } from "../extensions/subagents/worker.types.ts";
+import type { SubagentTurn } from "../extensions/subagents/subagent.types.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
 
@@ -148,7 +148,7 @@ it("keeps a running worker steerable across handoff and delivers its settlement 
   const steer = vi
     .fn<(message: string) => Promise<boolean>>()
     .mockResolvedValue(true);
-  const result = Promise.withResolvers<WorkerTurn>();
+  const result = Promise.withResolvers<SubagentTurn>();
   const agents: ExtensionFactory = (pi) => {
     registerSubagents(pi, () =>
       Promise.resolve({

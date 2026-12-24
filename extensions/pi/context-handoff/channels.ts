@@ -7,7 +7,7 @@ import {
   workerHandoffPrompt,
 } from "../../context-handoff/transitions.ts";
 import { readContextBudget } from "../shared/context-budget-effects.ts";
-import { readWorkerRoster } from "./effects.ts";
+import { readSubagentRoster } from "./effects.ts";
 
 const initialAssignment = (ctx: ExtensionContext): string => {
   const entry = ctx.sessionManager
@@ -50,8 +50,8 @@ const registerHandoff = (
 
 export const registerContextHandoff = (pi: ExtensionAPI): void => {
   registerHandoff(pi, (id) => {
-    const workers = readWorkerRoster(pi.events);
-    return handoffPrompt(id, workers);
+    const subagents = readSubagentRoster(pi.events);
+    return handoffPrompt(id, subagents);
   });
 };
 

@@ -11,7 +11,7 @@ import { createParentEffects } from "./effects.ts";
 import {
   describe,
   errors,
-  handoffWorker,
+  handoffSubagent,
   result,
   runtimeError,
   statusRoster,
@@ -20,7 +20,7 @@ import {
   workingCard,
 } from "../../subagents/presentation.ts";
 import { subagentReportCards } from "../../subagents/report-card.ts";
-import { workerRuntime } from "./worker-effects.ts";
+import { subagentModelRuntime } from "./subagent-effects.ts";
 import { createSubagentRuntime } from "../../subagents/runtime.ts";
 
 const message = z.string().trim().min(1).max(16000);
@@ -41,11 +41,11 @@ const messageParameter = Type.String({
   minLength: 1,
 });
 const toolMessage = Type.Optional(messageParameter);
-const workerId = Type.Integer({
-  description: "Worker ID for steer or close.",
+const subagentId = Type.Integer({
+  description: "Subagent ID for steer or close.",
   minimum: 1,
 });
-const toolId = Type.Optional(workerId);
+const toolId = Type.Optional(subagentId);
 const workerRole = Type.Literal("worker");
 const reviewerRole = Type.Literal("reviewer");
 const roleParameter = Type.Union([workerRole, reviewerRole], {
@@ -56,7 +56,7 @@ const toolRole = Type.Optional(roleParameter);
 
 export const registerSubagents = (
   pi: ExtensionAPI,
-  open: OpenSubagent<ReturnType<typeof workerRuntime>>,
+  open: OpenSubagent<ReturnType<typeof subagentModelRuntime>>,
 ) => {
   const notice = registerCardNotice(
     pi,
@@ -68,7 +68,7 @@ export const registerSubagents = (
     await owner.current?.runtime.closeAll();
     owner.current?.effects.close();
     const { cwd } = ctx;
-    const createRuntime = workerRuntime(ctx.modelRegistry);
+    const createRuntime = subagentModelRuntime(ctx.modelRegistry);
     const effects = createParentEffects(pi, ctx, notice);
     const runtime = createSubagentRuntime(
       async (role) => {
@@ -78,8 +78,8 @@ export const registerSubagents = (
       effects.notify,
       effects.report,
       (count) => {
-        const workers = runtime.status();
-        effects.count(count, workers);
+        const subagents = runtime.status();
+        effects.count(count, subagents);
       },
     );
     owner.current = { effects, runtime };
@@ -96,18 +96,18 @@ export const registerSubagents = (
   pi.events.on("subagents:request-handoff", () => {
     const current = owner.current;
     if (current === undefined) return;
-    const roster = current.runtime.status().map(handoffWorker);
+    const roster = current.runtime.status().map(handoffSubagent);
     pi.events.emit("subagents:handoff", roster);
   });
   pi.registerCommand("subagents", {
     description: "Show the current subagent roster",
     handler: (_args, ctx) => {
       const current = owner.current;
-      const workers = current === undefined ? [] : current.runtime.status();
+      const subagents = current === undefined ? [] : current.runtime.status();
       ctx.ui.notify(
-        workers.length === 0
+        subagents.length === 0
           ? "No subagents."
-          : workers.map(summarize).join("\n"),
+          : subagents.map(summarize).join("\n"),
         "info",
       );
       return Promise.resolve();
@@ -122,7 +122,7 @@ export const registerSubagents = (
         const input = request.safeParse(params);
         if (!input.success)
           return result(
-            "Invalid subagents action. Spawn and steer require a message. Steer and close require a worker ID.",
+            "Invalid subagents action. Spawn and steer require a message. Steer and close require a subagent ID.",
             true,
           );
         const current = owner.current;
@@ -133,7 +133,7 @@ export const registerSubagents = (
         switch (data.action) {
           case "close":
             if (!(await runtime.close(data.id)))
-              return result(errors["no-worker"], true);
+              return result(errors["no-subagent"], true);
             effects.forget(data.id);
             return result(
               `Closed Subagent #${data.id}. Saved messages are retained.`,
@@ -195,8 +195,8 @@ export const registerSubagents = (
         if (card !== undefined) return [card];
         const roster = statusRoster.safeParse(output.details);
         const rows = roster.success
-          ? roster.data.workers.flatMap((worker) =>
-              statusRows(worker, view.expanded),
+          ? roster.data.workers.flatMap((subagent) =>
+              statusRows(subagent, view.expanded),
             )
           : output.content.flatMap((part) =>
               part.type === "text" ? [{ text: part.text }] : [],
@@ -215,7 +215,7 @@ export const registerSubagents = (
 };
 
 export const createSubagents =
-  (open: OpenSubagent<ReturnType<typeof workerRuntime>>) =>
+  (open: OpenSubagent<ReturnType<typeof subagentModelRuntime>>) =>
   (pi: ExtensionAPI) => {
     registerSubagents(pi, open);
   };

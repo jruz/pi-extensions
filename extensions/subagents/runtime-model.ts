@@ -12,12 +12,12 @@ import type {
   Running,
   RuntimeErrorCode,
   Reply,
-  WorkerId,
+  SubagentId,
 } from "./runtime.types.ts";
 
 export const initialModel = (): Model => ({ sequence: 0, slots: [] });
 
-export const runningTurn = (model: Model, id: WorkerId) => {
+export const runningTurn = (model: Model, id: SubagentId) => {
   const slot = model.slots.find(({ status }) => status.id === id);
   return slot?.phase === "running" ? slot.status : undefined;
 };
@@ -125,7 +125,7 @@ export const update = (model: Model, msg: Msg): Transition => {
       };
     case "feedback": {
       const slot = model.slots.find(({ status }) => status.id === msg.id);
-      if (slot === undefined) return failure(model, "no-worker");
+      if (slot === undefined) return failure(model, "no-subagent");
       if (slot.phase === "opening") return failure(model, "not-streaming");
       if (slot.status.state === "context-stop")
         return failure(model, "context-stopped");

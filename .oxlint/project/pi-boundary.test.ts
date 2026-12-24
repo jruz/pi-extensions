@@ -23,10 +23,15 @@ const packages = [
 const boundaries = [
   "../pi/subagents/channels.ts",
   "../pi/subagents/effects.ts",
-  "../pi/subagents/worker-channels.ts",
-  "../pi/subagents/worker-effects.ts",
+  "../pi/subagents/subagent-channels.ts",
+  "../pi/subagents/subagent-effects.ts",
 ];
-const facades = ["index.ts", "worker.ts", "../future.ts", "../future/index.ts"];
+const facades = [
+  "index.ts",
+  "subagent.ts",
+  "../future.ts",
+  "../future/index.ts",
+];
 const imports = (source: string) => [
   `import value from "${source}";`,
   `import { value as alias } from "${source}";`,
@@ -77,8 +82,8 @@ it("enforces the registered Pi boundary across dependency syntax and paths", () 
           "custom-effects.ts",
           "effects-helper.ts",
           "nested/effects.ts",
-          "worker-effects.types.extra.ts",
-          "worker-effects.types.ts",
+          "subagent-effects.types.extra.ts",
+          "subagent-effects.types.ts",
         ].map((filename) =>
           invalid('import sdk from "@earendil-works/pi-ai";', "sdk", filename),
         ),
@@ -114,7 +119,7 @@ it("enforces the registered Pi boundary across dependency syntax and paths", () 
           ),
         ),
         invalid(
-          'import type { Value } from "../../pi/subagents/worker-effects.js";',
+          'import type { Value } from "../../pi/subagents/subagent-effects.js";',
           "adapter",
           "nested/core.ts",
         ),
@@ -126,7 +131,7 @@ it("enforces the registered Pi boundary across dependency syntax and paths", () 
           "require.resolve(path);",
           'import("./" + name);',
         ].flatMap((code) =>
-          ["core.ts", "worker.ts", "index.ts"].map((filename) =>
+          ["core.ts", "subagent.ts", "index.ts"].map((filename) =>
             invalid(code, "dynamic", filename),
           ),
         ),
@@ -143,7 +148,7 @@ it("enforces the registered Pi boundary across dependency syntax and paths", () 
           "export const loader = require;",
           "const loader = { require };",
         ].flatMap((code) =>
-          ["core.ts", "worker.ts", "index.ts"].map((filename) =>
+          ["core.ts", "subagent.ts", "index.ts"].map((filename) =>
             invalid(code, "loader", filename),
           ),
         ),
@@ -154,7 +159,7 @@ it("enforces the registered Pi boundary across dependency syntax and paths", () 
             `import * as loaders from '${source}'; const load = loaders.createRequire(import.meta.url);`,
             `const { createRequire: makeLoader } = require('${source}');`,
           ].flatMap((code) =>
-            ["core.ts", "worker.ts", "index.ts"].map((filename) =>
+            ["core.ts", "subagent.ts", "index.ts"].map((filename) =>
               invalid(code, "loader", filename),
             ),
           ),
@@ -178,7 +183,7 @@ it("enforces the registered Pi boundary across dependency syntax and paths", () 
         ),
         ...[
           "./core.types.ts",
-          "./worker-core.ts",
+          "./subagent-core.ts",
           "./nested/effects.ts",
           "../shared/tool-card.types.ts",
           "../shared/tool-card.types.js",
@@ -207,7 +212,7 @@ it("enforces the registered Pi boundary across dependency syntax and paths", () 
         valid("const load = require; load(path);", "../pi/effects.ts"),
         valid(
           "const { require: load } = module; load(path);",
-          "../pi/worker-effects.ts",
+          "../pi/subagent-effects.ts",
         ),
         valid(
           "import { createRequire as makeLoader } from 'node:module';",
@@ -232,12 +237,12 @@ it("treats types, nested indexes and retired adapters as core", () => {
   const core = [
     "../future.types.ts",
     "nested/index.ts",
-    "../future/worker.ts",
+    "../future/subagent.ts",
     "../future/pi/effects.ts",
     "channels.ts",
     "effects.ts",
-    "worker-channels.ts",
-    "worker-effects.ts",
+    "subagent-channels.ts",
+    "subagent-effects.ts",
     "../background/channels.ts",
     "../shared/tool-card.ts",
     "../shared/tool-card-rendering.ts",
@@ -322,7 +327,7 @@ it("rejects transitive dependencies through barrels, unclassified features, and 
       "../pi/shared/tool-card-rendering.ts",
       "../pi/subagents/effects.ts",
       "../future.ts",
-      "../subagents/worker.ts",
+      "../subagents/subagent.ts",
       ...packages,
     ].forEach((source) => {
       imports(source).forEach((code) => {

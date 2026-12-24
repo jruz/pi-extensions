@@ -10,8 +10,8 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import type { SubagentRole } from "../extensions/subagents/config.ts";
 import { createSubagentRuntime } from "../extensions/subagents/runtime.ts";
-import { openWorker } from "../extensions/subagents/worker.ts";
-import { createWorkerToolsFixture } from "./fixtures/subagents-worker-tools.ts";
+import { openSubagent } from "../extensions/subagents/subagent.ts";
+import { createSubagentToolsFixture } from "./fixtures/subagents-tools.ts";
 
 const toolNames = (messages: readonly Message[]) =>
   messages.flatMap((message) => {
@@ -23,7 +23,7 @@ const toolNames = (messages: readonly Message[]) =>
 const directories = new Set<string>();
 const workspace = async () => {
   const root = tmpdir();
-  const prefix = join(root, "pi-worker-tools-");
+  const prefix = join(root, "pi-subagent-tools-");
   const directory = await mkdtemp(prefix);
   directories.add(directory);
   vi.stubEnv("PI_CODING_AGENT_DIR", directory);
@@ -56,7 +56,7 @@ it.each([
       kind === "batch"
         ? { action: "start_batch", commands: [{ command }] }
         : { action: "start", command, notify_on_exit: true };
-    const modelRuntime = await createWorkerToolsFixture(
+    const modelRuntime = await createSubagentToolsFixture(
       directory,
       (context) => {
         const serialized = JSON.stringify(context.messages);
@@ -91,7 +91,7 @@ it.each([
     const notify = vi.fn<Parameters<typeof createSubagentRuntime>[1]>();
     const report = vi.fn<Parameters<typeof createSubagentRuntime>[2]>();
     const runtime = createSubagentRuntime(
-      () => openWorker(directory, role, () => Promise.resolve(modelRuntime)),
+      () => openSubagent(directory, role, () => Promise.resolve(modelRuntime)),
       notify,
       report,
     );
@@ -140,7 +140,7 @@ it.each(roles)(
     const assignment = "Implement the feature using the agreed API";
     const question = "Which API should this use?";
     const reply = "Use the public SDK API";
-    const modelRuntime = await createWorkerToolsFixture(
+    const modelRuntime = await createSubagentToolsFixture(
       directory,
       (context) => {
         const names = toolNames(context.messages);
@@ -162,24 +162,24 @@ it.each(roles)(
         return fauxAssistantMessage("Implemented with the public SDK API");
       },
     );
-    const opened = await openWorker(directory, role, () =>
+    const opened = await openSubagent(directory, role, () =>
       Promise.resolve(modelRuntime),
     );
     assert(opened.success);
-    const worker = opened.data;
-    const transcript = worker.transcript;
+    const subagent = opened.data;
+    const transcript = subagent.transcript;
     try {
-      const first = await worker.prompt(assignment);
+      const first = await subagent.prompt(assignment);
       expect(first).toEqual({ replies: [question] });
       expect(requests).toHaveLength(1);
-      const resumed = await worker.prompt(reply);
+      const resumed = await subagent.prompt(reply);
       expect(resumed).toEqual({
         replies: ["Implemented with the public SDK API"],
       });
-      expect(worker.transcript).toBe(transcript);
+      expect(subagent.transcript).toBe(transcript);
       expect(requests).toHaveLength(2);
     } finally {
-      await worker.close();
+      await subagent.close();
     }
   },
 );
@@ -189,7 +189,7 @@ it.each(roles)(
   async (role) => {
     const directory = await workspace();
     const requests: string[] = [];
-    const modelRuntime = await createWorkerToolsFixture(
+    const modelRuntime = await createSubagentToolsFixture(
       directory,
       (context) => {
         const serialized = JSON.stringify(context.messages);
@@ -202,26 +202,26 @@ it.each(roles)(
         return fauxAssistantMessage(call);
       },
     );
-    const opened = await openWorker(directory, role, () =>
+    const opened = await openSubagent(directory, role, () =>
       Promise.resolve(modelRuntime),
     );
     assert(opened.success);
-    const worker = opened.data;
-    const turn = worker.prompt("Run a check");
+    const subagent = opened.data;
+    const turn = subagent.prompt("Run a check");
     try {
       const pidPath = join(directory, "owned.pid");
       await vi.waitFor(() => readFile(pidPath));
       const pidText = await readFile(pidPath, "utf8");
       const pid = Number(pidText);
       process.kill(pid, 0);
-      await worker.close();
+      await subagent.close();
       await turn;
       expect(() => process.kill(pid, 0)).toThrow(/ESRCH/u);
       const completedRequests = requests.length;
-      await worker.close();
+      await subagent.close();
       expect(requests).toHaveLength(completedRequests);
     } finally {
-      await worker.close();
+      await subagent.close();
       await turn;
     }
   },
@@ -231,38 +231,41 @@ it.each(roles)(
 it("keeps direct shell and write tools unavailable to reviewers and their codemode scripts", async () => {
   const directory = await workspace();
   const requests: string[] = [];
-  const modelRuntime = await createWorkerToolsFixture(directory, (context) => {
-    const serialized = JSON.stringify(context.messages);
-    requests.push(serialized);
-    const names = toolNames(context.messages).sort();
-    expect(names).toEqual(["background", "codemode", "read"]);
-    if (requests.length === 1)
-      return fauxAssistantMessage([
-        fauxToolCall("bash", { command: "touch forbidden" }),
-        fauxToolCall("edit", {
-          edits: [{ newText: "Modified", oldText: "Review" }],
-          path: join(directory, "reviewer.md"),
-        }),
-        fauxToolCall("write", {
-          content: "forbidden",
-          path: join(directory, "forbidden"),
-        }),
-        fauxToolCall("codemode", {
-          code: 'return await tools.bash({ command: "touch forbidden" });',
-        }),
+  const modelRuntime = await createSubagentToolsFixture(
+    directory,
+    (context) => {
+      const serialized = JSON.stringify(context.messages);
+      requests.push(serialized);
+      const names = toolNames(context.messages).sort();
+      expect(names).toEqual(["background", "codemode", "read"]);
+      if (requests.length === 1)
+        return fauxAssistantMessage([
+          fauxToolCall("bash", { command: "touch forbidden" }),
+          fauxToolCall("edit", {
+            edits: [{ newText: "Modified", oldText: "Review" }],
+            path: join(directory, "reviewer.md"),
+          }),
+          fauxToolCall("write", {
+            content: "forbidden",
+            path: join(directory, "forbidden"),
+          }),
+          fauxToolCall("codemode", {
+            code: 'return await tools.bash({ command: "touch forbidden" });',
+          }),
+        ]);
+      const toolResults = context.messages.filter(
+        (message) => message.role === "toolResult",
+      );
+      expect(toolResults).toMatchObject([
+        { isError: true, toolName: "bash" },
+        { isError: true, toolName: "edit" },
+        { isError: true, toolName: "write" },
+        { isError: true, toolName: "codemode" },
       ]);
-    const toolResults = context.messages.filter(
-      (message) => message.role === "toolResult",
-    );
-    expect(toolResults).toMatchObject([
-      { isError: true, toolName: "bash" },
-      { isError: true, toolName: "edit" },
-      { isError: true, toolName: "write" },
-      { isError: true, toolName: "codemode" },
-    ]);
-    return fauxAssistantMessage("Read-only review complete");
-  });
-  const opened = await openWorker(directory, "reviewer", () =>
+      return fauxAssistantMessage("Read-only review complete");
+    },
+  );
+  const opened = await openSubagent(directory, "reviewer", () =>
     Promise.resolve(modelRuntime),
   );
   assert(opened.success);

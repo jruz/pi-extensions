@@ -154,7 +154,7 @@ it("enforces the complete extension rollout through the real CLI", () => {
           "cache-alert.ts",
           "tool-visibility.ts",
           "chat-preview.ts",
-          "subagents/worker-effects.ts",
+          "subagents/subagent-effects.ts",
           "codex-models/provider.ts",
           "activity-status/model.ts",
           "activity-status/index.ts",

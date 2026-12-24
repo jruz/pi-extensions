@@ -4,23 +4,23 @@ import type {
   Outcome,
   SubagentRuntime,
   SubagentStatus,
-  WorkerId,
+  SubagentId,
 } from "./runtime.types.ts";
-import type { OpenResult, Worker } from "./worker.types.ts";
+import type { OpenResult, Subagent } from "./subagent.types.ts";
 
 export type OpenSubagent<RuntimeFactory> = (
   cwd: string,
   role: SubagentRole,
   publish: ActivitySink,
   createRuntime: RuntimeFactory,
-) => Promise<OpenResult | Worker>;
+) => Promise<OpenResult | Subagent>;
 export type ParentEffects = Readonly<{
   notify: (report: Outcome) => void;
   report: (error: unknown) => void;
-  count: (count: number, workers: readonly SubagentStatus[]) => void;
+  count: (count: number, subagents: readonly SubagentStatus[]) => void;
   publish: ActivitySink;
   acknowledge: (status: SubagentStatus) => void;
-  forget: (id: WorkerId) => void;
+  forget: (id: SubagentId) => void;
   close: () => void;
 }>;
 export type ParentSession = Readonly<{

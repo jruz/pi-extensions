@@ -1,30 +1,30 @@
 import { expect, it, vi } from "vitest";
 import { createSubagentRuntime } from "./runtime.ts";
 import type { SubagentStatus } from "./runtime.types.ts";
-import type { OpenResult, Worker, WorkerTurn } from "./worker.types.ts";
+import type { OpenResult, Subagent, SubagentTurn } from "./subagent.types.ts";
 
-const setupWorker = () => {
-  const first = Promise.withResolvers<WorkerTurn>();
-  const second = Promise.withResolvers<WorkerTurn>();
+const setupSubagent = () => {
+  const first = Promise.withResolvers<SubagentTurn>();
+  const second = Promise.withResolvers<SubagentTurn>();
   const prompt = vi
-    .fn<Worker["prompt"]>()
+    .fn<Subagent["prompt"]>()
     .mockReturnValueOnce(first.promise)
     .mockReturnValueOnce(second.promise);
-  const worker: Worker = {
-    close: vi.fn<Worker["close"]>(),
+  const subagent: Subagent = {
+    close: vi.fn<Subagent["close"]>(),
     isStreaming: () => true,
     prompt,
-    steer: vi.fn<Worker["steer"]>().mockResolvedValue(true),
-    transcript: "/saved/worker.jsonl",
+    steer: vi.fn<Subagent["steer"]>().mockResolvedValue(true),
+    transcript: "/saved/subagent.jsonl",
   };
-  return { first, prompt, second, worker };
+  return { first, prompt, second, subagent };
 };
 
-it("installs each transition before callbacks resume the worker", async () => {
-  const { first, prompt, second, worker } = setupWorker();
+it("installs each transition before callbacks resume the subagent", async () => {
+  const { first, prompt, second, subagent } = setupSubagent();
   const open = vi
     .fn<() => Promise<OpenResult>>()
-    .mockResolvedValue({ data: worker, success: true });
+    .mockResolvedValue({ data: subagent, success: true });
   const notify = vi.fn<Parameters<typeof createSubagentRuntime>[1]>();
   const counts = vi.fn<(count: number) => void>();
   const report = vi.fn<Parameters<typeof createSubagentRuntime>[2]>();
@@ -72,8 +72,8 @@ it("installs each transition before callbacks resume the worker", async () => {
   }
 });
 
-it("keeps worker IDs monotonic after startup failure and removal", async () => {
-  const { first, worker } = setupWorker();
+it("keeps subagent IDs monotonic after startup failure and removal", async () => {
+  const { first, subagent } = setupSubagent();
   const failure = {
     error: { code: "model-unavailable", model: "missing", provider: "test" },
     success: false,
@@ -81,7 +81,7 @@ it("keeps worker IDs monotonic after startup failure and removal", async () => {
   const open = vi
     .fn<() => Promise<OpenResult>>()
     .mockResolvedValueOnce(failure)
-    .mockResolvedValue({ data: worker, success: true });
+    .mockResolvedValue({ data: subagent, success: true });
   const notify = vi.fn<Parameters<typeof createSubagentRuntime>[1]>();
   const report = vi.fn<Parameters<typeof createSubagentRuntime>[2]>();
   const runtime = createSubagentRuntime(open, notify, report);
@@ -103,13 +103,13 @@ it("keeps worker IDs monotonic after startup failure and removal", async () => {
   }
 });
 
-it("settles independent workers in completion order without replacing their peers", async () => {
-  const first = setupWorker();
-  const second = setupWorker();
+it("settles independent subagents in completion order without replacing their peers", async () => {
+  const first = setupSubagent();
+  const second = setupSubagent();
   const open = vi
     .fn<() => Promise<OpenResult>>()
-    .mockResolvedValueOnce({ data: first.worker, success: true })
-    .mockResolvedValueOnce({ data: second.worker, success: true });
+    .mockResolvedValueOnce({ data: first.subagent, success: true })
+    .mockResolvedValueOnce({ data: second.subagent, success: true });
   const notify = vi.fn<Parameters<typeof createSubagentRuntime>[1]>();
   const counts = vi.fn<(count: number) => void>();
   const report = vi.fn<Parameters<typeof createSubagentRuntime>[2]>();

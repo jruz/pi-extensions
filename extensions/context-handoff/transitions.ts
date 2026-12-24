@@ -9,14 +9,14 @@ export const workerHandoffPrompt = (sessionId: string, assignment: string) =>
 
 export const handoffPrompt = (
   sessionId: string,
-  workers: readonly string[],
+  subagents: readonly string[],
 ): string => {
   const prompt = continuationPrompt(sessionId);
-  if (workers.length === 0) return prompt;
+  if (subagents.length === 0) return prompt;
   return [
     prompt,
     "You are coordinating these subagents in the same session:",
-    ...workers,
+    ...subagents,
     "Keep using their existing IDs. Do not duplicate assignments. Running subagents will notify you automatically. Review settled work against the transcript and workspace diff before accepting it.",
   ].join("\n\n");
 };

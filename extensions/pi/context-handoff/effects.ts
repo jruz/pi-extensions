@@ -1,19 +1,19 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { z } from "zod";
 
-const workerSummary = z.string();
-const rosterSchema = z.array(workerSummary).readonly();
+const subagentSummary = z.string();
+const rosterSchema = z.array(subagentSummary).readonly();
 
-export const readWorkerRoster = (
+export const readSubagentRoster = (
   events: ExtensionAPI["events"],
 ): readonly string[] => {
-  const roster: { workers: readonly string[] } = { workers: [] };
+  const roster: { subagents: readonly string[] } = { subagents: [] };
   const unsubscribe = events.on("subagents:handoff", (value) => {
-    roster.workers = rosterSchema.parse(value);
+    roster.subagents = rosterSchema.parse(value);
   });
   try {
     events.emit("subagents:request-handoff", undefined);
-    return roster.workers;
+    return roster.subagents;
   } finally {
     unsubscribe();
   }

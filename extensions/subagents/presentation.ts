@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { CardRow, ToolCard } from "../shared/tool-card.types.ts";
 import { subagentRoleSchema } from "./config.ts";
 import type { RuntimeError, SubagentStatus } from "./runtime.types.ts";
-import type { OpenError } from "./worker.types.ts";
+import type { OpenError } from "./subagent.types.ts";
 
 const id = z.number().int().positive();
 const replyText = z.string();
@@ -14,15 +14,15 @@ const working = z.object({
   message: z.string(),
   role: subagentRoleSchema,
 });
-const statusWorker = z
+const rosterEntry = z
   .object({
     details: replies,
     summary: z.string(),
     tone: z.enum(["text", "warning", "error"]),
   })
   .readonly();
-const statusWorkers = z.array(statusWorker).readonly();
-export const statusRoster = z.object({ workers: statusWorkers }).readonly();
+const rosterEntries = z.array(rosterEntry).readonly();
+export const statusRoster = z.object({ workers: rosterEntries }).readonly();
 const expandHint: CardRow = { text: "… expand to view details", tone: "muted" };
 
 export const workingCard = (
@@ -51,7 +51,7 @@ export const errors = {
   "closed-during-start": "The agent was closed during startup.",
   "context-stopped":
     "This worker stopped at the context limit. Assign a fresh worker.",
-  "no-worker": "Unknown agent ID.",
+  "no-subagent": "Unknown agent ID.",
   "not-streaming":
     "The agent is between streaming turns. Feedback was not queued. Wait for the settlement notice before retrying.",
 };
@@ -72,7 +72,7 @@ export const runtimeError = (error: RuntimeError): string => {
   switch (error.code) {
     case "closed-during-start":
     case "context-stopped":
-    case "no-worker":
+    case "no-subagent":
     case "not-streaming":
       return errors[error.code];
     default:
@@ -102,7 +102,7 @@ const summarizeState = (status: SubagentStatus): string => {
   }
 };
 
-export const handoffWorker = (status: SubagentStatus): string => {
+export const handoffSubagent = (status: SubagentStatus): string => {
   const summary = summarizeState(status);
   if (status.state === "opening") return summary;
   const assignment = status.assignment.replaceAll(/\s+/gu, " ").trim();
@@ -149,7 +149,7 @@ export const describe = (
 };
 
 export const statusRows = (
-  { details, summary, tone }: z.infer<typeof statusWorker>,
+  { details, summary, tone }: z.infer<typeof rosterEntry>,
   expanded: boolean,
 ): readonly CardRow[] => {
   const row = { text: summary, tone };

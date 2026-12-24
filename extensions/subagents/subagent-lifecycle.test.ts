@@ -5,21 +5,21 @@ import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { AgentSession } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, it, vi } from "vitest";
-import { createWorkerToolsFixture } from "../../integration/fixtures/subagents-worker-tools.ts";
-import { openWorker } from "./worker.ts";
+import { createSubagentToolsFixture } from "../../integration/fixtures/subagents-tools.ts";
+import { openSubagent } from "./subagent.ts";
 
 const directories = new Set<string>();
 const open = async (
-  respond: Parameters<typeof createWorkerToolsFixture>[1],
+  respond: Parameters<typeof createSubagentToolsFixture>[1],
 ) => {
   const root = tmpdir();
   const prefix = join(root, "pi-worker-lifecycle-");
   const directory = await mkdtemp(prefix);
   directories.add(directory);
   vi.stubEnv("PI_CODING_AGENT_DIR", directory);
-  const runtime = await createWorkerToolsFixture(directory, respond);
+  const runtime = await createSubagentToolsFixture(directory, respond);
   const bind = vi.spyOn(AgentSession.prototype, "bindExtensions");
-  const opened = await openWorker(directory, "worker", () =>
+  const opened = await openSubagent(directory, "worker", () =>
     Promise.resolve(runtime),
   );
   assert(opened.success);

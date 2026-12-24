@@ -14,9 +14,9 @@ import type {
   Running,
   SubagentRuntime,
   SubagentStatus,
-  WorkerId,
+  SubagentId,
 } from "./runtime.types.ts";
-import type { OpenResult, Worker, WorkerTurn } from "./worker.types.ts";
+import type { OpenResult, Subagent, SubagentTurn } from "./subagent.types.ts";
 
 export type { SubagentRuntime } from "./runtime.types.ts";
 
@@ -27,56 +27,56 @@ export const createSubagentRuntime = (
   onActiveChange?: (count: number) => void,
 ): SubagentRuntime => {
   const resources: Resources = {
-    cleanups: new Map<WorkerId, Promise<boolean>>(),
-    workers: new Map<WorkerId, Worker>(),
+    cleanups: new Map<SubagentId, Promise<boolean>>(),
+    subagents: new Map<SubagentId, Subagent>(),
   };
   const state = { model: initialModel(), resources };
-  const workerFor = (id: WorkerId): Worker => {
-    const worker = state.resources.workers.get(id);
-    if (worker === undefined) throw new Error("Subagent worker missing");
-    return worker;
+  const subagentFor = (id: SubagentId): Subagent => {
+    const subagent = state.resources.subagents.get(id);
+    if (subagent === undefined) throw new Error("Subagent missing");
+    return subagent;
   };
-  const dispose = (id: WorkerId): Promise<boolean> => {
+  const dispose = (id: SubagentId): Promise<boolean> => {
     const owned = state.resources.cleanups.get(id);
     if (owned !== undefined) return owned;
-    const worker = workerFor(id);
+    const subagent = subagentFor(id);
     const cleanup = Promise.resolve().then(async () => {
-      await worker.close();
+      await subagent.close();
       return true;
     });
     state.resources = {
       cleanups: new Map([...state.resources.cleanups, [id, cleanup]]),
-      workers: new Map(
-        [...state.resources.workers].filter(([key]) => key !== id),
+      subagents: new Map(
+        [...state.resources.subagents].filter(([key]) => key !== id),
       ),
     };
     return cleanup;
   };
   const currentTurn = (status: Running) =>
     runningTurn(state.model, status.id)?.revision === status.revision;
-  const settle = (status: Running, worker: Worker, turn: WorkerTurn) => {
+  const settle = (status: Running, subagent: Subagent, turn: SubagentTurn) => {
     if (!currentTurn(status)) return;
     dispatch({
-      context: worker.context?.(),
+      context: subagent.context?.(),
       id: status.id,
       revision: status.revision,
-      transcript: worker.transcript,
+      transcript: subagent.transcript,
       turn,
       type: "settled",
     });
   };
   const prompt = (status: Running, message: string) => {
     if (!currentTurn(status)) return;
-    const worker = workerFor(status.id);
+    const subagent = subagentFor(status.id);
     Promise.resolve()
       .then(() => {
         if (!currentTurn(status)) return;
-        return worker.prompt(message).then(
+        return subagent.prompt(message).then(
           (turn) => {
-            settle(status, worker, turn);
+            settle(status, subagent, turn);
           },
           (error: unknown) => {
-            settle(status, worker, { error: String(error), replies: [] });
+            settle(status, subagent, { error: String(error), replies: [] });
           },
         );
       })
@@ -98,7 +98,7 @@ export const createSubagentRuntime = (
         prompt(effect.status, effect.message);
         return;
       case "steer":
-        return workerFor(effect.id)
+        return subagentFor(effect.id)
           .steer(effect.message)
           .then((result) => (result === false ? false : undefined));
     }
@@ -119,7 +119,7 @@ export const createSubagentRuntime = (
   const status = (): readonly SubagentStatus[] =>
     state.model.slots.map((slot) => {
       if (slot.phase !== "running") return slot.status;
-      const context = workerFor(slot.status.id).context?.();
+      const context = subagentFor(slot.status.id).context?.();
       return context === undefined ? slot.status : { ...slot.status, context };
     });
 
@@ -166,7 +166,7 @@ export const createSubagentRuntime = (
       }
       state.resources = {
         ...state.resources,
-        workers: new Map([...state.resources.workers, [id, opened.data]]),
+        subagents: new Map([...state.resources.subagents, [id, opened.data]]),
       };
       const transition = dispatch({
         assignment,
@@ -183,7 +183,7 @@ export const createSubagentRuntime = (
       const transition = dispatch({
         id,
         message: feedback,
-        streaming: running !== undefined && workerFor(id).isStreaming(),
+        streaming: running !== undefined && subagentFor(id).isStreaming(),
         type: "feedback",
       });
       const results = await Promise.all(transition.pending);

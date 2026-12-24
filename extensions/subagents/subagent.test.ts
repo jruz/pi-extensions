@@ -10,8 +10,8 @@ import {
 } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
-import { createWorkerToolsFixture } from "../../integration/fixtures/subagents-worker-tools.ts";
-import { openWorker } from "./worker.ts";
+import { createSubagentToolsFixture } from "../../integration/fixtures/subagents-tools.ts";
+import { openSubagent } from "./subagent.ts";
 
 it("loads the current Markdown into each new reviewer's system prompt", async () => {
   const root = tmpdir();
@@ -36,7 +36,7 @@ it("loads the current Markdown into each new reviewer's system prompt", async ()
     await writeFile(configPath, configText);
     const path = join(directory, "reviewer.md");
     const open = (role: "reviewer" | "worker") =>
-      openWorker(directory, role, () => Promise.resolve(runtime));
+      openSubagent(directory, role, () => Promise.resolve(runtime));
 
     const missing = await open("reviewer");
     expect(missing).toMatchObject({
@@ -50,7 +50,7 @@ it("loads the current Markdown into each new reviewer's system prompt", async ()
     const createRuntime = vi.fn<() => Promise<ModelRuntime>>(() =>
       Promise.resolve(runtime),
     );
-    const unreadable = await openWorker(directory, "reviewer", createRuntime);
+    const unreadable = await openSubagent(directory, "reviewer", createRuntime);
     expect(unreadable).toMatchObject({
       error: { code: "config-read", path },
       success: false,
@@ -115,7 +115,7 @@ it("returns a typed failure when the configured model is unavailable", async () 
         modelsPath: null,
         refreshOnCreate: false,
       });
-    const result = await openWorker(directory, "worker", createRuntime);
+    const result = await openSubagent(directory, "worker", createRuntime);
     expect(result).toEqual({
       error: {
         code: "model-unavailable",
@@ -139,7 +139,7 @@ it.each([false, true])(
     vi.stubEnv("PI_CODING_AGENT_DIR", directory);
     const calls: string[] = [];
     try {
-      const modelRuntime = await createWorkerToolsFixture(
+      const modelRuntime = await createSubagentToolsFixture(
         directory,
         (context) => {
           const serialized = JSON.stringify(context.messages);
@@ -167,7 +167,7 @@ it.each([false, true])(
           };
         },
       );
-      const opened = await openWorker(directory, "worker", () =>
+      const opened = await openSubagent(directory, "worker", () =>
         Promise.resolve(modelRuntime),
       );
       assert(opened.success);

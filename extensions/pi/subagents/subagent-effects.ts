@@ -27,19 +27,19 @@ import {
   checksBudget,
   needsCleanup,
   promptResult,
-} from "../../subagents/worker-lifecycle.ts";
-import { createWorkerLifecycle } from "./worker-lifecycle.ts";
+} from "../../subagents/subagent-lifecycle.ts";
+import { createSubagentLifecycle } from "./subagent-lifecycle.ts";
 import {
-  bindWorkerErrors,
-  createWorkerActivity,
-  createWorkerChannels,
-  subscribeWorkerReplies,
-} from "./worker-channels.ts";
-import type { OpenResult, Worker } from "../../subagents/worker.types.ts";
-import type { WorkerCleanup } from "../../subagents/worker-lifecycle.types.ts";
+  bindSubagentErrors,
+  createSubagentActivity,
+  createSubagentChannels,
+  subscribeSubagentReplies,
+} from "./subagent-channels.ts";
+import type { OpenResult, Subagent } from "../../subagents/subagent.types.ts";
+import type { SubagentCleanup } from "../../subagents/subagent-lifecycle.types.ts";
 
-const createWorkerCleanup =
-  (session: AgentSession): WorkerCleanup =>
+const createSubagentCleanup =
+  (session: AgentSession): SubagentCleanup =>
   () =>
     Promise.resolve()
       .then(() => session.abort())
@@ -72,7 +72,7 @@ const instructions = [
   "Stay within the assigned scope. Do not commit, push, or edit PLAN.md.",
 ].join("\n");
 
-const createWorker = async (
+const createSubagent = async (
   cwd: string,
   agentDir: string,
   modelRuntime: ModelRuntime,
@@ -81,8 +81,8 @@ const createWorker = async (
   role: SubagentRole,
   rolePrompt: string,
   publish: ActivitySink | undefined,
-): Promise<Worker> => {
-  const lifecycle = createWorkerLifecycle();
+): Promise<Subagent> => {
+  const lifecycle = createSubagentLifecycle();
   const globalDir = resolve(agentDir);
   const resourceLoader = new DefaultResourceLoader({
     agentDir,
@@ -94,11 +94,11 @@ const createWorker = async (
     appendSystemPromptOverride: (base) => [...base, rolePrompt],
     cwd,
     extensionFactories: [
-      createWorkerChannels(lifecycle),
+      createSubagentChannels(lifecycle),
       ...(role === "worker" ? [registerWorkerHandoff] : []),
       background,
       createCodemodeExtension({ mode: "on" }),
-      ...(publish === undefined ? [] : [createWorkerActivity(publish)]),
+      ...(publish === undefined ? [] : [createSubagentActivity(publish)]),
     ],
     noExtensions: true,
   });
@@ -134,7 +134,7 @@ const createWorker = async (
         ? ["read", "background", "codemode"]
         : ["read", "bash", "edit", "write", "background", "codemode"],
   });
-  await bindWorkerErrors(session, lifecycle);
+  await bindSubagentErrors(session, lifecycle);
   const canSteer = () => {
     const current = lifecycle.model();
     return acceptsFeedback(current);
@@ -142,7 +142,7 @@ const createWorker = async (
   const stopped = () => lifecycle.model().stopped;
   const context = () => stopped() ?? readContextBudget(session);
   const pendingSteers = new Set<Promise<unknown>>();
-  const cleanup = createWorkerCleanup(session);
+  const cleanup = createSubagentCleanup(session);
   const close = () => lifecycle.close(cleanup);
   if (lifecycle.model().errors.length > 0) {
     await close();
@@ -169,7 +169,7 @@ const createWorker = async (
       const before = stopped();
       if (before !== undefined) return { contextStop: before, replies: [] };
       const replies: string[] = [];
-      const unsubscribe = subscribeWorkerReplies(session, (text) => {
+      const unsubscribe = subscribeSubagentReplies(session, (text) => {
         replies.push(text);
       });
       try {
@@ -209,7 +209,7 @@ const createWorker = async (
   };
 };
 
-export const workerRuntime =
+export const subagentModelRuntime =
   (registry: ModelRegistry) => async (provider: string) => {
     const runtime = await ModelRuntime.create();
     const native = registry.getRegisteredNativeProvider(provider);
@@ -222,7 +222,7 @@ export const workerRuntime =
     return runtime;
   };
 
-export const openWorker = async (
+export const openSubagent = async (
   cwd: string,
   role: SubagentRole,
   createRuntime: (provider: string) => Promise<ModelRuntime>,
@@ -244,7 +244,7 @@ export const openWorker = async (
       error: { code: "model-unavailable", model: modelId, provider },
       success: false,
     };
-  const worker = await createWorker(
+  const subagent = await createSubagent(
     cwd,
     agentDir,
     modelRuntime,
@@ -254,5 +254,5 @@ export const openWorker = async (
     prompt.data,
     publish,
   );
-  return { data: worker, success: true };
+  return { data: subagent, success: true };
 };

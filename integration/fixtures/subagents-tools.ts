@@ -9,7 +9,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
-export const createWorkerToolsFixture = async (
+export const createSubagentToolsFixture = async (
   directory: string,
   respond: (
     context: TranscriptContext,

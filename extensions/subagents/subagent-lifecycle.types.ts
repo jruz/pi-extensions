@@ -1,9 +1,9 @@
 import type { ContextBudget } from "../shared/context-budget.types.ts";
 
-export type WorkerCleanup = () => Promise<readonly unknown[]>;
+export type SubagentCleanup = () => Promise<readonly unknown[]>;
 
-export type WorkerLifecycle = Readonly<{
-  close: (cleanup: WorkerCleanup) => Promise<void>;
+export type SubagentLifecycle = Readonly<{
+  close: (cleanup: SubagentCleanup) => Promise<void>;
   model: () => Model;
   fail: (error: string) => void;
   pending: (count: number) => void;

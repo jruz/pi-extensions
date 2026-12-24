@@ -12,7 +12,7 @@ import {
 import { ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
 import { createSubagentRuntime } from "./runtime.ts";
-import { openWorker } from "./worker.ts";
+import { openSubagent } from "./subagent.ts";
 
 it("keeps the original assignment, worker ID and queued steering through two 400k handoffs", async () => {
   const root = tmpdir();
@@ -91,7 +91,7 @@ it("keeps the original assignment, worker ID and queued steering through two 400
     const report = vi.fn<Parameters<typeof createSubagentRuntime>[2]>();
     const runtime = createSubagentRuntime(
       () =>
-        openWorker(directory, "worker", () => Promise.resolve(modelRuntime)),
+        openSubagent(directory, "worker", () => Promise.resolve(modelRuntime)),
       notify,
       report,
     );

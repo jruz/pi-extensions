@@ -27,8 +27,8 @@ import {
   publishActivity,
   type ActivityUpdate,
 } from "../extensions/shared/activity.ts";
-import { openWorker } from "../extensions/subagents/worker.ts";
-import { createWorkerToolsFixture } from "./fixtures/subagents-worker-tools.ts";
+import { openSubagent } from "../extensions/subagents/subagent.ts";
+import { createSubagentToolsFixture } from "./fixtures/subagents-tools.ts";
 
 const started = z.object({ id: z.uuid() });
 const batchStarted = z.object({
@@ -279,7 +279,7 @@ it("preserves real child worker activity without adding a background activity so
   vi.stubEnv("PI_CODING_AGENT_DIR", directory);
   const test = await createPi(directory);
   const requests: string[] = [];
-  const runtime = await createWorkerToolsFixture(directory, (context) => {
+  const runtime = await createSubagentToolsFixture(directory, (context) => {
     const messages = JSON.stringify(context.messages);
     requests.push(messages);
     if (requests.length !== 1) return fauxAssistantMessage("Done");
@@ -295,7 +295,7 @@ it("preserves real child worker activity without adding a background activity so
     return fauxAssistantMessage(call);
   });
   const publish = publishActivity(test.pi.events);
-  const opened = await openWorker(
+  const opened = await openSubagent(
     directory,
     "worker",
     () => Promise.resolve(runtime),

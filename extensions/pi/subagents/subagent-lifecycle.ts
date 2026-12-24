@@ -1,12 +1,12 @@
-import { initialModel, update } from "../../subagents/worker-lifecycle.ts";
+import { initialModel, update } from "../../subagents/subagent-lifecycle.ts";
 import type {
   Model,
   Msg,
-  WorkerCleanup,
-  WorkerLifecycle,
-} from "../../subagents/worker-lifecycle.types.ts";
+  SubagentCleanup,
+  SubagentLifecycle,
+} from "../../subagents/subagent-lifecycle.types.ts";
 
-export const createWorkerLifecycle = (): WorkerLifecycle => {
+export const createSubagentLifecycle = (): SubagentLifecycle => {
   const state: { model: Model; closing?: Promise<void> } = {
     model: initialModel(),
   };
@@ -37,11 +37,11 @@ export const createWorkerLifecycle = (): WorkerLifecycle => {
         type: "settle",
       });
     });
-  const close = (cleanup: WorkerCleanup): Promise<void> => {
+  const close = (cleanup: SubagentCleanup): Promise<void> => {
     if (state.closing !== undefined) return state.closing;
     const effects = dispatch({ type: "close" });
     if (!effects.includes("cleanup"))
-      throw new Error("Worker cleanup not requested");
+      throw new Error("Subagent cleanup not requested");
     state.closing = Promise.resolve()
       .then(cleanup)
       .then((failures) => dispatch({ failures, type: "closed" }))

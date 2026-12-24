@@ -13,7 +13,7 @@ import {
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import { registerSubagents } from "../../extensions/subagents/index.ts";
-import { openWorker } from "../../extensions/subagents/worker.ts";
+import { openSubagent } from "../../extensions/subagents/subagent.ts";
 
 export default function subagentsFixture(pi: ExtensionAPI) {
   if (process.argv.includes("failure-probe")) {
@@ -139,7 +139,7 @@ export default function subagentsFixture(pi: ExtensionAPI) {
     await writeFile(reviewerPath, "Review only the supplied diff.");
   });
   registerSubagents(pi, (cwd, role) =>
-    openWorker(cwd, role, async () => {
+    openSubagent(cwd, role, async () => {
       const runtime = await ModelRuntime.create({
         credentials: new InMemoryCredentialStore(),
         modelsPath: null,

@@ -18,7 +18,7 @@ export const classify = (filename: string) => {
       localName.endsWith(".ts") &&
       !localName.endsWith(".types.ts")) ||
     /^[^/]+\/index\.ts$/u.test(localName) ||
-    localName === "subagents/worker.ts"
+    localName === "subagents/subagent.ts"
   )
     return "facade";
   return "core";

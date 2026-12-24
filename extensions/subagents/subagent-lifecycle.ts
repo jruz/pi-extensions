@@ -1,5 +1,5 @@
-import type { WorkerTurn } from "./worker.types.ts";
-import type { Model, Msg, Transition } from "./worker-lifecycle.types.ts";
+import type { SubagentTurn } from "./subagent.types.ts";
+import type { Model, Msg, Transition } from "./subagent-lifecycle.types.ts";
 
 export const initialModel = (): Model => ({
   closeFailures: [],
@@ -22,7 +22,7 @@ export const promptResult = (
   replies: readonly string[],
   failed: boolean,
   error: string | undefined,
-): WorkerTurn => {
+): SubagentTurn => {
   if (model.errors.length > 0)
     return { error: model.errors.join("\n"), replies };
   if (model.stopped !== undefined)
