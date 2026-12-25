@@ -164,8 +164,38 @@ afterEach(async () => {
 });
 
 describe("Codex account swap", () => {
-  it("automatically continues once after the new credentials are available", async () => {
+  it("swaps accounts in a fresh session without starting a conversation", async () => {
     const runtime = await setup();
+    await runtime.session.prompt("/codex-account-swap");
+    expect(runtime.session.messages).toEqual([]);
+    expect(runtime.faux.state.callCount).toBe(0);
+    const auth = await runtime.modelRuntime.getAuth("openai-codex");
+    expect(auth).toMatchObject({
+      auth: { apiKey: "synthetic-account-2-id" },
+    });
+    expect(runtime.notify).toHaveBeenCalledWith(
+      "Codex account swapped: account-1 -> account-2",
+      "warning",
+    );
+    expect(runtime.errors).not.toHaveBeenCalled();
+  });
+
+  it("does not treat session metadata as an existing conversation", async () => {
+    const runtime = await setup();
+    runtime.session.sessionManager.appendSessionInfo("New session");
+    await runtime.session.prompt("/codex-account-swap account-2");
+    expect(runtime.session.messages).toEqual([]);
+    expect(runtime.faux.state.callCount).toBe(0);
+    expect(runtime.setStatus).toHaveBeenLastCalledWith(
+      "codex-account-swap",
+      "account-2",
+    );
+    expect(runtime.errors).not.toHaveBeenCalled();
+  });
+
+  it("automatically continues an existing conversation once after the new credentials are available", async () => {
+    const runtime = await setup();
+    await runtime.session.prompt("Start working");
     runtime.faux.setResponses([
       async (context) => {
         const auth = await runtime.modelRuntime.getAuth("openai-codex");
@@ -183,7 +213,7 @@ describe("Codex account swap", () => {
     await runtime.session.prompt("/codex-account-swap");
     await vi.waitFor(() => {
       expect(runtime.session.isStreaming).toBe(false);
-      expect(runtime.faux.state.callCount).toBe(1);
+      expect(runtime.faux.state.callCount).toBe(2);
     });
     const response = runtime.session.messages.at(-1);
     expect(response).toMatchObject({

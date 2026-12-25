@@ -73,6 +73,13 @@ export default function (pi: ExtensionAPI): void {
           `Codex account swapped: ${previous} -> ${account}`,
           "warning",
         );
+        const hasConversation = ctx.sessionManager
+          .getBranch()
+          .some(
+            (entry) =>
+              entry.type === "message" && entry.message.role === "user",
+          );
+        if (!hasConversation) return;
         pi.sendUserMessage("continue");
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
