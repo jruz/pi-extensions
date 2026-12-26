@@ -145,13 +145,19 @@ it.each([false, true])(
     const prefix = join(root, "pi-worker-close-");
     const directory = await mkdtemp(prefix);
     vi.stubEnv("PI_CODING_AGENT_DIR", directory);
-    const calls: string[] = [];
+    const calls: string[][] = [];
     try {
       const modelRuntime = await createSubagentToolsFixture(
         directory,
         (context) => {
-          const serialized = JSON.stringify(context.messages);
-          calls.push(serialized);
+          const prompts = context.messages.flatMap(({ role, content }) => {
+            if (role !== "user") return [];
+            if (typeof content === "string") return [content];
+            return content.flatMap((part) =>
+              part.type === "text" ? [part.text] : [],
+            );
+          });
+          calls.push(prompts);
           if (calls.length > 1) return fauxAssistantMessage("Done");
           const call = fauxToolCall("codemode", {
             code: `
@@ -186,7 +192,8 @@ it.each([false, true])(
         const pidText = await readFile(pidPath, "utf8");
         const pid = Number(pidText);
         expect(() => process.kill(pid, 0)).not.toThrow();
-        const continued = calls[1]?.includes("sessions_read_chat");
+        const command = `sessions_read_chat({ id: "${opened.data.sessionId}" })`;
+        const continued = calls[1]?.some((text) => text.includes(command));
         expect(continued).toBe(handoff);
         await opened.data.close();
         expect(await turn).toEqual({ replies: ["Done"] });
