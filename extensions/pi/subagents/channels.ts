@@ -11,6 +11,7 @@ import { createParentEffects } from "./effects.ts";
 import {
   describe,
   errors,
+  fastUnavailableCard,
   handoffSubagent,
   result,
   runtimeError,
@@ -49,8 +50,7 @@ const toolId = Type.Optional(subagentId);
 const workerRole = Type.Literal("worker");
 const reviewerRole = Type.Literal("reviewer");
 const roleParameter = Type.Union([workerRole, reviewerRole], {
-  description:
-    "Spawn role. Reviewer assignments need acceptance criteria and an inline diff or explicitly scoped saved diff path.",
+  description: "Spawn role. Omission selects worker.",
 });
 const toolRole = Type.Optional(roleParameter);
 
@@ -116,8 +116,15 @@ export const registerSubagents = (
   registerCardTool(
     pi,
     {
-      description:
-        "Spawn independent subagents for scoped coding assignments in the shared workspace. Specify role worker or reviewer; reviewer is opt-in and its assignment must include acceptance criteria and either an inline diff or an explicitly scoped saved diff path. Steer and close require the agent ID. Spawn returns before work finishes. Pi sends settlement automatically; do other independent work or end your turn and do not poll. Include allowed files, constraints, and acceptance checks. When a subagent settles, inspect its transcript and the workspace diff; settlement is not acceptance. Steer sends feedback to the same session or continues it after settlement. Close stops the subagent and leaves its saved transcript. Do not edit the same files concurrently.",
+      description: [
+        "Spawn a subagent in the shared workspace.",
+        "Spawn returns an ID and transcript path.",
+        "Use the ID for steer and close.",
+        "Use the transcript to inspect the subagent's conversation and tool calls.",
+        "Pi delivers subagent replies automatically when the turn ends.",
+        "Steer sends feedback to the same session.",
+        "Close stops the subagent and retains its transcript.",
+      ].join("\n"),
       async execute(_id, params) {
         const input = request.safeParse(params);
         if (!input.success)
@@ -152,8 +159,11 @@ export const registerSubagents = (
                   )
                 : await runtime.steer(data.id, data.message);
             if (!reply.success) {
-              const error = runtimeError(reply.error);
-              return result(error, true);
+              const { error } = reply;
+              const details =
+                error.code === "fast-unavailable" ? error : undefined;
+              const message = runtimeError(error);
+              return result(message, true, details);
             }
             if (previous !== undefined) effects.acknowledge(previous);
             const text = describe(reply.data);
@@ -191,7 +201,9 @@ export const registerSubagents = (
     },
     {
       result: (output, view, context) => {
-        const card = workingCard(output.details, view.expanded);
+        const card = context.isError
+          ? fastUnavailableCard(output.details)
+          : workingCard(output.details, view.expanded);
         if (card !== undefined) return [card];
         const roster = statusRoster.safeParse(output.details);
         const rows = roster.success

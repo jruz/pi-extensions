@@ -56,10 +56,36 @@ export const errors = {
     "The agent is between streaming turns. Feedback was not queued. Wait for the settlement notice before retrying.",
 };
 
+const fastUnavailable = z
+  .object({
+    code: z.literal("fast-unavailable"),
+    model: z.string(),
+    provider: z.string(),
+  })
+  .readonly();
+
+const fastReason = (provider: string, model: string) =>
+  `Fast unavailable for ${provider}/${model}.`;
+
+export const fastUnavailableCard = (details: unknown): ToolCard | undefined => {
+  const parsed = fastUnavailable.safeParse(details);
+  if (!parsed.success) return undefined;
+  const { provider, model } = parsed.data;
+  return {
+    rows: [
+      { text: fastReason(provider, model) },
+      { text: "Refresh Codex models or disable fast in subagents.json." },
+    ],
+    state: "failure",
+    status: "Failed",
+    title: "Subagents",
+  };
+};
+
 const startupError = (error: OpenError): string => {
   switch (error.code) {
     case "fast-unavailable":
-      return `Fast unavailable for ${error.provider}/${error.model}. Refresh Codex models or disable fast in subagents.json.`;
+      return `Subagent failed to start: ${fastReason(error.provider, error.model)}`;
     case "model-unavailable":
       return `Subagent model unavailable: ${error.provider}/${error.model} (subagents.json)`;
     case "config-read":
@@ -139,12 +165,6 @@ export const describe = (
         ...status.replies,
       ].join("\n");
     case "review":
-      return [
-        status.role === "worker"
-          ? `${summary} Review the workspace diff and transcript before accepting the work or sending feedback.`
-          : `${summary} Consider the findings before deciding on the work.`,
-        ...status.replies,
-      ].join("\n");
     case "failed":
       return [summary, ...status.replies].join("\n");
   }

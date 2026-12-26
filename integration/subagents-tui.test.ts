@@ -100,9 +100,7 @@ it("renders subagent notices and keeps the transcript across correction and clos
         expect(expanded).not.toContain("AGENT_SCRIPTED_TOOL_OUTPUT");
         expect(expanded).not.toContain("Transcript:");
         const parent = await readFile(sessionFile, "utf8");
-        expect(parent).toContain(
-          "is ready for review. Review the workspace diff and transcript before accepting the work or sending feedback.\\nCorrected draft",
-        );
+        expect(parent).toContain("is ready for review.\\nCorrected draft");
         expect(parent).toContain("Which API should this use?");
         const paths = parent.match(/Transcript: \/[^\s"\\]+\/subagents\//gu);
         expect(paths).toHaveLength(2);
