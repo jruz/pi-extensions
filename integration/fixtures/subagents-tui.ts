@@ -126,16 +126,20 @@ export default function subagentsFixture(pi: ExtensionAPI) {
       reviewer: {
         model: "reviewer-probe",
         provider: "reviewer-probe",
+        "system-prompt": "reviewer-system-prompt.md",
         thinkingLevel: "high",
       },
       worker: {
         model: "worker-probe",
         provider: "worker-probe",
+        "system-prompt": "worker-system-prompt.md",
         thinkingLevel: "low",
       },
     });
     await writeFile(path, config);
-    const reviewerPath = join(agentDir, "reviewer.md");
+    const workerPath = join(agentDir, "worker-system-prompt.md");
+    await writeFile(workerPath, "Worker prompt");
+    const reviewerPath = join(agentDir, "reviewer-system-prompt.md");
     await writeFile(reviewerPath, "Review only the supplied diff.");
   });
   registerSubagents(pi, (cwd, role) =>

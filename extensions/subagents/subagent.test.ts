@@ -32,9 +32,14 @@ it("loads the current Markdown into each new reviewer's system prompt", async ()
       thinkingLevel: "off",
     };
     const configPath = join(directory, "subagents.json");
-    const configText = JSON.stringify({ reviewer: config, worker: config });
+    const configText = JSON.stringify({
+      reviewer: { ...config, "system-prompt": "reviewer-system-prompt.md" },
+      worker: { ...config, "system-prompt": "worker-system-prompt.md" },
+    });
     await writeFile(configPath, configText);
-    const path = join(directory, "reviewer.md");
+    const workerPath = join(directory, "worker-system-prompt.md");
+    await writeFile(workerPath, "Worker prompt");
+    const path = join(directory, "reviewer-system-prompt.md");
     const open = (role: "reviewer" | "worker") =>
       openSubagent(directory, role, () => Promise.resolve(runtime));
 
@@ -104,11 +109,14 @@ it("returns a typed failure when the configured model is unavailable", async () 
     const config = {
       model: "missing-model",
       provider: "missing-provider",
+      "system-prompt": "worker-system-prompt.md",
       thinkingLevel: "low",
     };
     const path = join(directory, "subagents.json");
     const text = JSON.stringify(config);
     await writeFile(path, text);
+    const workerPath = join(directory, "worker-system-prompt.md");
+    await writeFile(workerPath, "Worker prompt");
     const createRuntime = () =>
       ModelRuntime.create({
         credentials: new InMemoryCredentialStore(),

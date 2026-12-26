@@ -18,7 +18,7 @@ import { registerWorkerHandoff } from "../context-handoff/channels.ts";
 import { readContextBudget } from "../shared/context-budget-effects.ts";
 import { lastTurnFailed } from "../../shared/settled-turn.ts";
 import {
-  readReviewerPrompt,
+  readRolePrompt,
   readSubagentConfig,
   type SubagentConfig,
   type SubagentRole,
@@ -67,11 +67,6 @@ const createSubagentCleanup =
           return [...failures, error];
         }
       });
-
-const instructions = [
-  "You are a coding subagent reporting to the parent agent.",
-  "Stay within the assigned scope. Do not commit, push, or edit PLAN.md.",
-].join("\n");
 
 const createSubagent = async (
   cwd: string,
@@ -232,10 +227,7 @@ export const openSubagent = async (
   const agentDir = getAgentDir();
   const config = await readSubagentConfig(agentDir, role);
   if (!config.success) return config;
-  const prompt =
-    role === "reviewer"
-      ? await readReviewerPrompt(agentDir)
-      : { data: instructions, success: true as const };
+  const prompt = await readRolePrompt(agentDir, config.data["system-prompt"]);
   if (!prompt.success) return prompt;
   const { model: modelId, provider, fast } = config.data;
   const modelRuntime = await createRuntime(provider);

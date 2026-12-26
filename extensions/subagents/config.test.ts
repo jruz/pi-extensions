@@ -8,8 +8,18 @@ import {
   type ConfigResult,
 } from "./config.ts";
 
-const worker = { model: "worker", provider: "one", thinkingLevel: "low" };
-const reviewer = { model: "reviewer", provider: "two", thinkingLevel: "high" };
+const worker = {
+  model: "worker",
+  provider: "one",
+  "system-prompt": "worker-system-prompt.md",
+  thinkingLevel: "low",
+};
+const reviewer = {
+  model: "reviewer",
+  provider: "two",
+  "system-prompt": "reviewer-system-prompt.md",
+  thinkingLevel: "high",
+};
 
 const withConfig = async (
   text: string | undefined,

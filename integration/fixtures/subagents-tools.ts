@@ -39,9 +39,14 @@ export const createSubagentToolsFixture = async (
   });
   const config = { model, provider: faux.provider.id, thinkingLevel: "off" };
   const configPath = join(directory, "subagents.json");
-  const configText = JSON.stringify({ reviewer: config, worker: config });
+  const configText = JSON.stringify({
+    reviewer: { ...config, "system-prompt": "reviewer-system-prompt.md" },
+    worker: { ...config, "system-prompt": "worker-system-prompt.md" },
+  });
   await writeFile(configPath, configText);
-  const reviewerPath = join(directory, "reviewer.md");
+  const workerPath = join(directory, "worker-system-prompt.md");
+  await writeFile(workerPath, "Worker prompt");
+  const reviewerPath = join(directory, "reviewer-system-prompt.md");
   await writeFile(reviewerPath, "Review without modifying files.");
   return runtime;
 };

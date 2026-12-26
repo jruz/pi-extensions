@@ -243,7 +243,7 @@ it("keeps direct shell and write tools unavailable to reviewers and their codemo
           fauxToolCall("bash", { command: "touch forbidden" }),
           fauxToolCall("edit", {
             edits: [{ newText: "Modified", oldText: "Review" }],
-            path: join(directory, "reviewer.md"),
+            path: join(directory, "reviewer-system-prompt.md"),
           }),
           fauxToolCall("write", {
             content: "forbidden",
@@ -276,7 +276,7 @@ it("keeps direct shell and write tools unavailable to reviewers and their codemo
     const forbidden = readFile(forbiddenPath);
     await expect(forbidden).rejects.toThrow(/ENOENT/u);
     expect(requests).toHaveLength(2);
-    const reviewerPath = join(directory, "reviewer.md");
+    const reviewerPath = join(directory, "reviewer-system-prompt.md");
     const reviewerPrompt = await readFile(reviewerPath, "utf8");
     expect(reviewerPrompt).toBe("Review without modifying files.");
   } finally {

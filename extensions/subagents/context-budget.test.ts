@@ -31,9 +31,16 @@ it("keeps the original assignment, worker ID and queued steering through two 400
     });
     const configPath = join(directory, "subagents.json");
     const config = JSON.stringify({
-      worker: { model, provider: faux.provider.id, thinkingLevel: "off" },
+      worker: {
+        model,
+        provider: faux.provider.id,
+        "system-prompt": "worker-system-prompt.md",
+        thinkingLevel: "off",
+      },
     });
     await writeFile(configPath, config);
+    const workerPath = join(directory, "worker-system-prompt.md");
+    await writeFile(workerPath, "Worker prompt");
     const settings =
       '{"cacheWarming":"idle","compaction":{"enabled":true,"reserveTokens":90000,"keepRecentTokens":1}}\n';
     const globalSettings = join(directory, "settings.json");

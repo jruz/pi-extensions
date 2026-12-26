@@ -145,16 +145,21 @@ it.each(["worker", "reviewer"])(
     const astra = fauxProvider({ models: [{ id: model }], provider });
     const { directory, faux, session } = await setup(astra);
     vi.stubEnv("PI_CODING_AGENT_DIR", directory);
-    const config = { model, provider, thinkingLevel: "low" };
+    const config = {
+      model,
+      provider,
+      "system-prompt": `${role}-system-prompt.md`,
+      thinkingLevel: "low",
+    };
     const other = { ...config, model: "unregistered-model" };
     const roles = JSON.stringify({
       reviewer: role === "reviewer" ? config : other,
       worker: role === "worker" ? config : other,
     });
     const configPath = join(directory, "subagents.json");
-    const reviewerPath = join(directory, "reviewer.md");
+    const promptPath = join(directory, `${role}-system-prompt.md`);
     await writeFile(configPath, roles);
-    await writeFile(reviewerPath, "Review the supplied diff.");
+    await writeFile(promptPath, `${role} prompt`);
     astra.setResponses([fauxAssistantMessage("Astra completed the task.")]);
     faux.setResponses([
       call("spawn", { message: "Verify this diff: -old\\n+new", role }),

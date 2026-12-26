@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { z } from "zod";
 
 export const subagentRoleSchema = z.enum(["worker", "reviewer"]);
@@ -10,6 +10,7 @@ const configSchema = z
     fast: z.boolean().optional(),
     model: z.string().trim().min(1),
     provider: z.string().trim().min(1),
+    "system-prompt": z.string().trim().min(1),
     thinkingLevel: z.enum([
       "off",
       "minimal",
@@ -43,30 +44,29 @@ export type ConfigResult =
   | Readonly<{ success: true; data: SubagentConfig }>
   | Readonly<{ success: false; error: ConfigError }>;
 
-const reviewerPromptSchema = z
-  .string()
-  .refine((text) => text.trim().length > 0);
+const rolePromptSchema = z.string().refine((text) => text.trim().length > 0);
 
-type ReviewerPromptResult =
+type RolePromptResult =
   | Readonly<{ success: true; data: string }>
   | Readonly<{ success: false; error: ConfigError }>;
 
-export const readReviewerPrompt = async (
+export const readRolePrompt = async (
   agentDir: string,
-): Promise<ReviewerPromptResult> => {
-  const path = join(agentDir, "reviewer.md");
+  promptPath: string,
+): Promise<RolePromptResult> => {
+  const path = resolve(agentDir, promptPath);
   const text = await readFile(path, "utf8").catch((error: unknown) => error);
   if (typeof text !== "string")
     return {
       error: { code: "config-read", detail: String(text), path },
       success: false,
     };
-  const prompt = reviewerPromptSchema.safeParse(text);
+  const prompt = rolePromptSchema.safeParse(text);
   if (!prompt.success)
     return {
       error: {
         code: "config-invalid",
-        detail: "Reviewer instructions are blank",
+        detail: "Role instructions are blank",
         path,
       },
       success: false,
