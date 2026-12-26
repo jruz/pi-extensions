@@ -66,16 +66,19 @@ it("recovers a surviving tmux job once after its owner is killed", async () => {
     const [first, second] = await Promise.all([a, b]);
     const entry = z.object({
       command: z.string(),
-      id: z.uuid(),
       state: z.string(),
     });
-    const entries = z.array(entry);
+    const group = z.object({ entries: z.array(entry), id: z.uuid() });
+    const entries = z.array(group);
     const firstResult = await list(first);
     const secondResult = await list(second);
     const firstJobs = entries.parse(firstResult);
     const secondJobs = entries.parse(secondResult);
     expect([...firstJobs, ...secondJobs]).toEqual([
-      { command: "echo ready; exec sleep 60", id, state: "running" },
+      {
+        entries: [{ command: "echo ready; exec sleep 60", state: "running" }],
+        id,
+      },
     ]);
     const owner = firstJobs.length === 1 ? first : second;
     const recovered = await readStatus(owner, id);

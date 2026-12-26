@@ -19,7 +19,13 @@ it("hands pending jobs to one replacement owner without retaining its publicatio
   const id = randomUUID();
   try {
     first.runtime.pending.send({ type: "activated" });
-    first.runtime.pending.send({ id, type: "job-started" });
+    first.runtime.pending.send({
+      batch: {
+        batchId: id,
+        entries: [{ command: "work", id, state: "started" }],
+      },
+      type: "batch-started",
+    });
     first.runtime.pending.send({ type: "deactivated" });
     await releaseRuntime(first.runtime, "reload", file, cwd);
     const next = claimRuntime("reload", file, cwd, (effect) => {

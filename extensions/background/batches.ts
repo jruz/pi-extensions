@@ -20,11 +20,13 @@ export const launchBatch = async (
   signal: AbortSignal | undefined,
 ): Promise<BatchLaunch> => {
   signal?.throwIfAborted();
+  const groupId = randomUUID();
   const launches = commands.map(
-    async ({ command, cwd: directory }): Promise<Launch> => {
+    async ({ command, cwd: directory }, index): Promise<Launch> => {
       try {
         const jobCwd = directory === undefined ? cwd : resolve(cwd, directory);
-        const id = await jobs.start(command, jobCwd, signal, true);
+        const group = commands.length > 1 ? { id: groupId, index } : undefined;
+        const id = await jobs.start(command, jobCwd, signal, group);
         return { command, id, state: "started" };
       } catch (error) {
         return {
@@ -36,8 +38,16 @@ export const launchBatch = async (
     },
   );
   const entries = await Promise.all(launches);
-  return { batchId: randomUUID(), entries };
+  const [first] = entries;
+  const batchId =
+    entries.length === 1 && first?.state === "started" ? first.id : groupId;
+  return { batchId, entries };
 };
+
+export const processIds = (batch: BatchLaunch) =>
+  batch.entries.flatMap((entry) =>
+    entry.state === "started" ? [entry.id] : [],
+  );
 
 const readStatus = async (
   jobs: Jobs,
@@ -60,18 +70,14 @@ export const collectBatch = async (
   signal?: AbortSignal,
 ) => {
   const outcomes = batch.entries.map(async (entry) => {
-    const command = entry.command.slice(0, 200).replace(/\s+/gu, " ");
-    if (entry.state === "launch_failed") return { ...entry, command };
+    const { command } = entry;
+    if (entry.state === "launch_failed") return entry;
     const status = present.has(entry.id)
       ? await readStatus(jobs, entry.id, signal)
       : undefined;
-    if (status === undefined)
-      return { command, id: entry.id, state: "stopped" as const };
-    const { output, ...outcome } = status;
-    if (outcome.state === "running") return { ...outcome, command };
-    return status.state === "exited" && status.exitCode === 0
-      ? { ...outcome, command }
-      : { ...outcome, command, output: output.slice(-1024) };
+    if (status === undefined) return { command, state: "stopped" as const };
+    const { id: _id, ...outcome } = status;
+    return { ...outcome, command };
   });
   const entries = await Promise.all(outcomes);
   return { batchId: batch.batchId, entries };

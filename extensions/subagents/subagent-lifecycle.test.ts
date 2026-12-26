@@ -47,7 +47,7 @@ it.each(["close", "extension-error", "failed-turn"])(
       responses.push(serialized);
       if (responses.length === 1) {
         const call = fauxToolCall("codemode", {
-          code: `return await tools.background({ action: "start", notify_on_exit: true, command: "printf '%s' $$ > owned.pid; exec sleep 60" });`,
+          code: `return await tools.background_start({ commands: [{ command: "printf '%s' $$ > owned.pid; exec sleep 60" }] });`,
         });
         return fauxAssistantMessage(call);
       }

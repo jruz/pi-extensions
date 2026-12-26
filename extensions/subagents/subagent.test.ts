@@ -155,10 +155,8 @@ it.each([false, true])(
           if (calls.length > 1) return fauxAssistantMessage("Done");
           const call = fauxToolCall("codemode", {
             code: `
-            await tools.background({
-              action: "start",
-              notify_on_exit: false,
-              command: "printf '%s' $$ > owned.pid; exec sleep 60",
+            await tools.background_start({
+              commands: [{ command: "printf '%s' $$ > owned.pid; exec sleep 60" }],
             });
             return await tools.bash({ command: "while ! test -s owned.pid; do sleep 0.02; done" });
           `,
@@ -180,16 +178,18 @@ it.each([false, true])(
       );
       assert(opened.success);
       try {
-        const turn = await opened.data.prompt("Run checks");
+        const turn = opened.data.prompt("Run checks");
+        await vi.waitFor(() => {
+          expect(calls).toHaveLength(2);
+        });
         const pidPath = join(directory, "owned.pid");
         const pidText = await readFile(pidPath, "utf8");
         const pid = Number(pidText);
         expect(() => process.kill(pid, 0)).not.toThrow();
-        expect(turn).toEqual({ replies: ["Done"] });
-        expect(calls).toHaveLength(2);
         const continued = calls[1]?.includes("agent-sessions read");
         expect(continued).toBe(handoff);
         await opened.data.close();
+        expect(await turn).toEqual({ replies: ["Done"] });
         expect(() => process.kill(pid, 0)).toThrow(/ESRCH/u);
       } finally {
         await opened.data.close();

@@ -7,10 +7,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 export default (pi: ExtensionAPI): void => {
   const faux = fauxProvider({ models: [{ id: "probe" }], provider: "probe" });
-  const start = fauxToolCall("background", {
-    action: "start",
-    command: "sleep 30",
-    notify_on_exit: true,
+  const start = fauxToolCall("background_start", {
+    commands: [{ command: "sleep 30" }],
   });
   faux.setResponses([
     fauxAssistantMessage(start),

@@ -5,7 +5,7 @@ export type PendingModel = Readonly<{
   batches: ReadonlyMap<string, BatchLaunch>;
   completedBatches: ReadonlyMap<string, BatchStatus>;
   monitoringStopped: boolean;
-  notifications: ReadonlySet<string>;
+  stopping: ReadonlySet<string>;
 }>;
 
 export type PendingMsg =
@@ -13,9 +13,7 @@ export type PendingMsg =
   | Readonly<{ type: "deactivated" }>
   | Readonly<{ type: "monitoring-stopped" }>
   | Readonly<{ type: "monitoring-resumed" }>
-  | Readonly<{ type: "job-started"; id: string }>
-  | Readonly<{ type: "job-accepted"; id: string }>
-  | Readonly<{ type: "job-stopped"; id: string }>
+  | Readonly<{ type: "stopping" | "stop-failed" | "stopped"; id: string }>
   | Readonly<{ type: "batch-started"; batch: BatchLaunch }>
   | Readonly<{ type: "batch-accepted"; report: BatchStatus }>;
 

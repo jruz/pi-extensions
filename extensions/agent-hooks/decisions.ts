@@ -1,4 +1,4 @@
-import { batchRequest } from "../background/start-request.ts";
+import { startRequest } from "../background/start-request.ts";
 import type {
   HookDecision,
   HookPlan,
@@ -25,13 +25,9 @@ const toolRun = (event: ToolRequest): HookRun => ({
 });
 
 export const toolPlan = (event: ToolRequest): HookPlan => {
-  const action =
-    event.toolName === "background" ? event.input["action"] : undefined;
-  if (action !== "start_batch") {
-    const request = action === "start" ? { ...event, toolName: "bash" } : event;
-    return { decision: allow, runs: [toolRun(request)] };
-  }
-  const batch = batchRequest.safeParse(event.input);
+  if (event.toolName !== "background_start")
+    return { decision: allow, runs: [toolRun(event)] };
+  const batch = startRequest.safeParse(event.input);
   if (!batch.success) {
     return { decision: { block: true, reason: batch.error.message }, runs: [] };
   }

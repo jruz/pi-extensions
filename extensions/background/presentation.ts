@@ -7,10 +7,11 @@ import {
 import { z } from "zod";
 import { formatDuration } from "../shared/duration.ts";
 import { timingFailure, timingWarning } from "./timing.ts";
+import { lifecycleWarning } from "./job-text.ts";
 
 const jobFields = {
   command: z.string().optional(),
-  id: z.uuid().optional(),
+  lifecycleError: z.string().optional(),
   output: z.string().optional(),
   timingError: timingFailure.optional(),
 };
@@ -33,10 +34,14 @@ const launchFailure = z.object({
   state: z.literal("launch_failed"),
 });
 const batchEntry = z.union([jobSchema, launchFailure]);
-const batchSchema = z.object({
-  batchId: z.uuid(),
-  entries: z.array(batchEntry).readonly(),
-});
+const entries = z.array(batchEntry).readonly();
+const batchSchema = z.object({ entries });
+const runSchema = z.object({ entries, id: z.uuid() }).readonly();
+const runsSchema = z.array(runSchema).readonly();
+
+export const publicRun = (
+  batch: Readonly<{ batchId: string; entries: readonly unknown[] }>,
+) => runSchema.parse({ entries: batch.entries, id: batch.batchId });
 const listSchema = z.array(jobSchema).readonly();
 const callSchema = z.object({
   action: z.string().optional(),
@@ -66,15 +71,11 @@ const statusFor = (job: CardJob) => {
   }
 };
 
-export const batchText = (
-  batch: z.infer<typeof batchSchema>,
-  view: Readonly<{ ids: boolean; diagnostics: boolean }>,
-) =>
+const batchText = (batch: z.infer<typeof batchSchema>, diagnostics: boolean) =>
   batch.entries
     .map((entry, index) => {
       const status =
         entry.state === "launch_failed" ? "Launch failed" : statusFor(entry);
-      const id = view.ids && entry.id !== undefined ? ` ${entry.id}` : "";
       const time =
         entry.state === "exited" && entry.elapsedSeconds !== undefined
           ? ` (${formatDuration(entry.elapsedSeconds)})`
@@ -83,15 +84,16 @@ export const batchText = (
       const warning =
         entry.timingError === undefined
           ? ""
-          : `\n${timingWarning(entry.timingError, view.diagnostics)}`;
-      const summary = `${index + 1}. ${status}${id}${time}${command}${warning}`;
-      return view.diagnostics &&
-        entry.output !== undefined &&
-        entry.output !== ""
+          : `\n${timingWarning(entry.timingError, diagnostics)}`;
+      const summary = `${index + 1}. ${status}${time}${command}${warning}${lifecycleWarning(entry)}`;
+      return diagnostics && entry.output !== undefined && entry.output !== ""
         ? `${summary}\n${entry.output}`
         : summary;
     })
     .join("\n");
+
+export const runText = (run: z.infer<typeof runSchema>, diagnostics: boolean) =>
+  batchText(run, diagnostics);
 
 const card = (
   state: CardState,
@@ -170,7 +172,7 @@ const batchCard = (
   const failed = batch.entries.some(
     (entry) => entry.state !== "exited" || entry.exitCode !== 0,
   );
-  const summary = batchText(batch, { diagnostics: expanded, ids: false });
+  const summary = batchText(batch, expanded);
   const hint: CardRow[] =
     !expanded &&
     batch.entries.some(
@@ -181,10 +183,14 @@ const batchCard = (
       ? [{ text: "… expand to view diagnostics", tone: "muted" }]
       : [];
   const rows = [body(summary), ...hint];
-  if (source === "launch") return card("running", "Batch submitted", rows);
-  if (running) return card("running", "Batch running", rows);
-  const label =
-    source === "notice" ? "Batch finished" : "Batch status: finished";
+  if (source === "launch") {
+    const started = batch.entries.some((entry) => entry.state === "started");
+    return started
+      ? card("running", "Started", rows)
+      : card("failure", "Launch failed", rows);
+  }
+  if (running) return card("running", "Running", rows);
+  const label = source === "notice" ? "Finished" : "Status: finished";
   return card(failed ? "failure" : "success", label, rows);
 };
 
@@ -198,7 +204,34 @@ const completionRow = (job: z.infer<typeof batchEntry>): CompactCall => {
   };
 };
 
+const runCard = (
+  run: z.infer<typeof runSchema>,
+  expanded: boolean,
+  source: "launch" | "status" | "notice",
+) => {
+  const [entry] = run.entries;
+  if (
+    run.entries.length === 1 &&
+    entry !== undefined &&
+    entry.state !== "launch_failed"
+  )
+    return jobCard(
+      entry,
+      expanded,
+      source === "status" ? undefined : entry.command,
+    );
+  return batchCard(run, expanded, source);
+};
+
 export const backgroundCompletion = (details: unknown, expanded: boolean) => {
+  const run = runSchema.safeParse(details);
+  if (run.success)
+    return [
+      {
+        ...runCard(run.data, expanded, "notice"),
+        compact: run.data.entries.map(completionRow),
+      },
+    ];
   const batch = batchSchema.safeParse(details);
   if (batch.success)
     return [
@@ -224,8 +257,22 @@ export const backgroundResult = (
     const reason = withoutJobId(text, view.args);
     return [card("failure", "Failed", [body(reason)])];
   }
-  const batch = batchSchema.safeParse(details);
+  const run = runSchema.safeParse(details);
   const call = callSchema.safeParse(view.args);
+  if (run.success) {
+    const source =
+      call.success && call.data.id !== undefined ? "status" : "launch";
+    return [runCard(run.data, view.expanded, source)];
+  }
+  const runs = runsSchema.safeParse(details);
+  if (runs.success && runs.data.length > 0) {
+    const rows = runs.data.map((item) => {
+      const summary = runText(item, false);
+      return body(summary);
+    });
+    return [card("idle", "Jobs", rows)];
+  }
+  const batch = batchSchema.safeParse(details);
   if (batch.success) {
     const source =
       call.success && call.data.action === "status" ? "status" : "launch";

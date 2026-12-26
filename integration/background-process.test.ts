@@ -55,13 +55,16 @@ it("starts real tmux jobs from Pi, retains bounded output, and cleans up on stop
     ]);
     const runningResult = await pi.run({
       action: "start",
-      command: runningCommand,
+      commands: [{ command: runningCommand }],
     });
     const running = started.parse(runningResult);
     const firstPid = await readPid(pi, running.id);
     const activeJobs = await pi.run({ action: "list" });
     expect(activeJobs).toEqual([
-      { command: runningCommand, id: running.id, state: "running" },
+      {
+        entries: [{ command: runningCommand, state: "running" }],
+        id: running.id,
+      },
     ]);
     const stopStarted = performance.now();
     await pi.run({ action: "stop", id: running.id });
@@ -76,13 +79,19 @@ it("starts real tmux jobs from Pi, retains bounded output, and cleans up on stop
       "echo early; printf '%0150d\\n' {1..400}; pwd; echo final; exit 7";
     const fastResult = await pi.call({
       action: "start",
-      command,
-      cwd: relative,
+      commands: [{ command, cwd: relative }],
     });
     expect(fastResult.isError).toBe(false);
     const fast = started.parse(fastResult.details);
     expect(fastResult.content).toEqual([
-      { text: `Started background job ${fast.id}\n\n${command}`, type: "text" },
+      {
+        text: [
+          `Background job ${fast.id}`,
+          `1. Started — ${command}`,
+          "You will receive a message when all commands finish.",
+        ].join("\n\n"),
+        type: "text",
+      },
     ]);
     await expect
       .poll(() => readStatus(pi, fast.id))
@@ -96,14 +105,13 @@ it("starts real tmux jobs from Pi, retains bounded output, and cleans up on stop
     expect(output).not.toContain("early");
     expect(output.length).toBeLessThanOrEqual(16_384);
     const statusResult = await pi.call({ action: "status", id: fast.id });
-    expect(statusResult.content).toEqual([
-      { text: `Exited with code 7: ${fast.id}\n\n${output}`, type: "text" },
-    ]);
+    const captured: unknown = expect.stringContaining(output);
+    expect(statusResult.content).toEqual([{ text: captured, type: "text" }]);
 
     const gate = join(cwd, "finish");
     await pi.run({
       action: "start",
-      command: "until [[ -f finish ]]; do sleep 0.05; done",
+      commands: [{ command: "until [[ -f finish ]]; do sleep 0.05; done" }],
     });
     await expect
       .poll(() => pi.setStatus.mock.lastCall)
@@ -114,7 +122,10 @@ it("starts real tmux jobs from Pi, retains bounded output, and cleans up on stop
       .toEqual(["background-jobs", undefined]);
 
     const graceful = `trap 'sleep 0.1; echo done > cleanup; exit' TERM; sleep 60 & echo $!; wait`;
-    const gracefulResult = await pi.run({ action: "start", command: graceful });
+    const gracefulResult = await pi.run({
+      action: "start",
+      commands: [{ command: graceful }],
+    });
     const manual = started.parse(gracefulResult);
     await readPid(pi, manual.id);
     await pi.run({ action: "stop", id: manual.id });
@@ -122,7 +133,10 @@ it("starts real tmux jobs from Pi, retains bounded output, and cleans up on stop
     const manualCleanup = await readFile(marker, "utf8");
     expect(manualCleanup).toBe("done\n");
     await rm(marker);
-    const ownedResult = await pi.run({ action: "start", command: graceful });
+    const ownedResult = await pi.run({
+      action: "start",
+      commands: [{ command: graceful }],
+    });
     const owned = started.parse(ownedResult);
     const secondPid = await readPid(pi, owned.id);
     await pi.runner.emit({ reason: "new", type: "session_shutdown" });
@@ -143,9 +157,9 @@ it("starts real tmux jobs from Pi, retains bounded output, and cleans up on stop
   }
 }, 15_000);
 
-it("reclaims finished tmux jobs without reducing running capacity", async () => {
+it("reclaims finished tmux jobs while other commands keep running", async () => {
   const root = tmpdir();
-  const cwd = await mkdtemp(`${root}/pi-capacity-test-`);
+  const cwd = await mkdtemp(`${root}/pi-reclaim-test-`);
   const jobs = createJobs(cwd);
   const gated =
     'socket="${TMUX%%,*}"; printf "%s\\n" "$socket"; until [[ -f finish ]]; do sleep 0.05; done; printf "timing-corruption%.0s" {1..4} > "${socket%/*}/exit.time"; echo done';
@@ -155,8 +169,7 @@ it("reclaims finished tmux jobs without reducing running capacity", async () => 
       jobs.start("exec sleep 60", cwd),
     );
     await Promise.all(workers);
-    const overCapacity = jobs.start("exit 0", cwd);
-    await expect(overCapacity).rejects.toThrow("limit of 8 running jobs");
+    await jobs.start("exec sleep 60", cwd);
     await expect
       .poll(async () => (await jobs.status(first)).output)
       .toMatch(/\/socket$/u);
@@ -177,7 +190,7 @@ it("reclaims finished tmux jobs without reducing running capacity", async () => 
     });
     const list = await jobs.list();
     const running = list.filter((job) => job.state === "running");
-    expect(running).toHaveLength(8);
+    expect(running).toHaveLength(9);
     const replacementStatus = await jobs.status(replacement);
     expect(replacementStatus).toMatchObject({ state: "running" });
   } finally {

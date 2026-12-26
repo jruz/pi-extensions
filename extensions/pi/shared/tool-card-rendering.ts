@@ -48,14 +48,15 @@ export const summary = (
   const lines = calls.map(({ name, args, durationMs, status }) => {
     const time = durationMs === undefined ? "" : duration(durationMs);
     const file = name === "read" || name === "edit" || name === "write";
-    const tool = name === "background" ? "bg" : name;
+    const background = name === "background" || name === "background_start";
+    const tool = background ? "bg" : name;
     const compact = name === "write" ? "writ" : tool;
     const column = compact.padEnd(4);
     const title = theme.fg("toolTitle", column);
     const elapsed = time.padStart(4);
     const slow = durationMs !== undefined && durationMs > 4000;
     const label = args.replaceAll(/\s*\n\s*/gu, " ");
-    const command = name === "bash" || name === "background";
+    const command = name === "bash" || background;
     const detail = command
       ? highlightCode(label, "bash").join(" ")
       : theme.fg(file ? "text" : "muted", label);

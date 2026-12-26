@@ -62,8 +62,11 @@ export const createPi = async (cwd: string) => {
     onError,
     uiContext: { ...runner.getUIContext(), notify, setStatus },
   });
-  const call = async (args: Parameters<typeof fauxToolCall>[1]) => {
-    const tool = fauxToolCall("background", args);
+  const call = async (
+    args: Parameters<typeof fauxToolCall>[1] & { action: string },
+  ) => {
+    const { action, ...params } = args;
+    const tool = fauxToolCall(`background_${action}`, params);
     faux.setResponses([
       fauxAssistantMessage(tool),
       fauxAssistantMessage("done"),
@@ -78,7 +81,7 @@ export const createPi = async (cwd: string) => {
     return result;
   };
   const run = async (
-    args: Parameters<typeof fauxToolCall>[1],
+    args: Parameters<typeof fauxToolCall>[1] & { action: string },
   ): Promise<unknown> => {
     const result = await call(args);
     if (result.isError) throw new Error(JSON.stringify(result.content));
@@ -92,5 +95,6 @@ export const readStatus = async (
   id: string,
 ) => {
   const value = await pi.run({ action: "status", id });
-  return status.parse(value);
+  const group = z.object({ entries: z.tuple([status]) });
+  return group.parse(value).entries[0];
 };

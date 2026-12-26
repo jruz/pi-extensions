@@ -1,10 +1,9 @@
 import { createJobLifecycle } from "./job-lifecycle.ts";
 import { allocateJob, survives } from "./job-runtime.ts";
-import type { Job, JobLifecycle } from "./jobs.types.ts";
+import type { Job, JobGroup, JobLifecycle } from "./jobs.types.ts";
 import { openRecovery } from "./recovery.ts";
-import { atCapacity, initialRegistry, updateRegistry } from "./registry.ts";
+import { initialRegistry, updateRegistry } from "./registry.ts";
 import type { RegistryEvent } from "./registry.types.ts";
-import { jobLimit } from "./start-request.ts";
 
 export const createJobs = (workspace: string) => {
   const recovery = openRecovery(workspace);
@@ -52,23 +51,6 @@ export const createJobs = (workspace: string) => {
     const samples = [...jobs.values()].map((job) => job.sample(false));
     return Promise.all(samples);
   };
-  const full = () =>
-    atCapacity(
-      state.model,
-      [...jobs.values()].filter((job) => job.occupiesSlot()).length,
-    );
-  const reserve = async (signal?: AbortSignal) => {
-    if (full()) await sweep();
-    assertOpen();
-    signal?.throwIfAborted();
-    if (full())
-      throw new Error(
-        `background jobs: limit of ${jobLimit} running jobs reached; wait for one to finish or stop one`,
-      );
-    const token = Symbol();
-    send({ token, type: "reserved" });
-    return token;
-  };
 
   return {
     close: async () => {
@@ -112,16 +94,24 @@ export const createJobs = (workspace: string) => {
         });
         return [...running, ...recent];
       }),
-    recover: () =>
+    recover: (onRecover: (jobs: readonly Job[]) => void) =>
       operation(undefined, async () => {
         const registry = await recovery;
         if (registry === undefined) return [];
         const outcomes = await registry.recover(survives);
-        return outcomes.flatMap((outcome) => {
-          if (outcome.status === "rejected") return [String(outcome.reason)];
-          if (outcome.value !== undefined) attach(outcome.value);
-          return [];
+        const recovered = outcomes.flatMap((outcome) =>
+          outcome.status === "fulfilled" && outcome.value !== undefined
+            ? [outcome.value]
+            : [],
+        );
+        recovered.forEach((job) => {
+          attach(job);
+          send({ id: job.id, type: "retained" });
         });
+        onRecover(recovered);
+        return outcomes.flatMap((outcome) =>
+          outcome.status === "rejected" ? [String(outcome.reason)] : [],
+        );
       }),
     releaseReports: (ids: readonly string[]) =>
       operation(undefined, () => {
@@ -131,20 +121,15 @@ export const createJobs = (workspace: string) => {
       command: string,
       cwd: string,
       signal?: AbortSignal,
-      retainUntilReport = false,
+      group?: JobGroup,
     ) =>
       operation(signal, async () => {
-        const token = await reserve(signal);
-        try {
-          const job = await allocateJob(command, cwd);
-          const lifecycle = attach(job);
-          send({ token, type: "released" });
-          await lifecycle.launch(command, cwd, signal);
-          if (retainUntilReport) send({ id: job.id, type: "retained" });
-          return job.id;
-        } finally {
-          send({ token, type: "released" });
-        }
+        const allocated = await allocateJob(command, cwd);
+        const job = group === undefined ? allocated : { ...allocated, group };
+        const lifecycle = attach(job);
+        await lifecycle.launch(command, cwd, signal);
+        send({ id: job.id, type: "retained" });
+        return job.id;
       }),
     status: (id: string, signal?: AbortSignal) =>
       operation(signal, async () => {

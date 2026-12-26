@@ -135,25 +135,25 @@ esac
   try {
     const event = {
       toolCallId: "background-probe",
-      toolName: "background",
+      toolName: "background_start",
       type: "tool_call" as const,
     };
     const start = await runtime.runner.emitToolCall({
       ...event,
-      input: { action: "start", command: "pnpm test" },
+      input: { commands: [{ command: "pnpm test" }] },
     });
     expect(start).toMatchObject({ block: true, reason: "use sandbox" });
     const batch = await runtime.runner.emitToolCall({
       ...event,
       input: {
-        action: "start_batch",
         commands: [{ command: "echo ok" }, { command: "pnpm test" }],
       },
     });
     expect(batch).toMatchObject({ block: true, reason: "use sandbox" });
     const list = await runtime.runner.emitToolCall({
       ...event,
-      input: { action: "list" },
+      input: {},
+      toolName: "background_list",
     });
     expect(list).toEqual({ block: false });
   } finally {

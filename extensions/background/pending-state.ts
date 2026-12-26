@@ -9,17 +9,8 @@ const transition = (model: PendingModel) => {
   return {
     effects: [
       {
-        count: active ? model.notifications.size + model.batches.size : 0,
-        ids: active
-          ? [
-              ...model.notifications,
-              ...[...model.batches.values()].flatMap((batch) =>
-                batch.entries.flatMap((entry) =>
-                  entry.state === "started" ? [entry.id] : [],
-                ),
-              ),
-            ]
-          : [],
+        count: active ? model.batches.size : 0,
+        ids: active ? [...model.batches.keys()] : [],
         type: "publish-pending" as const,
       },
     ],
@@ -40,19 +31,23 @@ export const updatePending = (
       return transition({ ...model, monitoringStopped: true });
     case "monitoring-resumed":
       return transition({ ...model, monitoringStopped: false });
-    case "job-started":
-      return transition({
-        ...model,
-        notifications: new Set([...model.notifications, msg.id]),
-      });
-    case "job-accepted":
-    case "job-stopped":
-      return transition({
-        ...model,
-        notifications: new Set(
-          [...model.notifications].filter((id) => id !== msg.id),
-        ),
-      });
+    case "stopping":
+      return {
+        effects: [],
+        model: { ...model, stopping: new Set([...model.stopping, msg.id]) },
+      };
+    case "stop-failed":
+    case "stopped": {
+      const stopping = new Set(model.stopping);
+      stopping.delete(msg.id);
+      if (msg.type === "stop-failed")
+        return { effects: [], model: { ...model, stopping } };
+      const batches = new Map(model.batches);
+      const completedBatches = new Map(model.completedBatches);
+      batches.delete(msg.id);
+      completedBatches.delete(msg.id);
+      return transition({ ...model, batches, completedBatches, stopping });
+    }
     case "batch-started":
       return transition({
         ...model,

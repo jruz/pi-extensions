@@ -1,6 +1,9 @@
 import type { TimingFailure } from "./timing.ts";
 
+export type JobGroup = Readonly<{ id: string; index: number }>;
+
 export type Job = Readonly<{
+  group?: JobGroup;
   command: string;
   directory: string;
   id: string;

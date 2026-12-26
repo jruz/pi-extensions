@@ -6,19 +6,21 @@ import { expect, it } from "vitest";
 import { z } from "zod";
 import { createPi, readStatus, started } from "./fixtures/background/pi.ts";
 
-it("keeps jobs through reload and wakes the idle agent once for opted-in completion", async () => {
+it("keeps jobs through reload and wakes the idle agent once on completion", async () => {
   const root = tmpdir();
   const prefix = join(root, "pi-notify-test-");
   const cwd = await mkdtemp(prefix);
   const pi = await createPi(cwd);
   const finish = join(cwd, "finish");
   try {
-    await pi.run({ action: "start", command: "exit 0" });
     const result = await pi.run({
       action: "start",
-      command:
-        "until [[ -f finish ]]; do sleep 0.05; done; echo build-done; exit 7",
-      notify_on_exit: true,
+      commands: [
+        {
+          command:
+            "until [[ -f finish ]]; do sleep 0.05; done; echo build-done; exit 7",
+        },
+      ],
     });
     const { id } = started.parse(result);
     await pi.session.reload();
@@ -39,9 +41,7 @@ it("keeps jobs through reload and wakes the idle agent once for opted-in complet
     expect(notices).toHaveLength(1);
     const notice = notices[0];
     if (notice?.role !== "custom") throw new Error("test: missing completion");
-    expect(notice.content).toMatch(
-      /Exited with code 7[\s\S]*Captured output:\nbuild-done/u,
-    );
+    expect(notice.content).toMatch(/Exited \(7\)[\s\S]*\nbuild-done/u);
     await pi.session.reload();
     const finished = await readStatus(pi, id);
     expect(finished.exitCode).toBe(7);
@@ -58,14 +58,9 @@ it("keeps jobs through reload and wakes the idle agent once for opted-in complet
   }
 }, 15_000);
 
-const notifyingActions: readonly ("start" | "start_batch")[] = [
-  "start",
-  "start_batch",
-];
-
-it.each(notifyingActions)(
-  "reports timing failures once through %s without losing command outcomes",
-  async (action) => {
+it.each(["single", "multiple"])(
+  "reports timing failures once for %s commands without losing command outcomes",
+  async (kind) => {
     const root = tmpdir();
     const prefix = join(root, "pi-timing-notice-test-");
     const cwd = await mkdtemp(prefix);
@@ -79,22 +74,16 @@ it.each(notifyingActions)(
           message.customType === "background:completion",
       );
     try {
-      const launch = await pi.run(
-        action === "start"
-          ? { action, command, notify_on_exit: true }
-          : {
-              action,
-              commands: [
-                { command },
-                { command: "echo failed-stderr >&2; exit 7" },
-                { command: "kill -KILL $$" },
-              ],
-            },
-      );
-      const id =
-        action === "start"
-          ? started.parse(launch).id
-          : z.object({ batchId: z.uuid() }).parse(launch).batchId;
+      const commands =
+        kind === "single"
+          ? [{ command }]
+          : [
+              { command },
+              { command: "echo failed-stderr >&2; exit 7" },
+              { command: "kill -KILL $$" },
+            ];
+      const launch = await pi.run({ action: "start", commands });
+      const { id } = started.parse(launch);
       const response = fauxAssistantMessage("Timing outcome observed");
       pi.faux.setResponses([response]);
       const finish = join(cwd, "finish");
@@ -115,7 +104,7 @@ it.each(notifyingActions)(
         .join("\n");
       expect(text).toContain("Timing unavailable");
       const expected =
-        action === "start_batch"
+        kind === "multiple"
           ? {
               entries: [
                 {
@@ -128,9 +117,13 @@ it.each(notifyingActions)(
               ],
             }
           : {
-              exitCode: 0,
-              output: "output-preserved",
-              timingError: { code: "timing-invalid" },
+              entries: [
+                {
+                  exitCode: 0,
+                  output: "output-preserved",
+                  timingError: { code: "timing-invalid" },
+                },
+              ],
             };
       expect(report.details).toMatchObject(expected);
       await pi.session.reload();
@@ -159,9 +152,12 @@ it("reports a watcher failure and resumes completion after recovery", async () =
   try {
     const launch = await pi.run({
       action: "start",
-      command:
-        'printf "%s\\n" "${TMUX%%,*}"; until [[ -f finish ]]; do sleep 0.05; done',
-      notify_on_exit: true,
+      commands: [
+        {
+          command:
+            'printf "%s\\n" "${TMUX%%,*}"; until [[ -f finish ]]; do sleep 0.05; done',
+        },
+      ],
     });
     const { id } = started.parse(launch);
     await expect
@@ -183,7 +179,7 @@ it("reports a watcher failure and resumes completion after recovery", async () =
     expect(notification?.[0]).toContain("Background status unavailable");
     expect(notification?.[1]).toBe("error");
     await rm(exitPath);
-    const recovered = await pi.run({ action: "status", id });
+    const recovered = await readStatus(pi, id);
     expect(recovered).toMatchObject({ state: "running" });
     expect(recovered).not.toHaveProperty("lifecycleError");
     const response = fauxAssistantMessage("Recovered completion observed");
@@ -222,7 +218,7 @@ it("reports batch outcomes once, after concurrent jobs settle across reload", as
     );
   try {
     const invalid = await pi.call({
-      action: "start_batch",
+      action: "start",
       commands: [{ command: "exit 0" }, { command: " " }],
     });
     expect(invalid.isError).toBe(true);
@@ -232,14 +228,13 @@ it("reports batch outcomes once, after concurrent jobs settle across reload", as
     const project = join(cwd, "project");
     await mkdir(project);
     const launch = await pi.call({
-      action: "start_batch",
+      action: "start",
       commands: [
         {
           command: "until [[ -f ../finish ]]; do sleep 0.05; done; exit 0",
           cwd: "project",
         },
         { command: "echo failure-marker; exit 7" },
-        { command: "exec sleep 60" },
         { command: "exit 0", cwd: "missing" },
       ],
     });
@@ -247,53 +242,57 @@ it("reports batch outcomes once, after concurrent jobs settle across reload", as
     const launchMessage = launch.content[0];
     if (launchMessage?.type !== "text")
       throw new Error("test: missing batch launch text");
-    expect(launchMessage.text).toContain("no polling needed");
+    expect(launchMessage.text).toContain("Background job");
     const batch = z
       .object({
-        batchId: z.uuid(),
         entries: z.tuple([
-          started,
-          started,
-          started,
+          z.object({ state: z.literal("started") }),
+          z.object({ state: z.literal("started") }),
           z.object({ state: z.literal("launch_failed") }),
         ]),
+        id: z.uuid(),
       })
       .parse(launch.details);
-    const [success, failed, stopped] = batch.entries;
-    const batchStatus = () => pi.run({ action: "status", id: batch.batchId });
-    await expect
-      .poll(() => readStatus(pi, failed.id))
-      .toMatchObject({ exitCode: 7 });
-    expect((await readStatus(pi, success.id)).state).toBe("running");
-    expect((await readStatus(pi, stopped.id)).state).toBe("running");
-    await pi.run({ action: "stop", id: stopped.id });
+    const batchStatus = () => pi.run({ action: "status", id: batch.id });
+    await expect.poll(batchStatus).toMatchObject({
+      entries: [
+        { state: "running" },
+        { exitCode: 7 },
+        { state: "launch_failed" },
+      ],
+    });
     await pi.session.reload();
     await expect
       .poll(() => pi.setStatus.mock.lastCall, { timeout: 3000 })
       .toEqual(["background-jobs", "1"]);
     await pi.run({ action: "list" });
+    const historyBatches = 5;
+    const commands = Array.from({ length: 7 }, () => ({ command: "exit 0" }));
     const fillHistory = async (remaining: number): Promise<void> => {
       if (remaining === 0) return;
-      await pi.run({ action: "start", command: "exit 0" });
+      await pi.run({ action: "start", commands });
+      pi.faux.setResponses([fauxAssistantMessage("History batch observed")]);
+      await expect
+        .poll(() => pi.faux.getPendingResponseCount(), { timeout: 4000 })
+        .toBe(0);
+      await pi.session.waitForIdle();
       await fillHistory(remaining - 1);
     };
-    await fillHistory(34);
+    await fillHistory(historyBatches);
     const pending = await batchStatus();
     expect(pending).toMatchObject({
-      batchId: batch.batchId,
       entries: [
-        { id: success.id, state: "running" },
+        { state: "running" },
         {
           exitCode: 7,
-          id: failed.id,
           output: "failure-marker",
           state: "exited",
         },
-        { id: stopped.id, state: "stopped" },
         { state: "launch_failed" },
       ],
+      id: batch.id,
     });
-    const beforeFinish = completion();
+    const beforeFinish = completion().slice(historyBatches);
     expect(beforeFinish).toEqual([]);
     pi.faux.setResponses([fauxAssistantMessage("Batch outcome observed")]);
     const finish = join(cwd, "finish");
@@ -301,31 +300,27 @@ it("reports batch outcomes once, after concurrent jobs settle across reload", as
     await expect
       .poll(() => pi.faux.getPendingResponseCount(), { timeout: 4000 })
       .toBe(0);
-    const notices = completion();
+    const notices = completion().slice(historyBatches);
     expect(notices).toHaveLength(1);
-    expect(notices[0]).toContain(`Background batch ${batch.batchId} finished`);
+    expect(notices[0]).toContain(`Background job ${batch.id} finished`);
     expect(notices[0]).toMatch(
-      /1\. Exited \(0\).*\(\d+\.\ds\)[\s\S]*2\. Exited \(7\)[\s\S]*\nfailure-marker\n3\. Stopped [\s\S]*4\. Launch failed/u,
+      /1\. Exited \(0\).*\(\d+\.\ds\)[\s\S]*2\. Exited \(7\)[\s\S]*\nfailure-marker\n3\. Launch failed/u,
     );
     await pi.session.reload();
-    const evicted = await pi.call({ action: "status", id: failed.id });
-    expect(evicted.isError).toBe(true);
     const finished = await batchStatus();
     expect(finished).toMatchObject({
-      batchId: batch.batchId,
       entries: [
-        { exitCode: 0, id: success.id, state: "exited" },
+        { exitCode: 0, state: "exited" },
         {
           exitCode: 7,
-          id: failed.id,
           output: "failure-marker",
           state: "exited",
         },
-        { id: stopped.id, state: "stopped" },
         { state: "launch_failed" },
       ],
+      id: batch.id,
     });
-    const afterReload = completion();
+    const afterReload = completion().slice(historyBatches);
     expect(afterReload).toEqual(notices);
     expect(pi.onError).not.toHaveBeenCalled();
   } finally {

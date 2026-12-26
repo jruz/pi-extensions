@@ -38,7 +38,7 @@ const ids = [
   "00000000-0000-4000-8000-000000000003",
 ];
 const idSchema = z.object({ id: z.uuid() });
-const batchSchema = z.object({ batchId: z.uuid() });
+
 const publicationPhases: readonly ("before" | "after")[] = ["before", "after"];
 
 const setup = async () => {
@@ -103,23 +103,28 @@ const setup = async () => {
     },
     uiContext: { ...runner.getUIContext(), notify, setStatus },
   });
-  const tool = resourceLoader
+  const tools = resourceLoader
     .getExtensions()
-    .extensions.flatMap((extension) => [...extension.tools.values()])
-    .find((entry) => entry.definition.name === "background");
-  if (tool === undefined) throw new Error("test: background tool missing");
-  const run = (input: Record<string, unknown>) =>
-    tool.definition.execute("test", input, undefined, undefined, {
+    .extensions.flatMap((extension) => [...extension.tools.values()]);
+  const run = ({
+    action,
+    ...input
+  }: Record<string, unknown> & { action: string }) => {
+    const tool = tools.find(
+      (entry) => entry.definition.name === `background_${action}`,
+    );
+    if (tool === undefined) throw new Error("test: background tool missing");
+    return tool.definition.execute("test", input, undefined, undefined, {
       ...runner.createContext(),
       executeTool: vi.fn<ExtensionToolContext["executeTool"]>(),
       tools: [],
     });
+  };
   const tick = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
   const start = async () => {
     const response = await run({
       action: "start",
-      command: "build",
-      notify_on_exit: true,
+      commands: [{ command: "build" }],
     });
     return idSchema.parse(response.details).id;
   };
@@ -206,10 +211,10 @@ it.each(publicationPhases)(
   async (publication) => {
     const test = await open();
     const response = await test.run({
-      action: "start_batch",
+      action: "start",
       commands: [{ command: "one" }, { command: "two" }],
     });
-    const { batchId } = batchSchema.parse(response.details);
+    const { id: batchId } = idSchema.parse(response.details);
     const batchIds = ids.slice(0, 2);
     test.finish(...batchIds);
     if (publication === "after") await test.tick();
@@ -225,7 +230,7 @@ it.each(publicationPhases)(
     expect(test.jobs.releaseReports).toHaveBeenCalledTimes(published);
     if (publication === "before") await test.tick();
     const text: unknown = expect.any(String);
-    const details: unknown = expect.objectContaining({ batchId });
+    const details: unknown = expect.objectContaining({ id: batchId });
     expect(notice).toHaveBeenCalledExactlyOnceWith(text, details, {
       revision: "terminal",
       source: batchId,
@@ -239,10 +244,10 @@ it.each(publicationPhases)(
 it("does not acknowledge running job or batch status", async () => {
   const test = await open();
   const response = await test.run({
-    action: "start_batch",
+    action: "start",
     commands: [{ command: "one" }, { command: "two" }],
   });
-  const { batchId } = batchSchema.parse(response.details);
+  const { id: batchId } = idSchema.parse(response.details);
   const batchIds = ids.slice(0, 2);
   const running = batchIds.map((id) => ({
     command: "build",
@@ -253,26 +258,21 @@ it("does not acknowledge running job or batch status", async () => {
   test.jobs.status.mockImplementation((id) =>
     Promise.resolve({ id, output: "building", state: "running" }),
   );
-  await test.run({ action: "status", id: ids[0] });
   await test.run({ action: "status", id: batchId });
   expect(acknowledge).not.toHaveBeenCalled();
 });
 
-it("acknowledges only a finished child when reading its status", async () => {
+it("rejects child IDs without acknowledging the group's completion", async () => {
   const test = await open();
   await test.run({
-    action: "start_batch",
+    action: "start",
     commands: [{ command: "one" }, { command: "two" }],
   });
   const batchIds = ids.slice(0, 2);
   test.finish(...batchIds);
-  await test.run({ action: "status", id: ids[0] });
-  const api: unknown = expect.anything();
-  expect(acknowledge).toHaveBeenCalledExactlyOnceWith(
-    api,
-    "background:completion",
-    { revision: "terminal", source: ids[0] },
-  );
+  const child = test.run({ action: "status", id: ids[0] });
+  await expect(child).rejects.toThrow("unknown background job");
+  expect(acknowledge).not.toHaveBeenCalled();
   expect(test.jobs.releaseReports).not.toHaveBeenCalled();
   await test.tick();
   expect(notice).toHaveBeenCalledTimes(1);
@@ -304,7 +304,7 @@ it.each(publicationPhases)(
       revision: "terminal",
       source: healthy,
     });
-    expect(test.jobs.stop).toHaveBeenCalledExactlyOnceWith(stopped, undefined);
+    expect(test.jobs.stop).not.toHaveBeenCalled();
   },
 );
 
@@ -329,26 +329,29 @@ it("keeps failed reports pending until dispatch succeeds and publishes before re
   expect(cleared).toBeGreaterThan(publication);
 });
 
-it("excludes unnotified running jobs from pending activity", async () => {
+it("keeps running jobs pending until they finish", async () => {
   const test = await open();
-  const response = await test.run({ action: "start", command: "server" });
+  const response = await test.run({
+    action: "start",
+    commands: [{ command: "server" }],
+  });
   const { id } = idSchema.parse(response.details);
   test.jobs.list.mockResolvedValue([
     { command: "server", id, state: "running" },
   ]);
   await test.tick();
   await test.tick(1000);
-  expect(test.pending).toHaveBeenCalledExactlyOnceWith({ count: 0 });
+  expect(test.pending).toHaveBeenLastCalledWith({ count: 1 });
   expect(notice).not.toHaveBeenCalled();
 });
 
 it("counts a combined batch once and clears accepted activity even when cleanup fails", async () => {
   const test = await open();
   const response = await test.run({
-    action: "start_batch",
+    action: "start",
     commands: [{ command: "one" }, { command: "two" }],
   });
-  const { batchId } = batchSchema.parse(response.details);
+  const { id: batchId } = idSchema.parse(response.details);
   expect(test.pending.mock.calls).toEqual([[{ count: 0 }], [{ count: 1 }]]);
   const batchIds = ids.slice(0, 2);
   test.finish(...batchIds);
@@ -431,10 +434,10 @@ it("does not overlap sampling when starts arrive during a pending delivery", asy
 it("keeps failed batch dispatch pending across reload and sends one combined report", async () => {
   const test = await open();
   const response = await test.run({
-    action: "start_batch",
+    action: "start",
     commands: [{ command: "one" }, { command: "two" }],
   });
-  const { batchId } = batchSchema.parse(response.details);
+  const { id: batchId } = idSchema.parse(response.details);
   const batchIds = ids.slice(0, 2);
   test.finish(...batchIds);
   notice.mockImplementationOnce(() => {
@@ -471,7 +474,7 @@ it("cancels a pending single notice on stop", async () => {
   await test.run({ action: "stop", id });
   await test.tick(3000);
   expect(notice).toHaveBeenCalledTimes(1);
-  expect(test.jobs.stop).toHaveBeenCalledExactlyOnceWith(id, undefined);
+  expect(test.jobs.stop).not.toHaveBeenCalled();
   const api: unknown = expect.anything();
   expect(invalidate).toHaveBeenCalledExactlyOnceWith(
     api,
@@ -591,9 +594,12 @@ it("preserves the known running count while another job's dispatch keeps failing
   expect(test.setStatus).toHaveBeenLastCalledWith("background-jobs", undefined);
 });
 
-it("keeps sampling pending cleanup after the last unnotified job exits", async () => {
+it("keeps sampling pending cleanup after the last job exits", async () => {
   const test = await open();
-  const response = await test.run({ action: "start", command: "build" });
+  const response = await test.run({
+    action: "start",
+    commands: [{ command: "build" }],
+  });
   const { id } = idSchema.parse(response.details);
   test.finish(id);
   test.jobs.hasPendingCleanup.mockReturnValue(true);
@@ -617,7 +623,7 @@ it("keeps sampling pending cleanup after the last unnotified job exits", async (
   const samples = test.jobs.list.mock.calls.length;
   await test.tick(3000);
   expect(test.jobs.list).toHaveBeenCalledTimes(samples);
-  expect(notice).not.toHaveBeenCalled();
+  expect(notice).toHaveBeenCalledTimes(1);
 });
 
 it("reports a new delivery failure after a successful retry", async () => {

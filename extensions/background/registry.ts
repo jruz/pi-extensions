@@ -1,5 +1,4 @@
 import type { Registry, RegistryEvent } from "./registry.types.ts";
-import { jobLimit } from "./start-request.ts";
 
 const historyLimit = 32;
 
@@ -7,11 +6,7 @@ export const initialRegistry = (): Registry => ({
   closed: false,
   completed: new Map(),
   pendingReports: new Set(),
-  reservations: new Set(),
 });
-
-export const atCapacity = (model: Registry, running: number) =>
-  model.reservations.size + running >= jobLimit;
 
 const trimHistory = (
   model: Registry,
@@ -31,24 +26,12 @@ export const updateRegistry = (
   event: RegistryEvent,
   attached: ReadonlySet<string>,
 ): Registry => {
-  const { completed, pendingReports, reservations } = model;
+  const { completed, pendingReports } = model;
   switch (event.type) {
     case "closing":
       return { ...model, closed: true };
     case "closed":
       return { ...model, completed: new Map(), pendingReports: new Set() };
-    case "reserved":
-      return {
-        ...model,
-        reservations: new Set([...reservations, event.token]),
-      };
-    case "released":
-      return {
-        ...model,
-        reservations: new Set(
-          [...reservations].filter((token) => token !== event.token),
-        ),
-      };
     case "published":
       return trimHistory(
         {

@@ -135,8 +135,7 @@ it("renders subagent notices and keeps the transcript across correction and clos
         );
         expect(reviewerTranscript).toBeDefined();
         expect(reviewerTranscript).toContain('"thinkingLevel":"high"');
-        expect(reviewerTranscript).toMatch(/tool.*not found|unknown tool/iu);
-        expect(reviewerTranscript).not.toContain('"text":"REVIEWER_BASH_RAN"');
+        expect(reviewerTranscript).toContain('"text":"REVIEWER_BASH_RAN"');
         expect(transcript).not.toContain('"name":"request_input"');
       },
     );

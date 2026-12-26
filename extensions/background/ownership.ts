@@ -41,7 +41,11 @@ export const claimRuntime = (
   file: string | undefined,
   cwd: string,
   interpret: (effect: PendingEffect) => void,
-): Readonly<{ runtime: Runtime; retained: boolean }> => {
+): Readonly<{
+  runtime: Runtime;
+  retained: boolean;
+  previousJobs: ReadonlySet<string> | undefined;
+}> => {
   const key = handoffId(reason, file, cwd);
   const retained = reason === "startup" ? undefined : handoffs.get(key);
   if (retained !== undefined) handoffs.delete(key);
@@ -53,12 +57,16 @@ export const claimRuntime = (
         batches: new Map(retained?.batches),
         completedBatches: new Map(retained?.completedBatches),
         monitoringStopped: retained?.monitoringStopped === true,
-        notifications: new Set(retained?.notifications),
+        stopping: new Set(),
       },
       interpret,
     ),
   };
-  return { retained: retained !== undefined, runtime };
+  return {
+    previousJobs: retained?.notifications,
+    retained: retained !== undefined,
+    runtime,
+  };
 };
 
 export const releaseRuntime = async (
@@ -77,6 +85,5 @@ export const releaseRuntime = async (
     completedBatches: new Map(runtime.pending.model.completedBatches),
     jobs: runtime.jobs,
     monitoringStopped: runtime.pending.model.monitoringStopped,
-    notifications: new Set(runtime.pending.model.notifications),
   });
 };

@@ -6,33 +6,39 @@ Agents can run local builds, watchers, and development servers without blocking 
 
 ## Tools
 
-WHEN an agent starts a background job THE extension SHALL return a job ID without waiting for the command to finish.
+WHEN an agent calls `background_start` with one or more commands, THE extension SHALL launch them concurrently.
 
-WHEN a job starts THE tool result SHALL show the exact command as readable text.
+THE extension SHALL accept a separate working directory for each command.
 
-THE extension SHALL run the command in the Pi workspace unless the caller supplies a working directory.
+WHERE no working directory is supplied, THE extension SHALL use the Pi workspace.
 
-WHEN an agent lists jobs THE extension SHALL return only jobs owned by the current Pi process.
+IF the Bash hook blocks any command, THEN THE extension SHALL reject the entire request before launching commands.
 
-WHEN an agent checks a job THE extension SHALL report its state and a bounded terminal output tail.
+WHEN launch attempts finish, THE extension SHALL return one job ID for the entire request.
 
-THE extension SHALL limit new launches to eight concurrent running jobs.
+THE extension SHALL report each command's launch outcome in input order without exposing internal process IDs.
+
+WHEN an agent calls `background_list`, THE extension SHALL list the current Pi process's jobs with their IDs and commands.
+
+WHEN an agent calls `background_status` with a job ID, THE extension SHALL report each command's status and bounded output tail in input order.
+
+THE extension SHALL NOT impose a concurrency limit.
 
 WHEN a job finishes THE extension SHALL capture its final status and bounded output tail before releasing its tmux session.
 
-WHILE one job is being cleaned up THE extension SHALL allow other jobs to finish and free their slots.
+WHILE one job is being cleaned up THE extension SHALL allow other jobs to finish.
 
 IF a job probe fails THEN THE extension SHALL report the failure alongside that job's last confirmed state.
 
 IF cleanup fails after a result is captured THEN THE extension SHALL retain the result while retrying cleanup.
 
-THE extension SHALL keep the 32 most recent completed results available to `list` and `status` within the Pi process.
+THE extension SHALL retain the 32 most recent job results for `background_list` and `background_status`.
 
-WHILE a completion notice or batch report is pending THE extension SHALL retain its completed results regardless of recent-history eviction.
+WHILE a completion report is pending THE extension SHALL retain its results regardless of recent-history eviction.
 
-WHEN a job started with `notify_on_exit: true` finishes THE extension SHALL send one completion message to the active conversation.
+WHEN all commands finish THE extension SHALL send one combined completion report to the active conversation.
 
-THE completion message SHALL identify the job and include its outcome and a bounded output tail.
+THE completion report SHALL identify the job and include each command's outcome in input order.
 
 WHEN the active agent is idle THE completion message SHALL start a turn.
 
@@ -42,41 +48,9 @@ IF completion dispatch fails THEN THE extension SHALL retry the notice without r
 
 THE extension SHALL suppress completion messages for explicitly stopped jobs.
 
-WHEN an agent stops a job THE extension SHALL clean up that job.
+WHEN an agent calls `background_stop` with a job ID, THE extension SHALL stop all remaining commands under that ID.
 
-## Batches
-
-WHEN an agent calls `start_batch` with one to eight `commands` entries containing a Bash `command` and optional `cwd`, THE extension SHALL attempt each launch without waiting for any command to exit.
-
-WHEN the Bash hook blocks any batch command THE extension SHALL reject the entire batch before launching jobs.
-
-WHEN batch launch attempts finish THE tool SHALL return the batch ID, each exact command, and either a job ID or a launch failure for each entry in input order.
-
-WHEN a batch is submitted THE tool result SHALL explain that the completion report arrives automatically without polling.
-
-WHEN `status` receives a batch ID THE tool SHALL return the current outcomes in input order.
-
-THE extension SHALL keep the 32 most recent completed batch reports available to `status` within the Pi process.
-
-WHEN an agent checks a batch THE extension SHALL leave its automatic completion delivery unchanged.
-
-WHILE any batch job is running THE extension SHALL withhold its batch completion message.
-
-WHEN all batch entries have exited, been interrupted, been removed by `stop`, or failed to launch THE extension SHALL send one batch completion message instead of individual notifications.
-
-THE batch completion message SHALL show each outcome in input order with the runtime where available and a bounded diagnostic tail for failures.
-
-WHEN Pi reloads or replaces a conversation THE extension SHALL retain pending batch reports within the same Pi process.
-
-WHEN a batch report is ready while the agent is busy THE extension SHALL deliver the report as a steering message.
-
-WHEN a batch report is ready while the agent is idle THE extension SHALL start a turn.
-
-A batch has a batch ID and ordered launch outcomes. A started entry references an ordinary job by ID; a failed launch is already terminal. A batch goes from launching to pending to reported.
-
-A removed job is reported as stopped if removed before the report is collected. Batch reports are not reconstructed from orphaned jobs after a process exit.
-
-The eight-running-job capacity applies to all launches; capacity and I/O failures affect individual entries.
+WHEN Pi reloads or replaces a conversation THE extension SHALL retain pending reports within the same Pi process.
 
 ## Tool cards
 

@@ -31,9 +31,6 @@ import { openSubagent } from "../extensions/subagents/subagent.ts";
 import { createSubagentToolsFixture } from "./fixtures/subagents-tools.ts";
 
 const started = z.object({ id: z.uuid() });
-const batchStarted = z.object({
-  entries: z.tuple([started.extend({ state: z.literal("started") })]),
-});
 const heldCommand = (name: string) =>
   `touch ${name}.started; while ! test -f ${name}.release; do sleep 0.02; done; printf ${name}-complete`;
 
@@ -95,8 +92,11 @@ const createPi = async (directory: string) => {
     settingsManager,
   });
   await session.bindExtensions({ onError: (error) => errors.push(error) });
-  const run = async (input: Parameters<typeof fauxToolCall>[1]) => {
-    const call = fauxToolCall("background", input);
+  const run = async (
+    input: Parameters<typeof fauxToolCall>[1] & { action: string },
+  ) => {
+    const { action, ...params } = input;
+    const call = fauxToolCall(`background_${action}`, params);
     const response = fauxAssistantMessage(call);
     const followups = Array.from({ length: 20 }, () =>
       fauxAssistantMessage("Done"),
@@ -145,14 +145,12 @@ it("keeps finite jobs out of header activity while delivering both completions",
   try {
     const firstResponse = await test.run({
       action: "start",
-      command: heldCommand("first"),
-      notify_on_exit: true,
+      commands: [{ command: heldCommand("first") }],
     });
     const first = started.parse(firstResponse).id;
     const secondResponse = await test.run({
       action: "start",
-      command: heldCommand("second"),
-      notify_on_exit: true,
+      commands: [{ command: heldCommand("second") }],
     });
     const second = started.parse(secondResponse).id;
     const secondStartedPath = join(directory, "second.started");
@@ -185,41 +183,36 @@ it("keeps finite jobs out of header activity while delivering both completions",
   }
 }, 15000);
 
-it.each([{}, { notify_on_exit: false }])(
-  "does not count a persistent job with options %j",
-  async (options) => {
-    const root = tmpdir();
-    const prefix = join(root, "pi-activity-persistent-");
-    const directory = await mkdtemp(prefix);
-    const test = await createPi(directory);
-    try {
-      const response = await test.run({
-        action: "start",
-        command: heldCommand("service"),
-        ...options,
-      });
-      const { id } = started.parse(response);
-      const serviceStartedPath = join(directory, "service.started");
-      await vi.waitFor(() => readFile(serviceStartedPath));
-      expect(test.session.isStreaming).toBe(false);
-      const runningServiceStatus = test.registry.status();
-      expect(runningServiceStatus).toEqual({ state: "done" });
-      const published = test.updates.flatMap((update) =>
-        update.type === "replace"
-          ? update.activities.map((activity) => activity.id)
-          : [],
-      );
-      expect(published).not.toContain(id);
-      await test.run({ action: "stop", id });
-      const stoppedServiceStatus = test.registry.status();
-      expect(stoppedServiceStatus).toEqual({ state: "done" });
-    } finally {
-      await test.close();
-      await rm(directory, { force: true, recursive: true });
-    }
-  },
-  15000,
-);
+it("keeps a persistent job out of header activity", async () => {
+  const root = tmpdir();
+  const prefix = join(root, "pi-activity-persistent-");
+  const directory = await mkdtemp(prefix);
+  const test = await createPi(directory);
+  try {
+    const response = await test.run({
+      action: "start",
+      commands: [{ command: heldCommand("service") }],
+    });
+    const { id } = started.parse(response);
+    const serviceStartedPath = join(directory, "service.started");
+    await vi.waitFor(() => readFile(serviceStartedPath));
+    expect(test.session.isStreaming).toBe(false);
+    const runningServiceStatus = test.registry.status();
+    expect(runningServiceStatus).toEqual({ state: "done" });
+    const published = test.updates.flatMap((update) =>
+      update.type === "replace"
+        ? update.activities.map((activity) => activity.id)
+        : [],
+    );
+    expect(published).not.toContain(id);
+    await test.run({ action: "stop", id });
+    const stoppedServiceStatus = test.registry.status();
+    expect(stoppedServiceStatus).toEqual({ state: "done" });
+  } finally {
+    await test.close();
+    await rm(directory, { force: true, recursive: true });
+  }
+}, 15000);
 
 it("keeps batches out of header activity across reload while retaining completion delivery", async () => {
   const root = tmpdir();
@@ -228,12 +221,10 @@ it("keeps batches out of header activity across reload while retaining completio
   const test = await createPi(directory);
   try {
     const response = await test.run({
-      action: "start_batch",
+      action: "start",
       commands: [{ command: heldCommand("batch") }],
     });
-    const {
-      entries: [{ id: jobId }],
-    } = batchStarted.parse(response);
+    const { id: jobId } = started.parse(response);
     const batchStartedPath = join(directory, "batch.started");
     await vi.waitFor(() => readFile(batchStartedPath));
     const batchPending = test.pending.at(-1);
@@ -284,13 +275,11 @@ it("preserves real child worker activity without adding a background activity so
     requests.push(messages);
     if (requests.length !== 1) return fauxAssistantMessage("Done");
     const input = {
-      action: "start",
-      command: heldCommand("child"),
-      notify_on_exit: true,
+      commands: [{ command: heldCommand("child") }],
     };
     const serialized = JSON.stringify(input);
     const call = fauxToolCall("codemode", {
-      code: `return await tools.background(${serialized});`,
+      code: `return await tools.background_start(${serialized});`,
     });
     return fauxAssistantMessage(call);
   });

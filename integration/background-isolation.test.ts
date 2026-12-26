@@ -35,18 +35,12 @@ const createFixture = async () => {
     );
     return Promise.all(starts);
   };
-  const compete = (length: number) => {
-    const starts = Array.from({ length }, () =>
-      jobs.start("exec sleep 60", cwd),
-    );
-    return Promise.allSettled(starts);
-  };
   const close = async () => {
     await release();
     await jobs.close();
     await rm(cwd, { force: true, recursive: true });
   };
-  return { close, compete, cwd, finish, jobs, release, startWorkers };
+  return { close, cwd, finish, jobs, release, startWorkers };
 };
 
 const gatedCommand =
@@ -73,18 +67,7 @@ const expectExit = async (socket: string) => {
   await expectMarker(exitPath, "7\n");
 };
 
-const expectLaunches = <T>(
-  launches: readonly PromiseSettledResult<T>[],
-  succeeded: number,
-  failed: number,
-) => {
-  const fulfilled = launches.filter((launch) => launch.status === "fulfilled");
-  const rejected = launches.filter((launch) => launch.status === "rejected");
-  expect(fulfilled).toHaveLength(succeeded);
-  expect(rejected).toHaveLength(failed);
-};
-
-it("reports B and reuses its slot while A remains blocked in cleanup", async () => {
+it("reports B and starts another job while A remains blocked in cleanup", async () => {
   const fixture = await createFixture();
   const { cwd, jobs } = fixture;
   const stopping = { settled: false };
@@ -100,7 +83,7 @@ it("reports B and reuses its slot while A remains blocked in cleanup", async () 
         return status.output;
       })
       .toBe("ready");
-    const second = await jobs.start(gatedCommand, cwd, undefined, true);
+    const second = await jobs.start(gatedCommand, cwd);
     const socket = await readySocket(jobs, second);
     await fixture.startWorkers(6);
     const stop = jobs.stop(first).finally(() => {
@@ -140,7 +123,7 @@ it("reports B and reuses its slot while A remains blocked in cleanup", async () 
   }
 }, 15_000);
 
-it("retains healthy completion and capacity when another job probe fails", async () => {
+it("retains healthy completion and accepts launches when another job probe fails", async () => {
   const fixture = await createFixture();
   const { cwd, jobs } = fixture;
   const corrupted = { path: "" };
@@ -152,7 +135,7 @@ it("retains healthy completion and capacity when another job probe fails", async
     const firstSocket = await readySocket(jobs, first);
     const firstDirectory = dirname(firstSocket);
     corrupted.path = join(firstDirectory, "exit");
-    const second = await jobs.start(gatedCommand, cwd, undefined, true);
+    const second = await jobs.start(gatedCommand, cwd);
     const secondSocket = await readySocket(jobs, second);
     await fixture.startWorkers(6);
     await writeFile(corrupted.path, "invalid-status\n");
@@ -173,15 +156,14 @@ it("retains healthy completion and capacity when another job probe fails", async
       output: `${secondSocket}\ncompleted`,
       state: "exited",
     });
-    const launches = await fixture.compete(3);
-    expectLaunches(launches, 1, 2);
+    await fixture.startWorkers(3);
     await rm(corrupted.path);
     corrupted.path = "";
     const recovered = await jobs.list();
     const running = recovered.filter((job) => job.state === "running");
     const restored = recovered.find((job) => job.id === first);
     const retained = recovered.find((job) => job.id === second);
-    expect(running).toHaveLength(8);
+    expect(running).toHaveLength(10);
     expect(restored).not.toHaveProperty("lifecycleError");
     const recoveredStatus = await jobs.status(first);
     expect(recoveredStatus).not.toHaveProperty("lifecycleError");
@@ -201,7 +183,7 @@ it("retains terminal output across cleanup failure and clears its warning after 
   const { cwd, jobs } = fixture;
   const directories: string[] = [];
   try {
-    const id = await jobs.start(gatedCommand, cwd, undefined, true);
+    const id = await jobs.start(gatedCommand, cwd);
     const socket = await readySocket(jobs, id);
     const directory = dirname(socket);
     const blocked = join(directory, "blocked-cleanup");
@@ -251,30 +233,22 @@ it("retains terminal output across cleanup failure and clears its warning after 
   }
 }, 15_000);
 
-it("reserves at most eight slots across concurrent starts and reuses one finished slot", async () => {
+it("allows concurrent starts beyond eight jobs and retains finished results", async () => {
   const fixture = await createFixture();
   const { cwd, jobs } = fixture;
   try {
     const first = await jobs.start(gatedCommand, cwd);
     const socket = await readySocket(jobs, first);
-    const launches = await fixture.compete(15);
-    expectLaunches(launches, 7, 8);
-    const errors = launches.flatMap((launch) =>
-      launch.status === "rejected" ? [String(launch.reason)] : [],
-    );
-    errors.forEach((error) => {
-      expect(error).toContain("limit of 8 running jobs");
-    });
+    await fixture.startWorkers(9);
     const full = await jobs.list();
     const initialRunning = full.filter((job) => job.state === "running");
-    expect(initialRunning).toHaveLength(8);
+    expect(initialRunning).toHaveLength(10);
     await fixture.finish();
     await expectExit(socket);
-    const replacements = await fixture.compete(8);
-    expectLaunches(replacements, 1, 7);
+    await fixture.startWorkers(2);
     const reused = await jobs.list();
     const finalRunning = reused.filter((job) => job.state === "running");
-    expect(finalRunning).toHaveLength(8);
+    expect(finalRunning).toHaveLength(11);
     const completed = await jobs.status(first);
     expect(completed).toMatchObject({ exitCode: 7, state: "exited" });
   } finally {

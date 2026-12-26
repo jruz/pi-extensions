@@ -52,10 +52,10 @@ it.each([
     const declarations: string[][] = [];
     const command =
       "touch started; while ! test -f release; do sleep 0.02; done; printf worker-check-complete";
-    const input =
-      kind === "batch"
-        ? { action: "start_batch", commands: [{ command }] }
-        : { action: "start", command, notify_on_exit: true };
+    const input = {
+      commands:
+        kind === "batch" ? [{ command }, { command: "exit 0" }] : [{ command }],
+    };
     const modelRuntime = await createSubagentToolsFixture(
       directory,
       (context) => {
@@ -64,7 +64,7 @@ it.each([
         const names = toolNames(context.messages);
         declarations.push(names);
         if (requests.length === 1) {
-          const code = `return await tools.background(${JSON.stringify(input)});`;
+          const code = `return await tools.background_start(${JSON.stringify(input)});`;
           const call = fauxToolCall("codemode", { code });
           return fauxAssistantMessage(call);
         }
@@ -77,11 +77,9 @@ it.each([
             part.type === "text" ? [part.text] : [],
           );
         });
-        const completion = reports.find((text) =>
-          kind === "batch"
-            ? text.includes("Background batch ") && text.includes("finished")
-            : text.includes("Background job ") &&
-              text.includes("Captured output"),
+        const completion = reports.find(
+          (text) =>
+            text.includes("Background job ") && text.includes("finished"),
         );
         expect(completion).toBeDefined();
         expect(completion).toContain("worker-check-complete");
@@ -103,7 +101,7 @@ it.each([
         expect(requests).toHaveLength(2);
       });
       expect(declarations[0]).toContain("codemode");
-      expect(declarations[0]).toContain("background");
+      expect(declarations[0]).toContain("background_start");
       const running = runtime.status();
       expect(running).toMatchObject([{ state: "running" }]);
       expect(notify).not.toHaveBeenCalled();
@@ -197,7 +195,7 @@ it.each(roles)(
         if (requests.length > 1)
           return fauxAssistantMessage("Waiting for check");
         const call = fauxToolCall("codemode", {
-          code: `return await tools.background({ action: "start", notify_on_exit: true, command: "printf '%s' $$ > owned.pid; exec sleep 60" });`,
+          code: `return await tools.background_start({ commands: [{ command: "printf '%s' $$ > owned.pid; exec sleep 60" }] });`,
         });
         return fauxAssistantMessage(call);
       },
@@ -228,7 +226,7 @@ it.each(roles)(
   15000,
 );
 
-it("keeps direct shell and write tools unavailable to reviewers and their codemode scripts", async () => {
+it("allows reviewer Bash calls directly and through codemode without exposing edit or write", async () => {
   const directory = await workspace();
   const requests: string[] = [];
   const modelRuntime = await createSubagentToolsFixture(
@@ -237,10 +235,18 @@ it("keeps direct shell and write tools unavailable to reviewers and their codemo
       const serialized = JSON.stringify(context.messages);
       requests.push(serialized);
       const names = toolNames(context.messages).sort();
-      expect(names).toEqual(["background", "codemode", "read"]);
+      expect(names).toEqual([
+        "background_list",
+        "background_start",
+        "background_status",
+        "background_stop",
+        "bash",
+        "codemode",
+        "read",
+      ]);
       if (requests.length === 1)
         return fauxAssistantMessage([
-          fauxToolCall("bash", { command: "touch forbidden" }),
+          fauxToolCall("bash", { command: "printf direct" }),
           fauxToolCall("edit", {
             edits: [{ newText: "Modified", oldText: "Review" }],
             path: join(directory, "reviewer-system-prompt.md"),
@@ -250,17 +256,17 @@ it("keeps direct shell and write tools unavailable to reviewers and their codemo
             path: join(directory, "forbidden"),
           }),
           fauxToolCall("codemode", {
-            code: 'return await tools.bash({ command: "touch forbidden" });',
+            code: 'return await tools.bash({ command: "printf nested" });',
           }),
         ]);
       const toolResults = context.messages.filter(
         (message) => message.role === "toolResult",
       );
       expect(toolResults).toMatchObject([
-        { isError: true, toolName: "bash" },
+        { isError: false, toolName: "bash" },
         { isError: true, toolName: "edit" },
         { isError: true, toolName: "write" },
-        { isError: true, toolName: "codemode" },
+        { isError: false, toolName: "codemode" },
       ]);
       return fauxAssistantMessage("Read-only review complete");
     },

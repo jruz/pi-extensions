@@ -55,7 +55,10 @@ const batchFindings = (details: unknown): readonly Finding[] => {
 };
 
 const findings = (message: ToolResult): readonly Finding[] => {
-  if (message.toolName === "background") {
+  if (
+    message.toolName === "background_start" ||
+    message.toolName === "background"
+  ) {
     const batchIssues = batchFindings(message.details);
     if (batchIssues.length > 0) return batchIssues;
     if (

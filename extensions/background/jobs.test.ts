@@ -10,7 +10,6 @@ import {
 } from "./job-runtime.ts";
 import { createJobs } from "./jobs.ts";
 import { openRecovery } from "./recovery.ts";
-import { jobLimit } from "./start-request.ts";
 
 vi.mock("./job-runtime.ts", () => ({
   allocateJob: vi.fn<typeof allocateJob>(),
@@ -90,7 +89,7 @@ describe("createJobs", () => {
     await jobs.close();
   });
 
-  it("cleans a failed launch and frees its capacity", async () => {
+  it("cleans a failed launch and accepts subsequent starts", async () => {
     const jobs = createJobs("/workspace");
     const failure = new Error("launch failed");
     vi.mocked(launchJob).mockRejectedValueOnce(failure);
@@ -104,13 +103,13 @@ describe("createJobs", () => {
     });
     const afterFailure = jobs.list();
     await expect(afterFailure).resolves.toEqual([]);
-    const starts = Array.from({ length: jobLimit }, () =>
+    const starts = Array.from({ length: 9 }, () =>
       jobs.start("sleep 60", "/workspace"),
     );
     const ids = await Promise.all(starts);
-    expect(new Set(ids).size).toBe(jobLimit);
+    expect(new Set(ids).size).toBe(starts.length);
     const afterStarts = jobs.list();
-    await expect(afterStarts).resolves.toHaveLength(jobLimit);
+    await expect(afterStarts).resolves.toHaveLength(starts.length);
     await jobs.close();
   });
 

@@ -12,6 +12,7 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import background from "../../background/index.ts";
+import { backgroundTools } from "../../background/start-request.ts";
 import { codexCapabilities } from "../../shared/codex.ts";
 import type { ActivitySink } from "../../shared/activity.ts";
 import { registerWorkerHandoff } from "../context-handoff/channels.ts";
@@ -127,8 +128,8 @@ const createSubagent = async (
     thinkingLevel: config.thinkingLevel,
     tools:
       role === "reviewer"
-        ? ["read", "background", "codemode"]
-        : ["read", "bash", "edit", "write", "background", "codemode"],
+        ? ["read", "bash", ...backgroundTools, "codemode"]
+        : ["read", "bash", "edit", "write", ...backgroundTools, "codemode"],
   });
   await bindSubagentErrors(session, lifecycle);
   const canSteer = () => {

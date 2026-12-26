@@ -158,7 +158,7 @@ it("shows timing warnings while a batch still finishes once", async () => {
       .poll(() => capture(false), { timeout: 5000 })
       .toContain("Timing warnings rendered");
     const collapsed = await capture(false);
-    const notices = collapsed.match(/● Background · Batch finished/gu);
+    const notices = collapsed.match(/● Background · Finished/gu);
     expect(notices).toHaveLength(1);
     expect(collapsed).toContain("Timing unavailable: invalid exit.time");
     expect(collapsed).toContain("1. Exited (0)");
@@ -188,16 +188,16 @@ it("switches background notices between visibility levels", async () => {
       .toContain("Batch report rendered");
     const compact = await capture(false);
     expect(compact).toContain("✗ bg");
-    expect(compact).not.toContain("Batch finished");
+    expect(compact).not.toContain("Background · Finished");
     await key("\u001b[48;5u");
     await expect.poll(() => capture(false)).not.toContain("✗ bg");
     await key("\u001b[50;5u");
-    await expect.poll(() => capture(false)).toContain("Batch finished");
+    await expect.poll(() => capture(false)).toContain("Background · Finished");
     const collapsed = await capture(false);
-    expect(collapsed).toContain("● Background · Batch submitted");
-    const headings = collapsed.match(/● Background · Batch finished/gu);
+    expect(collapsed).toContain("● Background · Started");
+    const headings = collapsed.match(/● Background · Finished/gu);
     expect(headings).toHaveLength(1);
-    expect(collapsed).toContain("● Background · Batch status: finished");
+    expect(collapsed).toContain("● Background · Status: finished");
     expect(collapsed).toMatch(/1\. Exited \(0\).*\n.*2\. Exited \(7\)/u);
     expect(collapsed).not.toContain("failure-tail");
     await key("C-o");

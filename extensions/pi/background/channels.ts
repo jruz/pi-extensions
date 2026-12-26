@@ -1,68 +1,59 @@
-import { resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { z } from "zod";
 import { registerCardTool } from "../shared/tool-card.ts";
 import { batchIsRunning, launchBatch } from "../../background/batches.ts";
-import { backgroundResult, batchText } from "../../background/presentation.ts";
 import {
-  batchRequest,
-  jobLimit,
-  startFields,
-} from "../../background/start-request.ts";
-import { timingWarning } from "../../background/timing.ts";
-import { readBatch } from "../../background/batch-status.ts";
-import { describeState, lifecycleWarning } from "../../background/job-text.ts";
+  backgroundResult,
+  publicRun,
+  runText,
+} from "../../background/presentation.ts";
+import { startRequest } from "../../background/start-request.ts";
+import {
+  listBatches,
+  readBatch,
+  recoveredBatches,
+  stopBatch,
+} from "../../background/batch-status.ts";
 import { claimRuntime, releaseRuntime } from "../../background/ownership.ts";
 import { watchJobs } from "../../background/job-watch.ts";
 import { createBackgroundEffects, createBackgroundNotices } from "./effects.ts";
 import type { Runtime } from "../../background/runtime.types.ts";
 
-const request = z.discriminatedUnion("action", [
-  z.object({
-    action: z.literal("start"),
-    ...startFields,
-    notify_on_exit: z.boolean().optional(),
-  }),
-  batchRequest,
-  z.object({ action: z.literal("list") }),
-  z.object({ action: z.literal("status"), id: z.uuid() }),
-  z.object({ action: z.literal("stop"), id: z.uuid() }),
-]);
-
-const action = Type.Union([
-  Type.Literal("start"),
-  Type.Literal("start_batch"),
-  Type.Literal("list"),
-  Type.Literal("status"),
-  Type.Literal("stop"),
-]);
-const command = Type.String({ description: "Bash command to run" });
-const cwdParameter = Type.String({
+const strict = { additionalProperties: false };
+const command = Type.String({
+  description: "Bash command to run",
+  minLength: 1,
+});
+const cwd = Type.String({
   description: "Working directory (defaults to the workspace)",
+  minLength: 1,
 });
-const idParameter = Type.String({
-  description: "Job or batch ID for status; job ID only for stop",
-});
-const notifyParameter = Type.Boolean({
-  description: "Wake the active agent when the job finishes (start only)",
-});
-
-const batchCommand = Type.Object(
-  { command, cwd: Type.Optional(cwdParameter) },
-  { additionalProperties: false },
-);
-const commandsParameter = Type.Array(batchCommand, {
-  description:
-    "Independent commands and optional working directories (start_batch only)",
-  maxItems: jobLimit,
-  minItems: 1,
-});
+const entry = Type.Object({ command, cwd: Type.Optional(cwd) }, strict);
+const commands = Type.Array(entry, { minItems: 1 });
+const id = Type.String({ description: "ID returned by background_start" });
+const byId = Type.Object({ id }, strict);
+const idRequest = z.strictObject({ id: z.uuid() }).readonly();
+const listRequest = z.strictObject({}).readonly();
 
 const result = <T>(text: string, details: T) => ({
   content: [{ text, type: "text" as const }],
   details,
 });
+
+const views: Parameters<typeof registerCardTool>[2] = {
+  result(response, { expanded }, { args, isError }) {
+    const parts = response.content.flatMap((part) =>
+      part.type === "text" ? [part.text] : [],
+    );
+    const text = parts.join("\n");
+    return backgroundResult(response.details, text, {
+      args,
+      expanded,
+      isError,
+    });
+  },
+};
 
 export const registerBackground = (pi: ExtensionAPI) => {
   const notices = createBackgroundNotices(pi);
@@ -73,7 +64,7 @@ export const registerBackground = (pi: ExtensionAPI) => {
   pi.on("session_start", async ({ reason }, ctx) => {
     const effects = createBackgroundEffects(pi, ctx, notices);
     const file = ctx.sessionManager.getSessionFile();
-    const { runtime, retained } = claimRuntime(
+    const { runtime, retained, previousJobs } = claimRuntime(
       reason,
       file,
       ctx.cwd,
@@ -83,7 +74,26 @@ export const registerBackground = (pi: ExtensionAPI) => {
     runtime.pending.send({ type: "activated" });
     const watcher = watchJobs(runtime, effects);
     session.watcher = watcher;
-    const failures = retained ? [] : await runtime.jobs.recover();
+    if (previousJobs !== undefined && previousJobs.size > 0) {
+      const summaries = await runtime.jobs.list();
+      if (session.runtime !== runtime) return;
+      summaries
+        .filter(({ id }) => previousJobs.has(id))
+        .forEach(({ id, command }) => {
+          const batch = {
+            batchId: id,
+            entries: [{ command, id, state: "started" as const }],
+          };
+          runtime.pending.send({ batch, type: "batch-started" });
+        });
+    }
+    const failures = retained
+      ? []
+      : await runtime.jobs.recover((jobs) => {
+          recoveredBatches(jobs).forEach((batch) => {
+            runtime.pending.send({ batch, type: "batch-started" });
+          });
+        });
     if (session.runtime !== runtime) return;
     watcher.start();
     if (failures.length > 0)
@@ -102,125 +112,118 @@ export const registerBackground = (pi: ExtensionAPI) => {
         : targetSessionFile;
     await releaseRuntime(runtime, reason, file, ctx.cwd);
   });
+  const active = () => {
+    const { runtime, watcher } = session;
+    if (runtime === undefined || watcher === undefined)
+      throw new Error("background jobs: no active session");
+    return { runtime, watcher };
+  };
+
+  registerCardTool(
+    pi,
+    {
+      description: [
+        "Start one or more jobs to run concurrently under one ID.",
+        "You get one report when all commands finish, unless explicitly stopped.",
+      ].join("\n"),
+      async execute(_id, params, signal, _update, ctx) {
+        const input = startRequest.parse(params);
+        const { runtime, watcher } = active();
+        const batch = await launchBatch(
+          runtime.jobs,
+          input.commands,
+          ctx.cwd,
+          signal,
+        );
+        runtime.pending.send({ batch, type: "batch-started" });
+        watcher.update();
+        const run = publicRun(batch);
+        const text = [
+          `Background job ${run.id}`,
+          runText(run, true),
+          "You will receive a message when all commands finish.",
+        ].join("\n\n");
+        return result(text, run);
+      },
+      label: "Background",
+      name: "background_start",
+      parameters: Type.Object({ commands }, strict),
+    },
+    views,
+  );
+
   registerCardTool(
     pi,
     {
       description:
-        "Manage non-interactive background jobs for builds, dev servers, and watchers. Start with a Bash command and optional cwd. Set notify_on_exit for a single finite job, or use start_batch with commands to run independent finite jobs concurrently and wake the agent once with their combined report. Use status with a job or batch ID. Use stop with an individual job ID. Jobs stay available across conversation changes and reloads, and stop when Pi quits. Up to eight jobs can run at once. Finished jobs free their slot automatically; recent results remain available by ID.",
-      async execute(_id, params, signal, _update, ctx) {
-        const input = request.parse(params);
-        const { runtime, watcher } = session;
-        if (runtime === undefined)
-          throw new Error("background jobs: no active session");
-        const { jobs, pending } = runtime;
-        switch (input.action) {
-          case "start": {
-            const cwd =
-              input.cwd === undefined ? ctx.cwd : resolve(ctx.cwd, input.cwd);
-            const id = await jobs.start(
-              input.command,
-              cwd,
-              signal,
-              input.notify_on_exit,
-            );
-            if (input.notify_on_exit === true)
-              pending.send({ id, type: "job-started" });
-            watcher?.update();
-            return result(`Started background job ${id}\n\n${input.command}`, {
-              id,
-              state: "started",
-            });
-          }
-          case "start_batch": {
-            const batch = await launchBatch(
-              jobs,
-              input.commands,
-              ctx.cwd,
-              signal,
-            );
-            pending.send({ batch, type: "batch-started" });
-            watcher?.update();
-            return result(
-              `Submitted background batch ${batch.batchId}\nThe completion report arrives automatically; no polling needed.\n\n${batchText(batch, { diagnostics: true, ids: true })}`,
-              batch,
-            );
-          }
-          case "list": {
-            const list = await jobs.list(signal);
-            watcher?.resume(list);
-            const rows = list.map((job) => {
-              const warning =
-                "timingError" in job
-                  ? `\n${timingWarning(job.timingError, true)}`
-                  : "";
-              return `${job.id} — ${describeState(job)}\n${job.command}${warning}${lifecycleWarning(job)}`;
-            });
-            const text =
-              rows.length === 0 ? "No background jobs." : rows.join("\n\n");
-            return result(text, list);
-          }
-          case "status": {
-            const batch = await readBatch(runtime, input.id, signal);
-            if (batch !== undefined) {
-              watcher?.resume(batch.entries);
-              const state = batchIsRunning(batch) ? "running" : "finished";
-              notices.acknowledgeTerminal(batch.batchId, state === "running");
-              return result(
-                `Background batch ${batch.batchId} ${state}\n\n${batchText(batch, { diagnostics: true, ids: true })}`,
-                batch,
-              );
-            }
-            const status = await jobs.status(input.id, signal);
-            watcher?.resume([status]);
-            notices.acknowledgeTerminal(status.id, status.state === "running");
-            const output =
-              status.output === "" ? "No output yet." : status.output;
-            const warning =
-              "timingError" in status
-                ? `\n${timingWarning(status.timingError, true)}`
-                : "";
-            return result(
-              `${describeState(status)}: ${status.id}${warning}${lifecycleWarning(status)}\n\n${output}`,
-              status,
-            );
-          }
-          case "stop":
-            await jobs.stop(input.id, signal);
-            notices.forget(input.id);
-            pending.send({ id: input.id, type: "job-stopped" });
-            watcher?.update();
-            return result(`Stopped background job ${input.id}`, {
-              id: input.id,
-              state: "stopped",
-            });
-        }
+        "List active and completed background jobs with their IDs and commands.",
+      async execute(_id, params, signal) {
+        listRequest.parse(params);
+        const { runtime, watcher } = active();
+        const runs = await listBatches(runtime, signal);
+        const snapshots = runs.flatMap((run) => run.entries);
+        watcher.resume(snapshots);
+        const rows = runs.map(
+          (run) => `Background job ${run.id}\n${runText(run, false)}`,
+        );
+        const text =
+          rows.length === 0 ? "No background jobs." : rows.join("\n\n");
+        return result(text, runs);
       },
       label: "Background",
-      name: "background",
-      parameters: Type.Object(
-        {
-          action,
-          command: Type.Optional(command),
-          commands: Type.Optional(commandsParameter),
-          cwd: Type.Optional(cwdParameter),
-          id: Type.Optional(idParameter),
-          notify_on_exit: Type.Optional(notifyParameter),
-        },
-        { additionalProperties: false },
-      ),
+      name: "background_list",
+      parameters: Type.Object({}, strict),
     },
+    views,
+  );
+
+  registerCardTool(
+    pi,
     {
-      result(response, { expanded }, { args, isError }) {
-        const parts = response.content.flatMap((part) =>
-          part.type === "text" ? [part.text] : [],
+      description:
+        "Show the status and recent output of each command under one background job ID.",
+      async execute(_id, params, signal) {
+        const input = idRequest.parse(params);
+        const { runtime, watcher } = active();
+        const report = await readBatch(runtime, input.id, signal);
+        if (report === undefined)
+          throw new Error(`unknown background job: ${input.id}`);
+        watcher.resume(report.entries);
+        const running = batchIsRunning(report);
+        notices.acknowledgeTerminal(input.id, running);
+        const run = publicRun(report);
+        const text = runText(run, true);
+        return result(
+          `Background job ${input.id} ${running ? "running" : "finished"}\n\n${text}`,
+          run,
         );
-        const text = parts.join("\n");
-        return backgroundResult(response.details, text, {
-          args,
-          expanded,
-          isError,
+      },
+      label: "Background",
+      name: "background_status",
+      parameters: byId,
+    },
+    views,
+  );
+
+  registerCardTool(
+    pi,
+    {
+      description: "Stop all remaining commands under one background job ID.",
+      async execute(_id, params, signal) {
+        const input = idRequest.parse(params);
+        const { runtime, watcher } = active();
+        await stopBatch(runtime, input.id, signal);
+        notices.forget(input.id);
+        watcher.update();
+        return result(`Stopped background job ${input.id}`, {
+          id: input.id,
+          state: "stopped",
         });
       },
+      label: "Background",
+      name: "background_stop",
+      parameters: byId,
     },
+    views,
   );
 };

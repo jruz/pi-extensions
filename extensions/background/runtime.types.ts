@@ -11,7 +11,7 @@ export type RuntimeHandoff = Readonly<{
   completedBatches?: Map<string, BatchStatus>;
   jobs: ReturnType<typeof createJobs>;
   monitoringStopped: boolean;
-  notifications: Set<string>;
+  notifications?: ReadonlySet<string>;
 }>;
 
 export type BackgroundEffects = Readonly<{

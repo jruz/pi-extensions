@@ -24,10 +24,8 @@ export default function completionFixture(pi: ExtensionAPI) {
     gates.clear();
   });
   const faux = fauxProvider({ models: [{ id: "probe" }], provider: "probe" });
-  const start = fauxToolCall("background", {
-    action: "start",
-    command: "sleep 1; printf 'Padding sample\\n'",
-    notify_on_exit: true,
+  const start = fauxToolCall("background_start", {
+    commands: [{ command: "sleep 1; printf 'Padding sample\\n'" }],
   });
   faux.setResponses([
     fauxAssistantMessage(start),
@@ -41,10 +39,10 @@ export default function completionFixture(pi: ExtensionAPI) {
         result?.role === "toolResult" ? result.content[0] : undefined;
       const id =
         content?.type === "text"
-          ? /Started background job (\S+)/u.exec(content.text)?.[1]
+          ? /Background job (\S+)/u.exec(content.text)?.[1]
           : undefined;
       if (id === undefined) throw new Error("Missing background job ID");
-      const status = fauxToolCall("background", { action: "status", id });
+      const status = fauxToolCall("background_status", { id });
       return fauxAssistantMessage(status);
     },
     fauxAssistantMessage("Both cards rendered"),
@@ -63,8 +61,7 @@ export default function completionFixture(pi: ExtensionAPI) {
       await writeFile(gate, "");
       const quotedGate = `'${gate.replaceAll("'", "'\\''")}'`;
       const wait = `while test -e ${quotedGate}; do sleep 0.01; done`;
-      const start = fauxToolCall("background", {
-        action: "start_batch",
+      const start = fauxToolCall("background_start", {
         commands: [
           { command: `${wait}; printf 'finished normally\\n'` },
           { command: `${wait}; printf 'also finished\\n'` },
@@ -80,8 +77,7 @@ export default function completionFixture(pi: ExtensionAPI) {
               typeof message.content !== "string" &&
               message.content.some(
                 (part) =>
-                  part.type === "text" &&
-                  part.text.includes("Background batch "),
+                  part.type === "text" && part.text.includes("Background job "),
               ),
           );
           const completed = ctx.messages.some(
@@ -111,8 +107,7 @@ export default function completionFixture(pi: ExtensionAPI) {
     )
       return;
     const timing = event.prompt === "Show timing warnings";
-    const batch = fauxToolCall("background", {
-      action: "start_batch",
+    const batch = fauxToolCall("background_start", {
       commands: timing
         ? [
             {
@@ -138,10 +133,10 @@ export default function completionFixture(pi: ExtensionAPI) {
           result?.role === "toolResult" ? result.content[0] : undefined;
         const id =
           content?.type === "text"
-            ? /Submitted background batch (\S+)/u.exec(content.text)?.[1]
+            ? /Background job (\S+)/u.exec(content.text)?.[1]
             : undefined;
         if (id === undefined) throw new Error("Missing background batch ID");
-        const status = fauxToolCall("background", { action: "status", id });
+        const status = fauxToolCall("background_status", { id });
         return fauxAssistantMessage(status);
       },
       fauxAssistantMessage(

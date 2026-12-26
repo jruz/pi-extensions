@@ -1,7 +1,6 @@
-import { batchIsRunning, collectBatch } from "./batches.ts";
-import { batchText } from "./presentation.ts";
-import { describeState, lifecycleWarning } from "./job-text.ts";
-import { timingWarning } from "./timing.ts";
+import { batchIsRunning, collectBatch, processIds } from "./batches.ts";
+import { publicRun, runText } from "./presentation.ts";
+import { lifecycleWarning } from "./job-text.ts";
 import type { JobSnapshot } from "./jobs.types.ts";
 import type { Runtime, BackgroundEffects } from "./runtime.types.ts";
 
@@ -38,7 +37,7 @@ export const watchJobs = (
     );
     const lifecycleFailures = summaries.flatMap((job) => {
       const warning = monitoringWarning(job);
-      return warning === "" ? [] : [`${job.id}${warning}`];
+      return warning === "" ? [] : [`${job.command}${warning}`];
     });
     const lifecycleFailure = lifecycleFailures.sort().join("\n");
     if (lifecycleFailure === "") delete watch.lifecycleFailure;
@@ -52,29 +51,8 @@ export const watchJobs = (
     const present = new Set(summaries.map((job) => job.id));
     const count = running.size;
     effects.count(count);
-    const finished = summaries.filter(
-      (job) =>
-        job.state !== "running" && pending.model.notifications.has(job.id),
-    );
-    const notices = finished.map(async (job) => {
-      if (!pending.model.notifications.has(job.id)) return;
-      const status = await jobs.status(job.id);
-      if (watch.closed || !pending.model.notifications.has(job.id)) return;
-      const title = `${describeState(status)}: ${job.command}`;
-      const output = status.output.slice(-2048);
-      const warning =
-        "timingError" in status
-          ? `\n${timingWarning(status.timingError, true)}`
-          : "";
-      effects.notify(
-        `Background job ${job.id}\n${title}${warning}${monitoringWarning(status)}\n\nCaptured output:\n${output}`,
-        { ...status, command: job.command, output },
-        { revision: "terminal", source: job.id },
-      );
-      pending.send({ id: job.id, type: "job-accepted" });
-      await jobs.releaseReports([job.id]);
-    });
     const reports = batches.map(async (batch) => {
+      if (pending.model.stopping.has(batch.batchId)) return;
       if (
         batch.entries.some(
           (entry) => entry.state === "started" && running.has(entry.id),
@@ -85,25 +63,26 @@ export const watchJobs = (
       if (
         watch.closed ||
         batchIsRunning(report) ||
+        pending.model.stopping.has(batch.batchId) ||
         !pending.model.batches.has(batch.batchId)
       )
         return;
-      const text = batchText(report, { diagnostics: true, ids: true });
-      effects.notify(
-        `Background batch ${batch.batchId} finished\n\n${text}`,
-        report,
-        {
-          revision: "terminal",
-          source: batch.batchId,
-        },
-      );
+      const run = publicRun(report);
+      const entries = run.entries.map((entry) => {
+        if (entry.output === undefined) return entry;
+        const limit = run.entries.length === 1 ? 2048 : 1024;
+        return { ...entry, output: entry.output.slice(-limit) };
+      });
+      const text = runText({ ...run, entries }, true);
+      effects.notify(`Background job ${run.id} finished\n\n${text}`, run, {
+        revision: "terminal",
+        source: run.id,
+      });
       pending.send({ report, type: "batch-accepted" });
-      const ids = batch.entries.flatMap((entry) =>
-        entry.state === "started" ? [entry.id] : [],
-      );
+      const ids = processIds(batch);
       await jobs.releaseReports(ids);
     });
-    const deliveries = await Promise.allSettled([...notices, ...reports]);
+    const deliveries = await Promise.allSettled(reports);
     const failures = deliveries.flatMap((delivery): unknown[] =>
       delivery.status === "rejected" ? [delivery.reason] : [],
     );
@@ -118,7 +97,6 @@ export const watchJobs = (
     if (missingTmux) return "retry";
     if (
       count > 0 ||
-      pending.model.notifications.size > 0 ||
       pending.model.batches.size > 0 ||
       lifecycleFailures.length > 0 ||
       jobs.hasPendingCleanup() ||

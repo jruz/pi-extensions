@@ -19,6 +19,10 @@ const ownerName =
 const metadataSchema = z
   .object({
     command: z.string().max(200),
+    group: z
+      .object({ id: z.uuid(), index: z.int().nonnegative() })
+      .readonly()
+      .optional(),
     host: z.string(),
     id: z.uuid(),
     workspace: z.string(),
@@ -97,7 +101,12 @@ export const openRecovery = async (cwd: string) => {
     const data = metadataSchema.parse(value);
     if (data.workspace !== workspace || data.host !== host) return undefined;
     if (!(await ownerGone(previous))) return undefined;
-    const job = { command: data.command, directory, id: data.id };
+    const job = {
+      command: data.command,
+      directory,
+      ...(data.group === undefined ? {} : { group: data.group }),
+      id: data.id,
+    };
     if (!(await survives(job))) return undefined;
     const won = await moveOwner(directory, previous, owner);
     return won ? job : undefined;
@@ -121,6 +130,7 @@ export const openRecovery = async (cwd: string) => {
       const metadataPath = join(job.directory, "job.json");
       const text = JSON.stringify({
         command: job.command,
+        group: job.group,
         host,
         id: job.id,
         workspace,
