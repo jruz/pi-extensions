@@ -21,6 +21,7 @@ export type Outcome = Readonly<{
   assignment: string;
   id: SubagentId;
   replies: readonly string[];
+  undelivered?: number;
   role: SubagentRole;
   context?: ContextBudget;
   revision: number;
@@ -35,11 +36,11 @@ export type RuntimeErrorCode =
   | "closed-during-start"
   | "context-stopped"
   | "no-subagent"
-  | "not-streaming";
+  | "still-opening";
 export type RuntimeError = Readonly<{ code: RuntimeErrorCode }> | OpenError;
 export type Reply =
   | Readonly<{
-      action: "Started" | "Steered" | "Reply sent";
+      action: "Started" | "Steered" | "Queued" | "Reply sent";
       data: SubagentStatus;
       success: true;
     }>

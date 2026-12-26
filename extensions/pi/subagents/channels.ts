@@ -167,6 +167,8 @@ export const registerSubagents = (
             }
             if (previous !== undefined) effects.acknowledge(previous);
             const text = describe(reply.data);
+            const feedback =
+              reply.action === "Queued" ? " Feedback queued." : "";
             const details =
               reply.data.state === "running"
                 ? {
@@ -179,7 +181,7 @@ export const registerSubagents = (
               data.action === "spawn" && reply.data.state === "running"
                 ? ` Transcript: ${reply.data.transcript}`
                 : "";
-            return result(text + startup, false, details);
+            return result(text + startup + feedback, false, details);
           }
         }
       },

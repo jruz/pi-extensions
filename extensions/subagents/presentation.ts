@@ -9,7 +9,7 @@ const replyText = z.string();
 const replies = z.array(replyText).readonly();
 const working = z.object({
   assignment: z.string(),
-  cardStatus: z.enum(["Started", "Steered", "Reply sent"]),
+  cardStatus: z.enum(["Started", "Steered", "Queued", "Reply sent"]),
   id,
   message: z.string(),
   role: subagentRoleSchema,
@@ -41,7 +41,7 @@ export const workingCard = (
             : [{ text: `Message: ${message}` }]),
         ]
       : [expandHint],
-    state: "running",
+    state: cardStatus === "Queued" ? "pending" : "running",
     status: cardStatus,
     title: `Subagent #${id} (${role})`,
   };
@@ -52,8 +52,7 @@ export const errors = {
   "context-stopped":
     "This worker stopped at the context limit. Assign a fresh worker.",
   "no-subagent": "Unknown agent ID.",
-  "not-streaming":
-    "The agent is between streaming turns. Feedback was not queued. Wait for the settlement notice before retrying.",
+  "still-opening": "The subagent is still starting.",
 };
 
 const fastUnavailable = z
@@ -101,7 +100,7 @@ export const runtimeError = (error: RuntimeError): string => {
     case "closed-during-start":
     case "context-stopped":
     case "no-subagent":
-    case "not-streaming":
+    case "still-opening":
       return errors[error.code];
     default:
       return startupError(error);
@@ -124,9 +123,15 @@ const summarizeState = (status: SubagentStatus): string => {
     case "review":
       return `${name} is ready for review.`;
     case "context-stop":
-      return `${name} stopped at the context limit.`;
-    case "failed":
-      return `${name}'s turn failed: ${status.error}`;
+    case "failed": {
+      const reason =
+        status.state === "failed"
+          ? `${name}'s turn failed: ${status.error}`
+          : `${name} stopped at the context limit.`;
+      return status.undelivered
+        ? `${reason} Queued feedback was not delivered.`
+        : reason;
+    }
   }
 };
 

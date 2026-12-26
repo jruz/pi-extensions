@@ -2,6 +2,7 @@ import type {
   Effect,
   Model,
   Msg,
+  RunningSlot,
   SettledMsg,
   Slot,
   Transition,
@@ -17,10 +18,13 @@ import type {
 
 export const initialModel = (): Model => ({ sequence: 0, slots: [] });
 
-export const runningTurn = (model: Model, id: SubagentId) => {
+const runningSlot = (model: Model, id: SubagentId) => {
   const slot = model.slots.find(({ status }) => status.id === id);
-  return slot?.phase === "running" ? slot.status : undefined;
+  return slot?.phase === "running" ? slot : undefined;
 };
+
+export const runningTurn = (model: Model, id: SubagentId) =>
+  runningSlot(model, id)?.status;
 
 export const currentOutcome = (model: Model, outcome: Outcome) =>
   model.slots.some(
@@ -52,7 +56,12 @@ const run = (model: Model, turn: Turn): Transition => {
     state: "running",
     transcript,
   };
-  const next = withSlot(model, { phase: "running", status });
+  const next = withSlot(model, {
+    feedback: [],
+    phase: "running",
+    replies: [],
+    status,
+  });
   return {
     effects: [publish(next), { message, status, type: "prompt" }],
     model: next,
@@ -66,19 +75,58 @@ const failure = (model: Model, code: RuntimeErrorCode): Transition => ({
   reply: { error: { code }, success: false },
 });
 
-const outcomeFor = (status: Running, msg: SettledMsg): Outcome => {
+const runningFeedback = (
+  model: Model,
+  slot: RunningSlot,
+  msg: Extract<Msg, { type: "feedback" }>,
+): Transition => {
+  if (msg.streaming && slot.feedback.length === 0)
+    return {
+      effects: [{ id: msg.id, message: msg.message, type: "steer" }],
+      model,
+      reply: { action: "Steered", data: slot.status, success: true },
+    };
+  const feedback = [...slot.feedback, msg.message];
+  return {
+    effects: [],
+    model: withSlot(model, { ...slot, feedback }),
+    reply: { action: "Queued", data: slot.status, success: true },
+  };
+};
+
+const continueWithFeedback = (
+  model: Model,
+  slot: RunningSlot,
+  outcome: Outcome,
+): Transition => {
+  const status = { ...slot.status, revision: slot.status.revision + 1 };
+  const message = slot.feedback.join("\n\n");
+  return {
+    effects: [{ message, status, type: "prompt" }],
+    model: withSlot(model, {
+      ...slot,
+      feedback: [],
+      replies: outcome.replies,
+      status,
+    }),
+  };
+};
+
+const outcomeFor = (slot: RunningSlot, msg: SettledMsg): Outcome => {
+  const { status } = slot;
   const context =
     msg.turn.contextStop === undefined ? msg.context : msg.turn.contextStop;
   const base = {
     ...status,
-    replies: msg.turn.replies,
+    replies: [...slot.replies, ...msg.turn.replies],
     transcript: msg.transcript,
     ...(context === undefined ? {} : { context }),
   };
+  const undelivered = slot.feedback.length;
   if (msg.turn.contextStop !== undefined)
-    return { ...base, state: "context-stop" };
+    return { ...base, state: "context-stop", undelivered };
   if (msg.turn.error !== undefined)
-    return { ...base, error: msg.turn.error, state: "failed" };
+    return { ...base, error: msg.turn.error, state: "failed", undelivered };
   return { ...base, state: "review" };
 };
 
@@ -126,18 +174,10 @@ export const update = (model: Model, msg: Msg): Transition => {
     case "feedback": {
       const slot = model.slots.find(({ status }) => status.id === msg.id);
       if (slot === undefined) return failure(model, "no-subagent");
-      if (slot.phase === "opening") return failure(model, "not-streaming");
+      if (slot.phase === "opening") return failure(model, "still-opening");
       if (slot.status.state === "context-stop")
         return failure(model, "context-stopped");
-      if (slot.phase === "running" && !msg.streaming)
-        return failure(model, "not-streaming");
-      if (slot.phase === "running") {
-        return {
-          effects: [{ id: msg.id, message: msg.message, type: "steer" }],
-          model,
-          reply: { action: "Steered", data: slot.status, success: true },
-        };
-      }
+      if (slot.phase === "running") return runningFeedback(model, slot, msg);
       return run(model, {
         action: "Reply sent",
         message: msg.message,
@@ -146,9 +186,11 @@ export const update = (model: Model, msg: Msg): Transition => {
       });
     }
     case "settled": {
-      const running = runningTurn(model, msg.id);
-      if (running?.revision !== msg.revision) return { effects: [], model };
-      const outcome = outcomeFor(running, msg);
+      const slot = runningSlot(model, msg.id);
+      if (slot?.status.revision !== msg.revision) return { effects: [], model };
+      const outcome = outcomeFor(slot, msg);
+      if (outcome.state === "review" && slot.feedback.length > 0)
+        return continueWithFeedback(model, slot, outcome);
       const next = withSlot(model, { phase: "settled", status: outcome });
       return {
         effects: [publish(next), { outcome, type: "notify" }],

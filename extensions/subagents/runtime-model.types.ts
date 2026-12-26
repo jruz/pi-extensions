@@ -9,9 +9,15 @@ import type {
   SubagentId,
 } from "./runtime.types.ts";
 
+export type RunningSlot = Readonly<{
+  phase: "running";
+  status: Running;
+  feedback: readonly string[];
+  replies: readonly string[];
+}>;
 export type Slot =
   | Readonly<{ phase: "opening"; status: Opening }>
-  | Readonly<{ phase: "running"; status: Running }>
+  | RunningSlot
   | Readonly<{ phase: "settled"; status: Outcome }>;
 export type Model = Readonly<{ sequence: number; slots: readonly Slot[] }>;
 export type Msg =
