@@ -171,7 +171,7 @@ it.each(["release", "close", "replace", "reload", "outside-herdr"])(
           );
           const recordText = finalRecords.join("\n");
           expect(onlyRoot).toBe(true);
-          expect(recordText).not.toContain("private assignment");
+          expect(recordText).not.toContain("Phase 7");
           expect(finalRecords.length === 0).toBe(!enabled);
           const completed = finalRecords.filter((record) =>
             record.includes("state=done"),

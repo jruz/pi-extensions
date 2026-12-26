@@ -1,12 +1,13 @@
 import type { ContextBudget } from "../shared/context-budget.types.ts";
-import type { SubagentRole } from "./config.ts";
 import type { SubagentTurn } from "./subagent.types.ts";
 import type {
+  ActiveSession,
   Opening,
   Outcome,
   Reply,
   Running,
   SubagentId,
+  SubagentIdentity,
 } from "./runtime.types.ts";
 
 export type RunningSlot = Readonly<{
@@ -21,13 +22,9 @@ export type Slot =
   | Readonly<{ phase: "settled"; status: Outcome }>;
 export type Model = Readonly<{ sequence: number; slots: readonly Slot[] }>;
 export type Msg =
-  | Readonly<{ type: "start"; role: SubagentRole }>
-  | Readonly<{
-      type: "opened";
-      id: SubagentId;
-      assignment: string;
-      transcript: string;
-    }>
+  | (Readonly<{ type: "start" }> & Pick<SubagentIdentity, "role" | "cwd">)
+  | (Readonly<{ type: "opened" }> &
+      Pick<ActiveSession, "id" | "assignment" | "sessionId" | "transcript">)
   | Readonly<{ type: "open-failed"; id: SubagentId }>
   | Readonly<{
       type: "feedback";
@@ -57,9 +54,9 @@ export type Transition = Readonly<{
   reply?: Reply;
   closed?: boolean;
 }>;
-export type Turn = Readonly<{
-  previous: Opening | Outcome;
-  message: string;
-  transcript: string;
-  action: "Started" | "Reply sent";
-}>;
+export type Turn = Pick<ActiveSession, "sessionId" | "transcript"> &
+  Readonly<{
+    previous: Opening | Outcome;
+    message: string;
+    action: "Started" | "Reply sent";
+  }>;

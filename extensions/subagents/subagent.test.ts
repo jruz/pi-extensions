@@ -186,7 +186,7 @@ it.each([false, true])(
         const pidText = await readFile(pidPath, "utf8");
         const pid = Number(pidText);
         expect(() => process.kill(pid, 0)).not.toThrow();
-        const continued = calls[1]?.includes("agent-sessions read");
+        const continued = calls[1]?.includes("sessions_read_chat");
         expect(continued).toBe(handoff);
         await opened.data.close();
         expect(await turn).toEqual({ replies: ["Done"] });

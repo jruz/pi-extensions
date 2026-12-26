@@ -47,6 +47,7 @@ const setup = async () => {
     hasPendingCleanup: vi
       .fn<ReturnType<typeof createJobs>["hasPendingCleanup"]>()
       .mockReturnValue(false),
+    hasRunning: vi.fn<ReturnType<typeof createJobs>["hasRunning"]>(),
     list: vi.fn<ReturnType<typeof createJobs>["list"]>().mockResolvedValue([]),
     recover: vi
       .fn<ReturnType<typeof createJobs>["recover"]>()

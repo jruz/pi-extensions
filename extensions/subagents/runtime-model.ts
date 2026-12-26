@@ -50,9 +50,11 @@ const run = (model: Model, turn: Turn): Transition => {
   const { previous, message, transcript, action } = turn;
   const status: Running = {
     assignment: previous.state === "opening" ? message : previous.assignment,
+    cwd: previous.cwd,
     id: previous.id,
     revision: previous.state === "opening" ? 1 : previous.revision + 1,
     role: previous.role,
+    sessionId: turn.sessionId,
     state: "running",
     transcript,
   };
@@ -142,7 +144,7 @@ export const update = (model: Model, msg: Msg): Transition => {
             ...model.slots,
             {
               phase: "opening",
-              status: { id, role: msg.role, state: "opening" },
+              status: { cwd: msg.cwd, id, role: msg.role, state: "opening" },
             },
           ],
         },
@@ -160,6 +162,7 @@ export const update = (model: Model, msg: Msg): Transition => {
         action: "Started",
         message: msg.assignment,
         previous: slot.status,
+        sessionId: msg.sessionId,
         transcript: msg.transcript,
       });
     }
@@ -182,6 +185,7 @@ export const update = (model: Model, msg: Msg): Transition => {
         action: "Reply sent",
         message: msg.message,
         previous: slot.status,
+        sessionId: slot.status.sessionId,
         transcript: slot.status.transcript,
       });
     }

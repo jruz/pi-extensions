@@ -75,6 +75,7 @@ export const createJobs = (workspace: string) => {
     },
     hasPendingCleanup: () =>
       [...jobs.values()].some((job) => !job.occupiesSlot()),
+    hasRunning: () => [...jobs.values()].some((job) => job.occupiesSlot()),
     list: (signal?: AbortSignal) =>
       operation(signal, async () => {
         await sweep();

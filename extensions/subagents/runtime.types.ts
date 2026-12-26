@@ -1,40 +1,38 @@
 import type { ContextBudget } from "../shared/context-budget.types.ts";
 import type { OpenError, Subagent } from "./subagent.types.ts";
 import type { SubagentRole } from "./config.ts";
+import type { Conversation } from "../sessions/conversation.types.ts";
 
 export type SubagentId = number;
-export type Opening = Readonly<{
+export type SubagentIdentity = Readonly<{
+  cwd: string;
   id: SubagentId;
   role: SubagentRole;
-  state: "opening";
 }>;
-export type Running = Readonly<{
-  assignment: string;
-  id: SubagentId;
-  state: "running";
-  context?: ContextBudget;
-  role: SubagentRole;
-  revision: number;
-  transcript: string;
-}>;
-export type Outcome = Readonly<{
-  assignment: string;
-  id: SubagentId;
-  replies: readonly string[];
-  undelivered?: number;
-  role: SubagentRole;
-  context?: ContextBudget;
-  revision: number;
-  transcript: string;
-}> &
+export type Opening = SubagentIdentity & Readonly<{ state: "opening" }>;
+export type ActiveSession = SubagentIdentity &
+  Readonly<{
+    assignment: string;
+    context?: ContextBudget;
+    revision: number;
+    sessionId: string;
+    transcript: string;
+  }>;
+export type Running = ActiveSession & Readonly<{ state: "running" }>;
+export type Outcome = ActiveSession &
+  Readonly<{
+    replies: readonly string[];
+    undelivered?: number;
+  }> &
   (
     | Readonly<{ state: "review" | "context-stop" }>
     | Readonly<{ state: "failed"; error: string }>
   );
 export type SubagentStatus = Opening | Running | Outcome;
-export type HandoffStatus =
-  | Opening
-  | ((Running | Outcome) & Readonly<{ sessionId: string }>);
+export type RosterStatus = Pick<
+  Running | Outcome,
+  "cwd" | "id" | "role" | "sessionId" | "state"
+>;
 export type RuntimeErrorCode =
   | "closed-during-start"
   | "context-stopped"
@@ -55,8 +53,13 @@ export type Resources = Readonly<{
 export type SubagentRuntime = Readonly<{
   close: (id: SubagentId) => Promise<boolean>;
   closeAll: () => Promise<void>;
-  handoff: () => readonly HandoffStatus[];
-  start: (assignment: string, role: SubagentRole) => Promise<Reply>;
+  conversation: (sessionId: string) => Conversation | undefined;
+  roster: () => readonly RosterStatus[];
+  start: (
+    assignment: string,
+    role: SubagentRole,
+    cwd?: string,
+  ) => Promise<Reply>;
   status: () => readonly SubagentStatus[];
   steer: (id: SubagentId, feedback: string) => Promise<Reply>;
 }>;

@@ -13,18 +13,13 @@ export default (pi: ExtensionAPI) => {
     models: [{ id: "budget-probe" }],
     provider: "budget-probe",
   });
-  const start = fauxToolCall("subagents", {
-    action: "spawn",
-    message: "Check budget",
-  });
-  const warn = fauxToolCall("subagents", {
-    action: "steer",
-    id: 1,
+  const start = fauxToolCall("subagents_spawn", { phase: 1, role: "worker" });
+  const warn = fauxToolCall("subagents_steer", {
+    id: "019ab412-832e-724a-b451-a247de5fc184",
     message: "Reach warning",
   });
-  const steer = fauxToolCall("subagents", {
-    action: "steer",
-    id: 1,
+  const steer = fauxToolCall("subagents_steer", {
+    id: "019ab412-832e-724a-b451-a247de5fc184",
     message: "Continue to limit",
   });
   parent.setResponses([
@@ -72,10 +67,11 @@ export default (pi: ExtensionAPI) => {
     Promise.resolve({
       close: () => undefined,
       context: () => state.context,
+      conversation: () => [],
       isStreaming: () => false,
       prompt: async (message) => {
         await setTimeout(300);
-        if (message === "Check budget") return { replies: ["Working"] };
+        if (message === "Phase 1") return { replies: ["Working"] };
         if (message === "Reach warning") {
           state.context = warned;
           return { replies: ["Warning"] };

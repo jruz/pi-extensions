@@ -46,7 +46,7 @@ it("renders subagent notices and keeps the transcript across correction and clos
           .toContain("Subagent #1 (worker) · Started");
         const workingCard = await capture(false);
         expect(workingCard).toContain("… expand to view details");
-        expect(workingCard).not.toContain("Draft the work");
+        expect(workingCard).not.toContain("Assigned prompt: Phase 1");
         expect(workingCard).not.toContain("/subagents/");
         expect(workingCard).not.toContain("Transcript:");
         expect(workingCard).not.toContain("AGENT_SCRIPTED_TOOL_OUTPUT");
@@ -61,7 +61,7 @@ it("renders subagent notices and keeps the transcript across correction and clos
         await key("C-o");
         await expect
           .poll(() => capture(false))
-          .toContain("Assigned prompt: Draft the work");
+          .toContain("Assigned prompt: Phase 1");
         const expandedQuestion = await capture(false);
         expect(expandedQuestion).toContain(
           "Subagent replied: Which API should this use?",
@@ -93,7 +93,7 @@ it("renders subagent notices and keeps the transcript across correction and clos
         await key("C-o");
         await expect
           .poll(() => capture(false))
-          .toContain("Assigned prompt: Draft the work");
+          .toContain("Assigned prompt: Phase 1");
         const expanded = await capture(false);
         expect(expanded).toContain("Message: Make the correction");
         expect(expanded).toContain("Subagent replied: Corrected draft");
@@ -102,34 +102,34 @@ it("renders subagent notices and keeps the transcript across correction and clos
         const parent = await readFile(sessionFile, "utf8");
         expect(parent).toContain("is ready for review.\\nCorrected draft");
         expect(parent).toContain("Which API should this use?");
-        const paths = parent.match(/Transcript: \/[^\s"\\]+\/subagents\//gu);
-        expect(paths).toHaveLength(2);
-        const path =
-          /Transcript: (\/[^\s"\\]+\/subagents\/[^\s"\\]+\.jsonl)/u.exec(
-            parent,
-          )?.[1];
-        expect(path).toBeDefined();
-        if (path === undefined)
-          throw new Error("Subagent transcript missing from startup result");
-        const transcript = await readFile(path, "utf8");
-        expect(transcript).toContain('"modelId":"worker-probe"');
-        expect(transcript).toContain('"thinkingLevel":"low"');
-        expect(pane).toContain("parent-probe");
-        expect(transcript).toContain("Draft the work");
-        expect(transcript).toContain("Which API should this use?");
-        expect(transcript).toContain("Make the correction");
-        expect(transcript).toContain("Corrected draft");
-        expect(transcript).toContain("AGENT_SCRIPTED_TOOL_OUTPUT");
-        const transcriptPaths = [
-          ...parent.matchAll(
-            /Transcript: (\/[^\s"\\]+\/subagents\/[^\s"\\]+\.jsonl)/gu,
-          ),
-        ].map((match) => match[1]);
-        const reads = transcriptPaths.map(async (file) => {
+        const starts = parent.match(
+          /Subagent [\da-f-]{36} \(\w+\) started\./gu,
+        );
+        expect(starts).toHaveLength(2);
+        expect(parent).not.toContain("Transcript: ");
+        const paths = new Set(
+          [
+            ...parent.matchAll(
+              /"transcript":"(\/[^"\\]+\/subagents\/[^"\\]+\.jsonl)"/gu,
+            ),
+          ].map((match) => match[1]),
+        );
+        const reads = [...paths].map(async (file) => {
           if (file === undefined) throw new Error("Missing transcript path");
           return readFile(file, "utf8");
         });
         const transcripts = await Promise.all(reads);
+        const transcript = transcripts.find((text) =>
+          text.includes('"modelId":"worker-probe"'),
+        );
+        expect(transcript).toContain('"modelId":"worker-probe"');
+        expect(transcript).toContain('"thinkingLevel":"low"');
+        expect(pane).toContain("parent-probe");
+        expect(transcript).toContain("Phase 1");
+        expect(transcript).toContain("Which API should this use?");
+        expect(transcript).toContain("Make the correction");
+        expect(transcript).toContain("Corrected draft");
+        expect(transcript).toContain("AGENT_SCRIPTED_TOOL_OUTPUT");
         const reviewerTranscript = transcripts.find((text) =>
           text.includes('"modelId":"reviewer-probe"'),
         );
@@ -175,7 +175,7 @@ it("renders active feedback and failed replies without leaking the transcript", 
           .toContain("Subagent #1 (worker) · Steered");
         const collapsed = await capture(false);
         expect(collapsed).toContain("Subagent #1 (worker) · Started");
-        expect(collapsed).not.toContain("Long assignment for failed worker");
+        expect(collapsed).not.toContain("Assigned prompt: Phase 3");
         expect(collapsed).not.toContain("Long active feedback");
         expect(collapsed).not.toContain("failure.jsonl");
         await key("C-o");
@@ -183,9 +183,7 @@ it("renders active feedback and failed replies without leaking the transcript", 
           .poll(() => capture(false))
           .toContain("Message: Long active feedback");
         const expanded = await capture(false);
-        expect(expanded).toContain(
-          "Assigned prompt: Long assignment for failed worker",
-        );
+        expect(expanded).toContain("Assigned prompt: Phase 3");
         expect(expanded).not.toContain("failure.jsonl");
         await key("C-o");
         await expect
@@ -206,10 +204,10 @@ it("renders active feedback and failed replies without leaking the transcript", 
         expect(parent).toContain(
           "turn failed: Provider failed\\nPartial worker reply",
         );
-        const paths = parent.match(
-          /Transcript: \/fake\/subagent-sessions\/failure\.jsonl/gu,
+        expect(parent).toContain(
+          "Subagent 019ab412-832e-724a-b451-a247de5fc184 (worker) started.",
         );
-        expect(paths).toHaveLength(1);
+        expect(parent).not.toContain("Transcript: ");
       },
     );
   } finally {

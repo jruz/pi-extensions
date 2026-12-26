@@ -12,6 +12,7 @@ const setupSubagent = () => {
     .mockReturnValueOnce(second.promise);
   const subagent: Subagent = {
     close: vi.fn<Subagent["close"]>(),
+    conversation: () => [],
     isStreaming: () => true,
     prompt,
     sessionId: "019ab412-832e-724a-b451-a247de5fc184",

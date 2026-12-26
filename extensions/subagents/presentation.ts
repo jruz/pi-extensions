@@ -1,9 +1,10 @@
 import { z } from "zod";
-import { handoffCommand } from "../context-handoff/transitions.ts";
+import { result } from "../shared/text-result.ts";
 import type { CardRow, ToolCard } from "../shared/tool-card.types.ts";
 import { subagentRoleSchema } from "./config.ts";
 import type {
-  HandoffStatus,
+  Reply,
+  RosterStatus,
   RuntimeError,
   SubagentStatus,
 } from "./runtime.types.ts";
@@ -54,8 +55,7 @@ export const workingCard = (
 
 export const errors = {
   "closed-during-start": "The agent was closed during startup.",
-  "context-stopped":
-    "This worker stopped at the context limit. Assign a fresh worker.",
+  "context-stopped": "This worker stopped at the context limit.",
   "no-subagent": "Unknown agent ID.",
   "still-opening": "The subagent is still starting.",
 };
@@ -88,6 +88,10 @@ export const fastUnavailableCard = (details: unknown): ToolCard | undefined => {
 
 const startupError = (error: OpenError): string => {
   switch (error.code) {
+    case "missing-directory":
+      return `Subagent working directory does not exist: ${error.cwd}`;
+    case "not-directory":
+      return `Not a directory: ${error.cwd}`;
     case "fast-unavailable":
       return `Subagent failed to start: ${fastReason(error.provider, error.model)}`;
     case "model-unavailable":
@@ -100,7 +104,7 @@ const startupError = (error: OpenError): string => {
   }
 };
 
-export const runtimeError = (error: RuntimeError): string => {
+const runtimeError = (error: RuntimeError): string => {
   switch (error.code) {
     case "closed-during-start":
     case "context-stopped":
@@ -112,14 +116,8 @@ export const runtimeError = (error: RuntimeError): string => {
   }
 };
 
-export const result = (text: string, isError = false, details?: unknown) => ({
-  content: [{ text, type: "text" as const }],
-  details,
-  isError,
-});
-
-const summarizeState = (status: SubagentStatus): string => {
-  const name = `Subagent #${status.id} (${status.role})`;
+const summarizeState = (status: SubagentStatus, id: string): string => {
+  const name = `Subagent ${id} (${status.role})`;
   switch (status.state) {
     case "opening":
       return `Opening ${name}.`;
@@ -140,26 +138,36 @@ const summarizeState = (status: SubagentStatus): string => {
   }
 };
 
-const handoffLabels: Readonly<Record<HandoffStatus["state"], string>> = {
-  "context-stop": "Context limit reached",
-  failed: "Failed",
-  opening: "Opening",
-  review: "Ready for review",
-  running: "Running",
+const rosterLabels = {
+  "context-stop": { label: "Context limit reached", tone: "warning" },
+  failed: { label: "Failed", tone: "error" },
+  opening: { label: "Opening", tone: "text" },
+  review: { label: "Ready for review", tone: "text" },
+  running: { label: "Running", tone: "text" },
+} as const;
+
+const rosterRow = (status: RosterStatus): z.infer<typeof rosterEntry> => {
+  const { label, tone } = rosterLabels[status.state];
+  return {
+    details: [],
+    summary: `#${status.id} (${status.role}) — ${label}\ncwd: ${status.cwd}`,
+    tone,
+  };
 };
 
-export const handoffSubagent = (status: HandoffStatus): string => {
-  const summary = `#${status.id} (${status.role}) — ${handoffLabels[status.state]}`;
-  if (status.state === "opening") return summary;
-  const assignment = status.assignment.replaceAll(/\s+/gu, " ").trim();
-  const brief =
-    assignment.length > 300 ? `${assignment.slice(0, 300)}…` : assignment;
-  const command = handoffCommand(status.sessionId);
-  return `${summary}\nAssignment: ${brief}\n${command}`;
+export const rosterResult = (roster: readonly RosterStatus[]) => {
+  if (roster.length === 0) return result("No subagents.");
+  const workers = roster.map(rosterRow);
+  const text = roster
+    .map(
+      ({ sessionId, role, state, cwd }) =>
+        `${sessionId} (${role}) — ${rosterLabels[state].label}\ncwd: ${cwd}`,
+    )
+    .join("\n\n");
+  return result(text, false, { workers });
 };
 
-export const summarize = (status: SubagentStatus): string => {
-  const summary = summarizeState(status);
+const withContext = (status: SubagentStatus, summary: string): string => {
   if (status.state === "opening" || status.context === undefined)
     return summary;
   const { percent, level } = status.context;
@@ -169,24 +177,52 @@ export const summarize = (status: SubagentStatus): string => {
   return `${summary} Context: ${remaining}% remaining${warning}.`;
 };
 
+export const summarize = (status: SubagentStatus): string => {
+  const summary = summarizeState(status, `#${status.id}`);
+  return withContext(status, summary);
+};
+
 export const describe = (
   status: SubagentStatus,
   showContext = true,
 ): string => {
-  const summary = showContext ? summarize(status) : summarizeState(status);
+  if (status.state === "opening") return "Subagent is starting.";
+  const state = summarizeState(status, status.sessionId);
+  const summary = showContext ? withContext(status, state) : state;
   switch (status.state) {
-    case "opening":
     case "running":
       return summary;
     case "context-stop":
-      return [
-        `${summary} Assign a fresh worker using PLAN.md and the workspace.`,
-        ...status.replies,
-      ].join("\n");
     case "review":
     case "failed":
       return [summary, ...status.replies].join("\n");
   }
+};
+
+export const replyResult = (reply: Reply, message: string) => {
+  if (!reply.success) {
+    const { error } = reply;
+    const details = error.code === "fast-unavailable" ? error : undefined;
+    const text = runtimeError(error);
+    return result(text, true, details);
+  }
+  const { action, data } = reply;
+  if (data.state !== "running") {
+    const text = describe(data);
+    return result(text);
+  }
+  const delivery = action === "Queued" ? "queued for" : "sent to";
+  const text =
+    action === "Started"
+      ? `Subagent ${data.sessionId} (${data.role}) started.`
+      : `Message ${delivery} subagent ${data.sessionId}.`;
+  return result(text, false, {
+    assignment: data.assignment,
+    cardStatus: action,
+    id: data.id,
+    message,
+    role: data.role,
+  });
 };
 
 export const statusRows = (

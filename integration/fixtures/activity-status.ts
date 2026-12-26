@@ -13,15 +13,14 @@ export default function fixture(pi: ExtensionAPI) {
     models: [{ id: "activity-probe" }],
     provider: "activity-probe",
   });
-  const spawn = fauxToolCall("subagents", {
-    action: "spawn",
-    message: "private assignment",
+  const spawn = fauxToolCall("subagents_spawn", { phase: 7, role: "worker" });
+  const terminate = fauxToolCall("subagents_terminate", {
+    id: "019ab412-832e-724a-b451-a247de5fc184",
   });
-  const close = fauxToolCall("subagents", { action: "close", id: 1 });
   parent.setResponses([
     fauxAssistantMessage(spawn),
     fauxAssistantMessage("Worker started"),
-    fauxAssistantMessage(close),
+    fauxAssistantMessage(terminate),
     fauxAssistantMessage("Worker closed"),
   ]);
   pi.registerProvider(parent.provider);
@@ -31,6 +30,7 @@ export default function fixture(pi: ExtensionAPI) {
       close: () => {
         pending.release?.();
       },
+      conversation: () => [],
       isStreaming: () => true,
       prompt: () =>
         new Promise((resolve) => {

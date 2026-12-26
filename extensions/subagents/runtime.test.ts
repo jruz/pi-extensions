@@ -8,6 +8,7 @@ const setup = () => {
   const pending = Promise.withResolvers<SubagentTurn>();
   const subagent: Subagent = {
     close: vi.fn<Subagent["close"]>(),
+    conversation: () => [],
     isStreaming: vi.fn<Subagent["isStreaming"]>(() => true),
     prompt: vi.fn<Subagent["prompt"]>(() => pending.promise),
     sessionId: "019ab412-832e-724a-b451-a247de5fc184",
@@ -33,9 +34,11 @@ it("starts asynchronously, steers the active session, and continues it after rev
   const { notice, open, pending, runtime, subagent } = setup();
   const running = {
     assignment: "Implement the test",
+    cwd: ".",
     id: 1,
     revision: 1,
     role: "worker",
+    sessionId: subagent.sessionId,
     state: "running",
     transcript,
   };
@@ -80,7 +83,7 @@ it("preserves the explicit reviewer role across the session", async () => {
     "Diff and acceptance criteria",
     "reviewer",
   );
-  expect(open).toHaveBeenCalledWith("reviewer");
+  expect(open).toHaveBeenCalledWith("reviewer", ".");
   expect(started).toMatchObject({ data: { role: "reviewer" } });
   pending.resolve({ replies: ["No blocking findings"] });
   await expect
@@ -234,7 +237,9 @@ it("disposes a subagent that finishes opening after shutdown", async () => {
   const runtime = createSubagentRuntime(() => opening.promise, notice, report);
   const start = runtime.start("Implement a task", "worker");
   const status = runtime.status();
-  expect(status).toEqual([{ id: 1, role: "worker", state: "opening" }]);
+  expect(status).toEqual([
+    { cwd: ".", id: 1, role: "worker", state: "opening" },
+  ]);
   await runtime.closeAll();
   opening.resolve({ data: subagent, success: true });
   expect(await start).toEqual({

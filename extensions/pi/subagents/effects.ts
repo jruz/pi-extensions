@@ -1,3 +1,6 @@
+import { stat } from "node:fs/promises";
+import { resolve } from "node:path";
+import { z } from "zod";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -14,6 +17,23 @@ import {
   createActivityPublisher,
   publishActivity,
 } from "../../shared/activity.ts";
+
+const pathError = z.object({ code: z.enum(["ENOENT", "ENOTDIR"]) }).readonly();
+
+export const resolveWorkspace = async (parent: string, directory: string) => {
+  const cwd = resolve(parent, directory);
+  try {
+    const info = await stat(cwd);
+    if (info.isDirectory()) return { data: cwd, success: true } as const;
+    return { error: { code: "not-directory", cwd }, success: false } as const;
+  } catch (error) {
+    const parsed = pathError.safeParse(error);
+    if (!parsed.success) throw error;
+    const code =
+      parsed.data.code === "ENOENT" ? "missing-directory" : "not-directory";
+    return { error: { code, cwd }, success: false } as const;
+  }
+};
 
 export const createParentEffects = (
   pi: ExtensionAPI,

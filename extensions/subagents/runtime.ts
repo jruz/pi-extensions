@@ -21,7 +21,7 @@ import type { OpenResult, Subagent, SubagentTurn } from "./subagent.types.ts";
 export type { SubagentRuntime } from "./runtime.types.ts";
 
 export const createSubagentRuntime = (
-  open: (role: SubagentRole) => Promise<OpenResult>,
+  open: (role: SubagentRole, cwd: string) => Promise<OpenResult>,
   notify: (outcome: Outcome) => void,
   report: (error: unknown) => void,
   onActiveChange?: (count: number) => void,
@@ -153,16 +153,23 @@ export const createSubagentRuntime = (
       if (failures.length > 0)
         throw new AggregateError(failures, "subagents: cleanup failed");
     },
-    handoff: () =>
-      state.model.slots.map(({ status }) => {
-        if (status.state === "opening") return status;
-        const { sessionId } = subagentFor(status.id);
-        return { ...status, sessionId };
+    conversation: (sessionId) => {
+      const subagent = [...state.resources.subagents.values()].find(
+        (agent) => agent.sessionId === sessionId,
+      );
+      return subagent?.conversation();
+    },
+    roster: () =>
+      state.model.slots.flatMap(({ status }) => {
+        if (status.state === "opening") return [];
+        const { cwd, id, role, sessionId, state } = status;
+        return [{ cwd, id, role, sessionId, state }];
       }),
-    start: async (assignment, role) => {
-      const opening = dispatch({ role, type: "start" });
+    start: async (assignment, role, directory) => {
+      const cwd = directory === undefined ? "." : directory;
+      const opening = dispatch({ cwd, role, type: "start" });
       const id = opening.model.sequence;
-      const opened = await open(role).catch((error: unknown) => {
+      const opened = await open(role, cwd).catch((error: unknown) => {
         dispatch({ id, type: "open-failed" });
         throw error;
       });
@@ -177,6 +184,7 @@ export const createSubagentRuntime = (
       const transition = dispatch({
         assignment,
         id,
+        sessionId: opened.data.sessionId,
         transcript: opened.data.transcript,
         type: "opened",
       });

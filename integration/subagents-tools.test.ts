@@ -243,6 +243,9 @@ it("allows reviewer Bash calls directly and through codemode without exposing ed
         "bash",
         "codemode",
         "read",
+        "sessions_list",
+        "sessions_read_chat",
+        "sessions_read_tool",
       ]);
       if (requests.length === 1)
         return fauxAssistantMessage([

@@ -61,6 +61,10 @@ export const registerBackground = (pi: ExtensionAPI) => {
     runtime?: Runtime;
     watcher?: ReturnType<typeof watchJobs>;
   } = {};
+  pi.events.on("context-handoff:request", () => {
+    if (session.runtime?.jobs.hasRunning())
+      pi.events.emit("context-handoff:active", "background");
+  });
   pi.on("session_start", async ({ reason }, ctx) => {
     const effects = createBackgroundEffects(pi, ctx, notices);
     const file = ctx.sessionManager.getSessionFile();

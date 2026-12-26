@@ -138,7 +138,7 @@ it("retains earlier turn boundary notices after a handoff", async () => {
   ]);
   await session.prompt("work");
   const messages = JSON.stringify(session.messages);
-  expect(messages).toContain("agent-sessions read");
+  expect(messages).toContain("sessions_read_chat");
   expect(messages).toContain("Check the diff");
   expect(errors).not.toHaveBeenCalled();
 });
@@ -149,14 +149,14 @@ it("keeps a running worker steerable across handoff and delivers its settlement 
     .fn<(message: string) => Promise<boolean>>()
     .mockResolvedValue(true);
   const result = Promise.withResolvers<SubagentTurn>();
-  const sessionId = "019ab412-832e-724a-b451-a247de5fc184";
   const agents: ExtensionFactory = (pi) => {
     registerSubagents(pi, () =>
       Promise.resolve({
         close,
+        conversation: () => [],
         isStreaming: () => true,
         prompt: () => result.promise,
-        sessionId,
+        sessionId: "019ab412-832e-724a-b451-a247de5fc184",
         steer,
         transcript: "/project/subagents/worker.jsonl",
       }),
@@ -166,18 +166,20 @@ it("keeps a running worker steerable across handoff and delivers its settlement 
     contextHandoff,
     agents,
   ]);
-  const spawn = fauxToolCall("subagents", {
-    action: "spawn",
-    message: "Phase 3",
-  });
-  const feedback = fauxToolCall("subagents", {
-    action: "steer",
-    id: 1,
+  const spawn = fauxToolCall("subagents_spawn", { phase: 3, role: "worker" });
+  const feedback = fauxToolCall("subagents_steer", {
+    id: "019ab412-832e-724a-b451-a247de5fc184",
     message: "Use the updated scope",
   });
   const requests: string[] = [];
   faux.setResponses([
     fauxAssistantMessage(spawn),
+    ({ messages }) => {
+      const request = JSON.stringify(messages);
+      requests.push(request);
+      const list = fauxToolCall("subagents_list", {});
+      return fauxAssistantMessage(list);
+    },
     ({ messages }) => {
       const request = JSON.stringify(messages);
       requests.push(request);
@@ -194,9 +196,12 @@ it("keeps a running worker steerable across handoff and delivers its settlement 
     const messages = JSON.stringify(session.messages);
     expect(messages).toContain("Reviewed");
   });
-  expect(requests[0]).toContain("#1 (worker) — Running");
-  expect(requests[0]).toContain("Assignment: Phase 3");
-  expect(requests[0]).toContain(`agent-sessions read ${sessionId}`);
+  expect(requests[0]).toContain("Use subagents_list() to see them.");
+  expect(requests[0]).not.toContain("Assignment: Phase 3");
+  expect(requests[1]).toContain(
+    "019ab412-832e-724a-b451-a247de5fc184 (worker) — Running",
+  );
+  expect(requests[1]).toContain("cwd: .");
   expect(steer).toHaveBeenCalledWith("Use the updated scope");
   expect(close).not.toHaveBeenCalled();
   const reports = session.sessionManager

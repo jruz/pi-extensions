@@ -3,18 +3,17 @@ import { Type } from "typebox";
 import { z } from "zod";
 import { registerCardNotice, registerCardTool } from "../shared/tool-card.ts";
 import { subagentRoleSchema } from "../../subagents/config.ts";
+import { result } from "../../shared/text-result.ts";
 import type {
   OpenSubagent,
   ParentSession,
 } from "../../subagents/channels.types.ts";
-import { createParentEffects } from "./effects.ts";
+import { createParentEffects, resolveWorkspace } from "./effects.ts";
 import {
-  describe,
   errors,
   fastUnavailableCard,
-  handoffSubagent,
-  result,
-  runtimeError,
+  replyResult,
+  rosterResult,
   statusRoster,
   statusRows,
   summarize,
@@ -24,35 +23,84 @@ import { subagentReportCards } from "../../subagents/report-card.ts";
 import { subagentModelRuntime } from "./subagent-effects.ts";
 import { createSubagentRuntime } from "../../subagents/runtime.ts";
 
+const strict = { additionalProperties: false };
+const id = z.uuid();
 const message = z.string().trim().min(1).max(16000);
-const id = z.number().int().positive();
-const request = z.discriminatedUnion("action", [
-  z.object({
-    action: z.literal("spawn"),
-    message,
-    role: subagentRoleSchema.optional(),
-  }),
-  z.object({ action: z.literal("steer"), id, message }),
-  z.object({ action: z.literal("close"), id }),
-]);
+const spawnRequest = z
+  .strictObject({
+    cwd: z.string().min(1).optional(),
+    phase: z.int().positive(),
+    role: subagentRoleSchema,
+  })
+  .readonly();
+const listRequest = z.strictObject({}).readonly();
+const steerRequest = z.strictObject({ id, message }).readonly();
+const byId = z.strictObject({ id }).readonly();
 
-const messageParameter = Type.String({
-  description: "Assignment for spawn, or correction for steer.",
+const directory = Type.String({
+  description:
+    "Working directory, absolute or relative to the parent workspace. Omit to use the parent workspace.",
+  minLength: 1,
+});
+const cwd = Type.Optional(directory);
+const phase = Type.Integer({
+  description: "Phase number in PLAN.md",
+  minimum: 1,
+});
+const worker = Type.Literal("worker");
+const reviewer = Type.Literal("reviewer");
+const role = Type.Union([worker, reviewer]);
+const subagentId = Type.String({
+  description: "Subagent session UUID",
+  format: "uuid",
+});
+const terminated = z
+  .strictObject({ terminated: z.int().positive() })
+  .readonly();
+const feedback = Type.String({
+  description: "Message to the subagent",
   maxLength: 16000,
   minLength: 1,
 });
-const toolMessage = Type.Optional(messageParameter);
-const subagentId = Type.Integer({
-  description: "Subagent ID for steer or close.",
-  minimum: 1,
-});
-const toolId = Type.Optional(subagentId);
-const workerRole = Type.Literal("worker");
-const reviewerRole = Type.Literal("reviewer");
-const roleParameter = Type.Union([workerRole, reviewerRole], {
-  description: "Spawn role. Omission selects worker.",
-});
-const toolRole = Type.Optional(roleParameter);
+
+const noParent = () => result("No active parent session.", true);
+
+const views: Parameters<typeof registerCardTool>[2] = {
+  result: (output, view, context) => {
+    const card = context.isError
+      ? fastUnavailableCard(output.details)
+      : workingCard(output.details, view.expanded);
+    if (card !== undefined) return [card];
+    const parts = output.content.flatMap((part) =>
+      part.type === "text" ? [part.text] : [],
+    );
+    const text = parts.join("\n");
+    const closed = terminated.safeParse(output.details);
+    if (closed.success)
+      return [
+        {
+          rows: [],
+          state: "success",
+          status: "Terminated",
+          title: `Subagent #${closed.data.terminated}`,
+        },
+      ];
+    const roster = statusRoster.safeParse(output.details);
+    const rows = roster.success
+      ? roster.data.workers.flatMap((subagent) =>
+          statusRows(subagent, view.expanded),
+        )
+      : [{ text }];
+    return [
+      {
+        rows,
+        state: context.isError ? "failure" : "success",
+        status: context.isError ? "Failed" : "Done",
+        title: "Subagents",
+      },
+    ];
+  },
+};
 
 export const registerSubagents = (
   pi: ExtensionAPI,
@@ -64,15 +112,26 @@ export const registerSubagents = (
     subagentReportCards,
   );
   const owner: { current?: ParentSession } = {};
+  pi.events.on("sessions:request-chat", (value) => {
+    const sessionId = id.parse(value);
+    const entries = owner.current?.runtime.conversation(sessionId);
+    if (entries !== undefined) pi.events.emit("sessions:chat", entries);
+  });
   pi.on("session_start", async (_event, ctx) => {
     await owner.current?.runtime.closeAll();
     owner.current?.effects.close();
-    const { cwd } = ctx;
     const createRuntime = subagentModelRuntime(ctx.modelRegistry);
     const effects = createParentEffects(pi, ctx, notice);
     const runtime = createSubagentRuntime(
-      async (role) => {
-        const opened = await open(cwd, role, effects.publish, createRuntime);
+      async (role, directory) => {
+        const workspace = await resolveWorkspace(ctx.cwd, directory);
+        if (!workspace.success) return workspace;
+        const opened = await open(
+          workspace.data,
+          role,
+          effects.publish,
+          createRuntime,
+        );
         return "success" in opened ? opened : { data: opened, success: true };
       },
       effects.notify,
@@ -93,11 +152,10 @@ export const registerSubagents = (
       current?.effects.close();
     }
   });
-  pi.events.on("subagents:request-handoff", () => {
+  pi.events.on("context-handoff:request", () => {
     const current = owner.current;
-    if (current === undefined) return;
-    const roster = current.runtime.handoff().map(handoffSubagent);
-    pi.events.emit("subagents:handoff", roster);
+    if (current !== undefined && current.runtime.roster().length > 0)
+      pi.events.emit("context-handoff:active", "subagents");
   });
   pi.registerCommand("subagents", {
     description: "Show the current subagent roster",
@@ -117,114 +175,103 @@ export const registerSubagents = (
     pi,
     {
       description: [
-        "Spawn a subagent in the shared workspace.",
-        "Spawn returns an ID and transcript path.",
-        "Use the ID for steer and close.",
-        "Use the transcript to inspect the subagent's conversation and tool calls.",
-        "Pi delivers subagent replies automatically when the turn ends.",
-        "Steer sends feedback to the same session.",
-        "Close stops the subagent and retains its transcript.",
+        "Spawn a subagent for a PLAN.md phase in its working directory.",
+        "Returns its session UUID.",
+        "You will receive a message when the subagent finishes.",
       ].join("\n"),
       async execute(_id, params) {
-        const input = request.safeParse(params);
-        if (!input.success)
-          return result(
-            "Invalid subagents action. Spawn and steer require a message. Steer and close require a subagent ID.",
-            true,
-          );
+        const input = spawnRequest.parse(params);
         const current = owner.current;
-        if (current === undefined)
-          return result("No active parent session.", true);
-        const { runtime, effects } = current;
-        const { data } = input;
-        switch (data.action) {
-          case "close":
-            if (!(await runtime.close(data.id)))
-              return result(errors["no-subagent"], true);
-            effects.forget(data.id);
-            return result(
-              `Closed Subagent #${data.id}. Saved messages are retained.`,
-            );
-          case "spawn":
-          case "steer": {
-            const previous =
-              data.action === "steer"
-                ? runtime.status().find(({ id }) => id === data.id)
-                : undefined;
-            const reply =
-              data.action === "spawn"
-                ? await runtime.start(
-                    data.message,
-                    data.role === "reviewer" ? "reviewer" : "worker",
-                  )
-                : await runtime.steer(data.id, data.message);
-            if (!reply.success) {
-              const { error } = reply;
-              const details =
-                error.code === "fast-unavailable" ? error : undefined;
-              const message = runtimeError(error);
-              return result(message, true, details);
-            }
-            if (previous !== undefined) effects.acknowledge(previous);
-            const text = describe(reply.data);
-            const feedback =
-              reply.action === "Queued" ? " Feedback queued." : "";
-            const details =
-              reply.data.state === "running"
-                ? {
-                    ...reply.data,
-                    cardStatus: reply.action,
-                    message: data.message,
-                  }
-                : undefined;
-            const startup =
-              data.action === "spawn" && reply.data.state === "running"
-                ? ` Transcript: ${reply.data.transcript}`
-                : "";
-            return result(text + startup + feedback, false, details);
-          }
-        }
+        if (current === undefined) return noParent();
+        const assignment = `Phase ${input.phase}`;
+        const reply = await current.runtime.start(
+          assignment,
+          input.role,
+          input.cwd,
+        );
+        return replyResult(reply, assignment);
       },
       label: "Subagents",
-      name: "subagents",
-      parameters: Type.Object(
-        {
-          action: Type.Union([
-            Type.Literal("spawn"),
-            Type.Literal("steer"),
-            Type.Literal("close"),
-          ]),
-          id: toolId,
-          message: toolMessage,
-          role: toolRole,
-        },
-        { additionalProperties: false },
-      ),
+      name: "subagents_spawn",
+      parameters: Type.Object({ cwd, phase, role }, strict),
     },
+    views,
+  );
+  registerCardTool(
+    pi,
     {
-      result: (output, view, context) => {
-        const card = context.isError
-          ? fastUnavailableCard(output.details)
-          : workingCard(output.details, view.expanded);
-        if (card !== undefined) return [card];
-        const roster = statusRoster.safeParse(output.details);
-        const rows = roster.success
-          ? roster.data.workers.flatMap((subagent) =>
-              statusRows(subagent, view.expanded),
-            )
-          : output.content.flatMap((part) =>
-              part.type === "text" ? [{ text: part.text }] : [],
-            );
-        return [
-          {
-            rows,
-            state: context.isError ? "failure" : "success",
-            status: context.isError ? "Failed" : "Done",
-            title: "Subagents",
-          },
-        ];
+      description:
+        "List current subagents with their session UUIDs, roles, states and working directories.",
+      execute(_id, params) {
+        listRequest.parse(params);
+        const current = owner.current;
+        if (current === undefined) {
+          const error = noParent();
+          return Promise.resolve(error);
+        }
+        const roster = current.runtime.roster();
+        const response = rosterResult(roster);
+        return Promise.resolve(response);
       },
+      label: "Subagents",
+      name: "subagents_list",
+      parameters: Type.Object({}, strict),
     },
+    views,
+  );
+  registerCardTool(
+    pi,
+    {
+      description: "Send a message to a subagent in the same session.",
+      async execute(_id, params) {
+        const input = steerRequest.parse(params);
+        const current = owner.current;
+        if (current === undefined) return noParent();
+        const { runtime, effects } = current;
+        const previous = runtime
+          .status()
+          .find(
+            (agent) =>
+              agent.state !== "opening" && agent.sessionId === input.id,
+          );
+        if (previous === undefined) return result(errors["no-subagent"], true);
+        const reply = await runtime.steer(previous.id, input.message);
+        if (reply.success) effects.acknowledge(previous);
+        return replyResult(reply, input.message);
+      },
+      label: "Subagents",
+      name: "subagents_steer",
+      parameters: Type.Object({ id: subagentId, message: feedback }, strict),
+    },
+    views,
+  );
+  registerCardTool(
+    pi,
+    {
+      description: [
+        "Terminate a subagent and stop its background jobs.",
+        "The subagent is removed from the roster and cannot be resumed or steered.",
+        "Saved messages and tool calls remain readable with the session UUID.",
+      ].join("\n"),
+      async execute(_id, params) {
+        const input = byId.parse(params);
+        const current = owner.current;
+        if (current === undefined) return noParent();
+        const agent = current.runtime
+          .roster()
+          .find((entry) => entry.sessionId === input.id);
+        if (agent === undefined || !(await current.runtime.close(agent.id)))
+          return result(errors["no-subagent"], true);
+        current.effects.forget(agent.id);
+        return result(`Subagent ${input.id} terminated.`, false, {
+          terminated: agent.id,
+        });
+      },
+      label: "Subagents",
+      name: "subagents_terminate",
+      parameters: Type.Object({ id: subagentId }, strict),
+    },
+    views,
   );
 };
 

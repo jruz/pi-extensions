@@ -30,6 +30,9 @@ import {
   needsCleanup,
   promptResult,
 } from "../../subagents/subagent-lifecycle.ts";
+import { createConversationReader } from "../sessions/conversation.ts";
+import { registerChildSessions } from "../sessions/channels.ts";
+import { sessionTools } from "../../sessions/list.ts";
 import { createSubagentLifecycle } from "./subagent-lifecycle.ts";
 import {
   bindSubagentErrors,
@@ -94,6 +97,7 @@ const createSubagent = async (
       createSubagentChannels(lifecycle, config),
       ...(role === "worker" ? [registerWorkerHandoff] : []),
       background,
+      registerChildSessions,
       createCodemodeExtension({ mode: "on" }),
       ...(publish === undefined ? [] : [createSubagentActivity(publish)]),
     ],
@@ -128,8 +132,16 @@ const createSubagent = async (
     thinkingLevel: config.thinkingLevel,
     tools:
       role === "reviewer"
-        ? ["read", "bash", ...backgroundTools, "codemode"]
-        : ["read", "bash", "edit", "write", ...backgroundTools, "codemode"],
+        ? ["read", "bash", ...backgroundTools, ...sessionTools, "codemode"]
+        : [
+            "read",
+            "bash",
+            "edit",
+            "write",
+            ...backgroundTools,
+            ...sessionTools,
+            "codemode",
+          ],
   });
   await bindSubagentErrors(session, lifecycle);
   const canSteer = () => {
@@ -161,6 +173,7 @@ const createSubagent = async (
   return {
     close,
     context,
+    conversation: createConversationReader(session),
     isStreaming: () => canSteer() && session.isStreaming,
     prompt: async (message) => {
       const before = stopped();

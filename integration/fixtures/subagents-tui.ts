@@ -21,13 +21,9 @@ export default function subagentsFixture(pi: ExtensionAPI) {
       models: [{ id: "failure-probe" }],
       provider: "failure-probe",
     });
-    const start = fauxToolCall("subagents", {
-      action: "spawn",
-      message: "Long assignment for failed worker",
-    });
-    const steer = fauxToolCall("subagents", {
-      action: "steer",
-      id: 1,
+    const start = fauxToolCall("subagents_spawn", { phase: 3, role: "worker" });
+    const steer = fauxToolCall("subagents_steer", {
+      id: "019ab412-832e-724a-b451-a247de5fc184",
       message: "Long active feedback",
     });
     parent.setResponses([
@@ -43,6 +39,7 @@ export default function subagentsFixture(pi: ExtensionAPI) {
         close: () => {
           state.closed = true;
         },
+        conversation: () => [],
         isStreaming: () => true,
         prompt: async () => {
           await setTimeout(1400);
@@ -73,31 +70,30 @@ export default function subagentsFixture(pi: ExtensionAPI) {
     models: [{ id: "reviewer-probe", reasoning: true }],
     provider: "reviewer-probe",
   });
-  const start = fauxToolCall("subagents", {
-    action: "spawn",
-    message: "Draft the work",
-  });
-  const other = fauxToolCall("subagents", {
-    action: "spawn",
-    message: "Review diff: +change; acceptance criteria: correct change",
-    role: "reviewer",
-  });
-  const steer = fauxToolCall("subagents", {
-    action: "steer",
-    id: 1,
-    message: "Make the correction",
-  });
-  const close = fauxToolCall("subagents", { action: "close", id: 1 });
+  const start = fauxToolCall("subagents_spawn", { phase: 1, role: "worker" });
+  const other = fauxToolCall("subagents_spawn", { phase: 2, role: "reviewer" });
+  const workerId = Promise.withResolvers<string>();
   const scriptedOutput = fauxToolCall("bash", {
     command: "printf 'AGENT_SCRIPTED_TOOL_OUTPUT'",
   });
   parent.setResponses([
     fauxAssistantMessage([start, other]),
     fauxAssistantMessage("Assignment submitted"),
-    fauxAssistantMessage(steer),
+    async () => {
+      const id = await workerId.promise;
+      const steer = fauxToolCall("subagents_steer", {
+        id,
+        message: "Make the correction",
+      });
+      return fauxAssistantMessage(steer);
+    },
     fauxAssistantMessage("Correction submitted"),
     fauxAssistantMessage("Other worker reviewed"),
-    fauxAssistantMessage(close),
+    async () => {
+      const id = await workerId.promise;
+      const terminate = fauxToolCall("subagents_terminate", { id });
+      return fauxAssistantMessage(terminate);
+    },
     fauxAssistantMessage("Closed after review"),
   ]);
   worker.setResponses([
@@ -143,8 +139,8 @@ export default function subagentsFixture(pi: ExtensionAPI) {
     const reviewerPath = join(agentDir, "reviewer-system-prompt.md");
     await writeFile(reviewerPath, "Review only the supplied diff.");
   });
-  registerSubagents(pi, (cwd, role) =>
-    openSubagent(cwd, role, async () => {
+  registerSubagents(pi, async (cwd, role) => {
+    const opened = await openSubagent(cwd, role, async () => {
       const runtime = await ModelRuntime.create({
         credentials: new InMemoryCredentialStore(),
         modelsPath: null,
@@ -153,6 +149,9 @@ export default function subagentsFixture(pi: ExtensionAPI) {
       runtime.registerNativeProvider(worker.provider);
       runtime.registerNativeProvider(reviewer.provider);
       return runtime;
-    }),
-  );
+    });
+    if (opened.success && role === "worker")
+      workerId.resolve(opened.data.sessionId);
+    return opened;
+  });
 }

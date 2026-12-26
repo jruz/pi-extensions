@@ -1,31 +1,14 @@
-import type {
-  ExtensionAPI,
-  ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   handoffPrompt,
   workerHandoffPrompt,
 } from "../../context-handoff/transitions.ts";
 import { readContextBudget } from "../shared/context-budget-effects.ts";
-import { readSubagentRoster } from "./effects.ts";
-
-const initialAssignment = (ctx: ExtensionContext): string => {
-  const entry = ctx.sessionManager
-    .getBranch()
-    .find((item) => item.type === "message" && item.message.role === "user");
-  if (entry?.type !== "message" || entry.message.role !== "user")
-    throw new Error("Context handoff: missing original assignment");
-  const { content } = entry.message;
-  if (typeof content === "string") return content;
-  return content
-    .filter((part) => part.type === "text")
-    .map((part) => part.text)
-    .join("\n");
-};
+import { readHandoffSources } from "./effects.ts";
 
 const registerHandoff = (
   pi: ExtensionAPI,
-  prompt: (id: string, ctx: ExtensionContext) => string,
+  prompt: (id: string) => string,
 ): void => {
   pi.on("turn_end", (event, ctx) => {
     if (event.outcome !== "completed") return;
@@ -37,7 +20,7 @@ const registerHandoff = (
       return;
     }
     const id = ctx.sessionManager.getSessionId();
-    const summary = prompt(id, ctx);
+    const summary = prompt(id);
     return {
       continue: true,
       entries: [
@@ -50,14 +33,11 @@ const registerHandoff = (
 
 export const registerContextHandoff = (pi: ExtensionAPI): void => {
   registerHandoff(pi, (id) => {
-    const subagents = readSubagentRoster(pi.events);
-    return handoffPrompt(id, subagents);
+    const active = readHandoffSources(pi.events);
+    return handoffPrompt(id, active);
   });
 };
 
 export const registerWorkerHandoff = (pi: ExtensionAPI): void => {
-  registerHandoff(pi, (id, ctx) => {
-    const assignment = initialAssignment(ctx);
-    return workerHandoffPrompt(id, assignment);
-  });
+  registerHandoff(pi, workerHandoffPrompt);
 };

@@ -164,8 +164,9 @@ it("keeps the original assignment, worker ID and queued steering through two 400
         .filter((entry) => entry.type === "compaction");
       expect(summaries).toHaveLength(2);
       summaries.forEach((entry) => {
-        expect(entry.summary).toContain(assignment);
-        expect(entry.summary).toContain(`agent-sessions read ${id} --jsonl`);
+        expect(entry.summary).toBe(
+          `Resume your work from the saved conversation:\n\nsessions_read_chat({ id: "${id}" })`,
+        );
         expect(entry.firstKeptEntryId).toBe(entry.id);
       });
       const requests = streamSimple.mock.calls
@@ -173,7 +174,7 @@ it("keeps the original assignment, worker ID and queued steering through two 400
         .map(([, context]) => JSON.stringify(context.messages));
       expect(requests[0]).toContain("Keep queued feedback");
       requests.forEach((request) => {
-        expect(request).toContain(`agent-sessions read ${id} --jsonl`);
+        expect(request).toContain(`sessions_read_chat({ id: \\"${id}\\" })`);
         expect(request).not.toContain("Below handoff");
       });
       const transcript = await readFile(worker.transcript, "utf8");
