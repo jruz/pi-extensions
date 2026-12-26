@@ -58,6 +58,8 @@ export const errors = {
 
 const startupError = (error: OpenError): string => {
   switch (error.code) {
+    case "fast-unavailable":
+      return `Fast unavailable for ${error.provider}/${error.model}. Refresh Codex models or disable fast in subagents.json.`;
     case "model-unavailable":
       return `Subagent model unavailable: ${error.provider}/${error.model} (subagents.json)`;
     case "config-read":

@@ -4,6 +4,8 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { z } from "zod";
 import { registerChildActivity } from "../activity-status/source.ts";
+import { priorityRequest } from "../../shared/codex.ts";
+import type { SubagentConfig } from "../../subagents/config.ts";
 import type { ActivitySink } from "../../shared/activity.ts";
 import type { SubagentLifecycle } from "../../subagents/subagent-lifecycle.types.ts";
 
@@ -12,7 +14,14 @@ const pendingSchema = z
   .readonly();
 
 export const createSubagentChannels =
-  (lifecycle: SubagentLifecycle) => (pi: ExtensionAPI) => {
+  (lifecycle: SubagentLifecycle, config: SubagentConfig) =>
+  (pi: ExtensionAPI) => {
+    if (config.fast) {
+      pi.on("before_provider_request", (event, ctx) => {
+        if (ctx.model?.provider !== config.provider) return;
+        return priorityRequest(event.payload, config.model);
+      });
+    }
     const unsubscribe = pi.events.on("background:pending", (value) => {
       const pending = pendingSchema.safeParse(value);
       if (!pending.success) {

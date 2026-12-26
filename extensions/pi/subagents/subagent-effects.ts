@@ -12,6 +12,7 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import background from "../../background/index.ts";
+import { codexCapabilities } from "../../shared/codex.ts";
 import type { ActivitySink } from "../../shared/activity.ts";
 import { registerWorkerHandoff } from "../context-handoff/channels.ts";
 import { readContextBudget } from "../shared/context-budget-effects.ts";
@@ -77,7 +78,7 @@ const createSubagent = async (
   agentDir: string,
   modelRuntime: ModelRuntime,
   model: Model<string>,
-  thinkingLevel: SubagentConfig["thinkingLevel"],
+  config: SubagentConfig,
   role: SubagentRole,
   rolePrompt: string,
   publish: ActivitySink | undefined,
@@ -94,7 +95,7 @@ const createSubagent = async (
     appendSystemPromptOverride: (base) => [...base, rolePrompt],
     cwd,
     extensionFactories: [
-      createSubagentChannels(lifecycle),
+      createSubagentChannels(lifecycle, config),
       ...(role === "worker" ? [registerWorkerHandoff] : []),
       background,
       createCodemodeExtension({ mode: "on" }),
@@ -128,7 +129,7 @@ const createSubagent = async (
     resourceLoader,
     sessionManager: manager,
     settingsManager,
-    thinkingLevel,
+    thinkingLevel: config.thinkingLevel,
     tools:
       role === "reviewer"
         ? ["read", "background", "codemode"]
@@ -236,7 +237,7 @@ export const openSubagent = async (
       ? await readReviewerPrompt(agentDir)
       : { data: instructions, success: true as const };
   if (!prompt.success) return prompt;
-  const { model: modelId, provider, thinkingLevel } = config.data;
+  const { model: modelId, provider, fast } = config.data;
   const modelRuntime = await createRuntime(provider);
   const model = modelRuntime.getModel(provider, modelId);
   if (model === undefined)
@@ -244,12 +245,22 @@ export const openSubagent = async (
       error: { code: "model-unavailable", model: modelId, provider },
       success: false,
     };
+  if (
+    fast &&
+    (provider !== "openai-codex" ||
+      model.api !== "openai-codex-responses" ||
+      !codexCapabilities(model)?.fast)
+  )
+    return {
+      error: { code: "fast-unavailable", model: modelId, provider },
+      success: false,
+    };
   const subagent = await createSubagent(
     cwd,
     agentDir,
     modelRuntime,
     model,
-    thinkingLevel,
+    config.data,
     role,
     prompt.data,
     publish,

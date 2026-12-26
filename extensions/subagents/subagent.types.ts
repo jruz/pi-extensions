@@ -12,7 +12,11 @@ export type Subagent = Readonly<{
 
 export type OpenError =
   | ConfigError
-  | Readonly<{ code: "model-unavailable"; provider: string; model: string }>;
+  | Readonly<{
+      code: "model-unavailable" | "fast-unavailable";
+      provider: string;
+      model: string;
+    }>;
 export type OpenResult =
   | Readonly<{ success: true; data: Subagent }>
   | Readonly<{ success: false; error: OpenError }>;

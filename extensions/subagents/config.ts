@@ -7,6 +7,7 @@ export type SubagentRole = z.infer<typeof subagentRoleSchema>;
 
 const configSchema = z
   .strictObject({
+    fast: z.boolean().optional(),
     model: z.string().trim().min(1),
     provider: z.string().trim().min(1),
     thinkingLevel: z.enum([

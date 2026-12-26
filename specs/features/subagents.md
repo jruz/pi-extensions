@@ -136,14 +136,21 @@ WHEN a subagent is spawned, THE tool SHALL use its role's provider, model, and t
 
 THE configuration SHALL support independent nested worker and reviewer settings without inheritance.
 
+WHEN a role sets `fast` to `true`, THE subagent SHALL request Codex priority processing without changing its thinking level.
+
+IF the selected model does not advertise priority processing, THEN THE tool SHALL reject a Fast request before starting the subagent.
+
+IF `fast` is false or omitted, THEN THE subagent SHALL NOT request priority processing regardless of the parent’s `/fast` setting.
+
 WHEN a role is spawned, THE tool SHALL validate that role's settings independently of the other role's settings.
 
 ```json
 {
   "worker": {
-    "provider": "provider-a",
-    "model": "model-a",
-    "thinkingLevel": "low"
+    "provider": "openai-codex",
+    "model": "gpt-6.3-astra",
+    "thinkingLevel": "low",
+    "fast": true
   },
   "reviewer": {
     "provider": "provider-b",
