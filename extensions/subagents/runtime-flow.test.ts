@@ -14,6 +14,7 @@ const setupSubagent = () => {
     close: vi.fn<Subagent["close"]>(),
     isStreaming: () => true,
     prompt,
+    sessionId: "019ab412-832e-724a-b451-a247de5fc184",
     steer: vi.fn<Subagent["steer"]>().mockResolvedValue(true),
     transcript: "/saved/subagent.jsonl",
   };

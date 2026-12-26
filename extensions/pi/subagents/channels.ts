@@ -96,7 +96,7 @@ export const registerSubagents = (
   pi.events.on("subagents:request-handoff", () => {
     const current = owner.current;
     if (current === undefined) return;
-    const roster = current.runtime.status().map(handoffSubagent);
+    const roster = current.runtime.handoff().map(handoffSubagent);
     pi.events.emit("subagents:handoff", roster);
   });
   pi.registerCommand("subagents", {

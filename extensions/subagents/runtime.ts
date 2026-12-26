@@ -153,6 +153,12 @@ export const createSubagentRuntime = (
       if (failures.length > 0)
         throw new AggregateError(failures, "subagents: cleanup failed");
     },
+    handoff: () =>
+      state.model.slots.map(({ status }) => {
+        if (status.state === "opening") return status;
+        const { sessionId } = subagentFor(status.id);
+        return { ...status, sessionId };
+      }),
     start: async (assignment, role) => {
       const opening = dispatch({ role, type: "start" });
       const id = opening.model.sequence;

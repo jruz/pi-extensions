@@ -83,6 +83,7 @@ export default (pi: ExtensionAPI) => {
         state.context = stopped;
         return { contextStop: stopped, replies: [] };
       },
+      sessionId: "019ab412-832e-724a-b451-a247de5fc184",
       steer: () => Promise.resolve(),
       transcript: "/fake/subagent-sessions/budget.jsonl",
     }),

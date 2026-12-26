@@ -188,6 +188,7 @@ const createSubagent = async (
         if (needsCleanup(current)) await close();
       }
     },
+    sessionId: manager.getSessionId(),
     steer: async (message) => {
       if (!canSteer()) return false;
       const queued = session.steer(

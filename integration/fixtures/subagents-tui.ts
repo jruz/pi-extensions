@@ -51,6 +51,7 @@ export default function subagentsFixture(pi: ExtensionAPI) {
             replies: ["Partial worker reply"],
           };
         },
+        sessionId: "019ab412-832e-724a-b451-a247de5fc184",
         steer: (message) => {
           state.feedback = message;
           return Promise.resolve();

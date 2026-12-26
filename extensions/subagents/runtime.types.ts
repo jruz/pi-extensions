@@ -32,6 +32,9 @@ export type Outcome = Readonly<{
     | Readonly<{ state: "failed"; error: string }>
   );
 export type SubagentStatus = Opening | Running | Outcome;
+export type HandoffStatus =
+  | Opening
+  | ((Running | Outcome) & Readonly<{ sessionId: string }>);
 export type RuntimeErrorCode =
   | "closed-during-start"
   | "context-stopped"
@@ -52,6 +55,7 @@ export type Resources = Readonly<{
 export type SubagentRuntime = Readonly<{
   close: (id: SubagentId) => Promise<boolean>;
   closeAll: () => Promise<void>;
+  handoff: () => readonly HandoffStatus[];
   start: (assignment: string, role: SubagentRole) => Promise<Reply>;
   status: () => readonly SubagentStatus[];
   steer: (id: SubagentId, feedback: string) => Promise<Reply>;

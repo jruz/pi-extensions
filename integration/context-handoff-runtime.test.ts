@@ -332,9 +332,9 @@ describe("automatic context handoff", () => {
       expect(test.sessions).toHaveLength(1);
       expect(requests).toHaveLength(2);
       requests.forEach((request) => {
-        expect(request).toContain(`agent-sessions read ${id} --jsonl`);
+        expect(request).toContain(`agent-sessions read ${id}`);
         expect(request).not.toContain("marker");
-        expect(request).not.toContain("coordinating these subagents");
+        expect(request).not.toContain("Subagents:");
         expect(request).not.toContain("PLAN.md");
       });
       const entries = original.sessionManager.getBranch();

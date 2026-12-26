@@ -149,12 +149,14 @@ it("keeps a running worker steerable across handoff and delivers its settlement 
     .fn<(message: string) => Promise<boolean>>()
     .mockResolvedValue(true);
   const result = Promise.withResolvers<SubagentTurn>();
+  const sessionId = "019ab412-832e-724a-b451-a247de5fc184";
   const agents: ExtensionFactory = (pi) => {
     registerSubagents(pi, () =>
       Promise.resolve({
         close,
         isStreaming: () => true,
         prompt: () => result.promise,
+        sessionId,
         steer,
         transcript: "/project/subagents/worker.jsonl",
       }),
@@ -192,9 +194,9 @@ it("keeps a running worker steerable across handoff and delivers its settlement 
     const messages = JSON.stringify(session.messages);
     expect(messages).toContain("Reviewed");
   });
-  expect(requests[0]).toContain("Subagent #1 (worker) is working");
+  expect(requests[0]).toContain("#1 (worker) — Running");
   expect(requests[0]).toContain("Assignment: Phase 3");
-  expect(requests[0]).toContain("/project/subagents/worker.jsonl");
+  expect(requests[0]).toContain(`agent-sessions read ${sessionId}`);
   expect(steer).toHaveBeenCalledWith("Use the updated scope");
   expect(close).not.toHaveBeenCalled();
   const reports = session.sessionManager

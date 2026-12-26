@@ -47,6 +47,7 @@ const setup = async (astra?: ReturnType<typeof fauxProvider>) => {
       prompts.push(message);
       return round.promise;
     },
+    sessionId: "019ab412-832e-724a-b451-a247de5fc184",
     steer: () => Promise.resolve(true),
     transcript: join(directory, "subagent.jsonl"),
   };

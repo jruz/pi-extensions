@@ -10,6 +10,7 @@ const setup = () => {
     close: vi.fn<Subagent["close"]>(),
     isStreaming: vi.fn<Subagent["isStreaming"]>(() => true),
     prompt: vi.fn<Subagent["prompt"]>(() => pending.promise),
+    sessionId: "019ab412-832e-724a-b451-a247de5fc184",
     steer: vi.fn<Subagent["steer"]>().mockResolvedValue(undefined),
     transcript,
   };

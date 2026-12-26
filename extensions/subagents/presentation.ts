@@ -1,7 +1,12 @@
 import { z } from "zod";
+import { handoffCommand } from "../context-handoff/transitions.ts";
 import type { CardRow, ToolCard } from "../shared/tool-card.types.ts";
 import { subagentRoleSchema } from "./config.ts";
-import type { RuntimeError, SubagentStatus } from "./runtime.types.ts";
+import type {
+  HandoffStatus,
+  RuntimeError,
+  SubagentStatus,
+} from "./runtime.types.ts";
 import type { OpenError } from "./subagent.types.ts";
 
 const id = z.number().int().positive();
@@ -135,13 +140,22 @@ const summarizeState = (status: SubagentStatus): string => {
   }
 };
 
-export const handoffSubagent = (status: SubagentStatus): string => {
-  const summary = summarizeState(status);
+const handoffLabels: Readonly<Record<HandoffStatus["state"], string>> = {
+  "context-stop": "Context limit reached",
+  failed: "Failed",
+  opening: "Opening",
+  review: "Ready for review",
+  running: "Running",
+};
+
+export const handoffSubagent = (status: HandoffStatus): string => {
+  const summary = `#${status.id} (${status.role}) — ${handoffLabels[status.state]}`;
   if (status.state === "opening") return summary;
   const assignment = status.assignment.replaceAll(/\s+/gu, " ").trim();
   const brief =
     assignment.length > 300 ? `${assignment.slice(0, 300)}…` : assignment;
-  return `${summary} Assignment: ${brief}\nTranscript: ${status.transcript}`;
+  const command = handoffCommand(status.sessionId);
+  return `${summary}\nAssignment: ${brief}\n${command}`;
 };
 
 export const summarize = (status: SubagentStatus): string => {

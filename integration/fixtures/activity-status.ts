@@ -49,6 +49,7 @@ export default function fixture(pi: ExtensionAPI) {
             resolve({ replies: ["finished"] });
           };
         }),
+      sessionId: "019ab412-832e-724a-b451-a247de5fc184",
       steer: () => Promise.resolve(),
       transcript: "/fake/transcript",
     }),

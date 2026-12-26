@@ -2,6 +2,7 @@ import type { ContextBudget } from "../shared/context-budget.types.ts";
 import type { ConfigError } from "./config.ts";
 
 export type Subagent = Readonly<{
+  sessionId: string;
   transcript: string;
   isStreaming: () => boolean;
   context?: () => ContextBudget | undefined;
