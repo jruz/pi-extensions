@@ -5,7 +5,7 @@ import { z } from "zod";
 const promptSchema = z.string().trim().min(1);
 
 export const readPersistentInstructions = async (agentDir: string) => {
-  const path = join(agentDir, "persistent.md");
+  const path = join(agentDir, "system-prompts", "persistent.md");
   const text = await readFile(path, "utf8").catch((error: unknown) => error);
   if (typeof text !== "string")
     return {
