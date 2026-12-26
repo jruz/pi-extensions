@@ -34,7 +34,9 @@ const commands = Type.Array(entry, { minItems: 1 });
 const id = Type.String({ description: "ID returned by background_start" });
 const byId = Type.Object({ id }, strict);
 const idRequest = z.strictObject({ id: z.uuid() }).readonly();
-const listRequest = z.strictObject({}).readonly();
+const listRequest = z
+  .strictObject({ include_completed: z.boolean().optional() })
+  .readonly();
 
 const result = <T>(text: string, details: T) => ({
   content: [{ text, type: "text" as const }],
@@ -159,24 +161,32 @@ export const registerBackground = (pi: ExtensionAPI) => {
   registerCardTool(
     pi,
     {
-      description:
-        "List active and completed background jobs with their IDs and commands.",
+      description: "List active background jobs with their IDs and commands.",
       async execute(_id, params, signal) {
-        listRequest.parse(params);
+        const input = listRequest.parse(params);
+        const includeCompleted = input.include_completed === true;
         const { runtime, watcher } = active();
-        const runs = await listBatches(runtime, signal);
+        const runs = await listBatches(runtime, includeCompleted, signal);
         const snapshots = runs.flatMap((run) => run.entries);
         watcher.resume(snapshots);
         const rows = runs.map(
           (run) => `Background job ${run.id}\n${runText(run, false)}`,
         );
-        const text =
-          rows.length === 0 ? "No background jobs." : rows.join("\n\n");
-        return result(text, runs);
+        const empty = includeCompleted
+          ? "No background jobs."
+          : "No active background jobs.";
+        return result(rows.length === 0 ? empty : rows.join("\n\n"), runs);
       },
       label: "Background",
       name: "background_list",
-      parameters: Type.Object({}, strict),
+      parameters: Type.Object(
+        {
+          include_completed: Type.Optional(
+            Type.Boolean({ description: "Also list recently completed jobs" }),
+          ),
+        },
+        strict,
+      ),
     },
     views,
   );

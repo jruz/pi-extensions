@@ -42,11 +42,12 @@ export const readBatch = async (
 
 export const listBatches = async (
   { pending, jobs }: Runtime,
+  includeCompleted: boolean,
   signal: AbortSignal | undefined,
 ) => {
   const summaries = await jobs.list(signal);
   const states = new Map(summaries.map(({ id, ...status }) => [id, status]));
-  const active = [...pending.model.batches.values()].map(
+  const current = [...pending.model.batches.values()].map(
     ({ batchId, entries }) => ({
       entries: entries.map((entry) => {
         if (entry.state === "launch_failed") return entry;
@@ -58,6 +59,10 @@ export const listBatches = async (
       id: batchId,
     }),
   );
+  if (!includeCompleted)
+    return current.filter((run) =>
+      run.entries.some((entry) => entry.state === "running"),
+    );
   const completed = [...pending.model.completedBatches.values()].map(
     (report) => {
       const { id, entries } = publicRun(report);
@@ -67,7 +72,7 @@ export const listBatches = async (
       };
     },
   );
-  return [...active, ...completed];
+  return [...current, ...completed];
 };
 
 const stopCommands = async (
