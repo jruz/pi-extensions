@@ -1,5 +1,18 @@
-import type { Job, JobSnapshot, JobState } from "./jobs.types.ts";
+import { z } from "zod";
+import type {
+  Job,
+  JobSnapshot,
+  JobState,
+  LifecycleErrorCode,
+} from "./jobs.types.ts";
 import type { JobEvent, JobModel, JobTransition } from "./job-state.types.ts";
+
+const missingTmux = z
+  .object({ code: z.literal("ENOENT"), syscall: z.literal("spawn tmux") })
+  .readonly();
+
+const lifecycleErrorCode = (error: unknown): LifecycleErrorCode =>
+  missingTmux.safeParse(error).success ? "tmux-not-found" : "other";
 
 export const initialJob = ({ command, id }: Job): JobModel => ({
   busy: 0,
@@ -54,11 +67,19 @@ export const updateJob = (model: JobModel, event: JobEvent): JobTransition => {
     case "failed":
       return changed(
         model,
-        { ...model.snapshot, lifecycleError: event.message },
+        {
+          ...model.snapshot,
+          lifecycleError: String(event.error),
+          lifecycleErrorCode: lifecycleErrorCode(event.error),
+        },
         "none",
       );
     case "cleaned": {
-      const { lifecycleError: _error, ...snapshot } = model.snapshot;
+      const {
+        lifecycleError: _error,
+        lifecycleErrorCode: _code,
+        ...snapshot
+      } = model.snapshot;
       return changed(model, snapshot, "remove");
     }
   }

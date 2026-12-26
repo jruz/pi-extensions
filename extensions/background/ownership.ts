@@ -52,6 +52,7 @@ export const claimRuntime = (
         active: false,
         batches: new Map(retained?.batches),
         completedBatches: new Map(retained?.completedBatches),
+        monitoringStopped: retained?.monitoringStopped === true,
         notifications: new Set(retained?.notifications),
       },
       interpret,
@@ -75,6 +76,7 @@ export const releaseRuntime = async (
     batches: new Map(runtime.pending.model.batches),
     completedBatches: new Map(runtime.pending.model.completedBatches),
     jobs: runtime.jobs,
+    monitoringStopped: runtime.pending.model.monitoringStopped,
     notifications: new Set(runtime.pending.model.notifications),
   });
 };

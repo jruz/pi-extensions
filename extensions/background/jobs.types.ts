@@ -11,6 +11,8 @@ export type JobState =
   | Readonly<{ exitCode: number; state: "exited" }>
   | Readonly<{ signal: string; state: "interrupted" }>;
 
+export type LifecycleErrorCode = "tmux-not-found" | "other";
+
 export type JobSnapshot = JobState &
   Readonly<{
     id: string;
@@ -18,6 +20,7 @@ export type JobSnapshot = JobState &
     elapsedSeconds?: number;
     timingError?: TimingFailure;
     lifecycleError?: string;
+    lifecycleErrorCode?: LifecycleErrorCode;
   }>;
 
 export type CompletedJob = Exclude<JobSnapshot, { state: "running" }> &

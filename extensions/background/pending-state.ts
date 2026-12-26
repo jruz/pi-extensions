@@ -4,25 +4,28 @@ import type {
   PendingMsg,
 } from "./pending-state.types.ts";
 
-const transition = (model: PendingModel) => ({
-  effects: [
-    {
-      count: model.active ? model.notifications.size + model.batches.size : 0,
-      ids: model.active
-        ? [
-            ...model.notifications,
-            ...[...model.batches.values()].flatMap((batch) =>
-              batch.entries.flatMap((entry) =>
-                entry.state === "started" ? [entry.id] : [],
+const transition = (model: PendingModel) => {
+  const active = model.active && !model.monitoringStopped;
+  return {
+    effects: [
+      {
+        count: active ? model.notifications.size + model.batches.size : 0,
+        ids: active
+          ? [
+              ...model.notifications,
+              ...[...model.batches.values()].flatMap((batch) =>
+                batch.entries.flatMap((entry) =>
+                  entry.state === "started" ? [entry.id] : [],
+                ),
               ),
-            ),
-          ]
-        : [],
-      type: "publish-pending" as const,
-    },
-  ],
-  model,
-});
+            ]
+          : [],
+        type: "publish-pending" as const,
+      },
+    ],
+    model,
+  };
+};
 
 export const updatePending = (
   model: PendingModel,
@@ -33,6 +36,10 @@ export const updatePending = (
       return transition({ ...model, active: true });
     case "deactivated":
       return transition({ ...model, active: false });
+    case "monitoring-stopped":
+      return transition({ ...model, monitoringStopped: true });
+    case "monitoring-resumed":
+      return transition({ ...model, monitoringStopped: false });
     case "job-started":
       return transition({
         ...model,

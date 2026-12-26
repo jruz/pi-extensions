@@ -49,5 +49,8 @@ export const createBackgroundEffects = (
     pending: (effect: PendingEffect) => {
       pi.events.emit("background:pending", { count: effect.count });
     },
+    warning: (message: string) => {
+      ui.notify(message, "warning");
+    },
   };
 };

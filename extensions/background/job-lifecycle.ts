@@ -50,7 +50,7 @@ export const createJobLifecycle = (
         send({ type: "cleaned" });
       })
       .catch((error: unknown) => {
-        send({ message: String(error), type: "failed" });
+        send({ error, type: "failed" });
         throw error;
       })
       .finally(() => {
@@ -73,7 +73,7 @@ export const createJobLifecycle = (
         type: "sampled",
       });
     } catch (error) {
-      return send({ message: String(error), type: "failed" });
+      return send({ error, type: "failed" });
     }
   };
   return {

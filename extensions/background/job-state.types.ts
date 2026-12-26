@@ -17,7 +17,7 @@ export type JobEvent =
         | "cleaned";
     }>
   | Readonly<{ type: "sampled"; snapshot: JobSnapshot }>
-  | Readonly<{ type: "failed"; message: string }>;
+  | Readonly<{ type: "failed"; error: unknown }>;
 
 export type JobTransition = Readonly<{
   model: JobModel;

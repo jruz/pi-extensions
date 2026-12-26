@@ -85,7 +85,7 @@ export const registerBackground = (pi: ExtensionAPI) => {
     session.watcher = watcher;
     const failures = retained ? [] : await runtime.jobs.recover();
     if (session.runtime !== runtime) return;
-    watcher.update();
+    watcher.start();
     if (failures.length > 0)
       throw new Error(`background recovery failed: ${failures.join("; ")}`);
   });
@@ -109,13 +109,12 @@ export const registerBackground = (pi: ExtensionAPI) => {
         "Manage non-interactive background jobs for builds, dev servers, and watchers. Start with a Bash command and optional cwd. Set notify_on_exit for a single finite job, or use start_batch with commands to run independent finite jobs concurrently and wake the agent once with their combined report. Use status with a job or batch ID. Use stop with an individual job ID. Jobs stay available across conversation changes and reloads, and stop when Pi quits. Up to eight jobs can run at once. Finished jobs free their slot automatically; recent results remain available by ID.",
       async execute(_id, params, signal, _update, ctx) {
         const input = request.parse(params);
-        const runtime = session.runtime;
+        const { runtime, watcher } = session;
         if (runtime === undefined)
           throw new Error("background jobs: no active session");
         const { jobs, pending } = runtime;
         switch (input.action) {
           case "start": {
-            const watcher = session.watcher;
             const cwd =
               input.cwd === undefined ? ctx.cwd : resolve(ctx.cwd, input.cwd);
             const id = await jobs.start(
@@ -140,7 +139,7 @@ export const registerBackground = (pi: ExtensionAPI) => {
               signal,
             );
             pending.send({ batch, type: "batch-started" });
-            session.watcher?.update();
+            watcher?.update();
             return result(
               `Submitted background batch ${batch.batchId}\nThe completion report arrives automatically; no polling needed.\n\n${batchText(batch, { diagnostics: true, ids: true })}`,
               batch,
@@ -148,6 +147,7 @@ export const registerBackground = (pi: ExtensionAPI) => {
           }
           case "list": {
             const list = await jobs.list(signal);
+            watcher?.resume(list);
             const rows = list.map((job) => {
               const warning =
                 "timingError" in job
@@ -162,6 +162,7 @@ export const registerBackground = (pi: ExtensionAPI) => {
           case "status": {
             const batch = await readBatch(runtime, input.id, signal);
             if (batch !== undefined) {
+              watcher?.resume(batch.entries);
               const state = batchIsRunning(batch) ? "running" : "finished";
               notices.acknowledgeTerminal(batch.batchId, state === "running");
               return result(
@@ -170,6 +171,7 @@ export const registerBackground = (pi: ExtensionAPI) => {
               );
             }
             const status = await jobs.status(input.id, signal);
+            watcher?.resume([status]);
             notices.acknowledgeTerminal(status.id, status.state === "running");
             const output =
               status.output === "" ? "No output yet." : status.output;
@@ -186,6 +188,7 @@ export const registerBackground = (pi: ExtensionAPI) => {
             await jobs.stop(input.id, signal);
             notices.forget(input.id);
             pending.send({ id: input.id, type: "job-stopped" });
+            watcher?.update();
             return result(`Stopped background job ${input.id}`, {
               id: input.id,
               state: "stopped",

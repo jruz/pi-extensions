@@ -67,9 +67,8 @@ export const collectBatch = async (
       : undefined;
     if (status === undefined)
       return { command, id: entry.id, state: "stopped" as const };
-    if (status.state === "running")
-      return { command, id: entry.id, state: status.state };
     const { output, ...outcome } = status;
+    if (outcome.state === "running") return { ...outcome, command };
     return status.state === "exited" && status.exitCode === 0
       ? { ...outcome, command }
       : { ...outcome, command, output: output.slice(-1024) };

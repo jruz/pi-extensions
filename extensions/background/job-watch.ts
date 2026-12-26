@@ -2,7 +2,14 @@ import { batchIsRunning, collectBatch } from "./batches.ts";
 import { batchText } from "./presentation.ts";
 import { describeState, lifecycleWarning } from "./job-text.ts";
 import { timingWarning } from "./timing.ts";
+import type { JobSnapshot } from "./jobs.types.ts";
 import type { Runtime, BackgroundEffects } from "./runtime.types.ts";
+
+const retryDelays: readonly number[] = [1000, 2000, 4000, 8000, 16000];
+
+const monitoringWarning = (
+  job: Pick<JobSnapshot, "lifecycleError" | "lifecycleErrorCode">,
+) => (job.lifecycleErrorCode === "tmux-not-found" ? "" : lifecycleWarning(job));
 
 export const watchJobs = (
   { pending, jobs }: Runtime,
@@ -12,11 +19,13 @@ export const watchJobs = (
     closed: boolean;
     failure?: string;
     lifecycleFailure?: string;
+    retries: number;
     sampling: boolean;
     updated: boolean;
     timer?: ReturnType<typeof setTimeout>;
   } = {
     closed: false,
+    retries: 0,
     sampling: false,
     updated: false,
   };
@@ -24,8 +33,11 @@ export const watchJobs = (
     const batches = [...pending.model.batches.values()];
     const summaries = await jobs.list();
     if (watch.closed) return;
+    const missingTmux = summaries.some(
+      (job) => job.lifecycleErrorCode === "tmux-not-found",
+    );
     const lifecycleFailures = summaries.flatMap((job) => {
-      const warning = lifecycleWarning(job);
+      const warning = monitoringWarning(job);
       return warning === "" ? [] : [`${job.id}${warning}`];
     });
     const lifecycleFailure = lifecycleFailures.sort().join("\n");
@@ -55,7 +67,7 @@ export const watchJobs = (
           ? `\n${timingWarning(status.timingError, true)}`
           : "";
       effects.notify(
-        `Background job ${job.id}\n${title}${warning}${lifecycleWarning(status)}\n\nCaptured output:\n${output}`,
+        `Background job ${job.id}\n${title}${warning}${monitoringWarning(status)}\n\nCaptured output:\n${output}`,
         { ...status, command: job.command, output },
         { revision: "terminal", source: job.id },
       );
@@ -95,24 +107,25 @@ export const watchJobs = (
     const failures = deliveries.flatMap((delivery): unknown[] =>
       delivery.status === "rejected" ? [delivery.reason] : [],
     );
+    if (failures.length === 0) delete watch.failure;
+    else
+      reportFailure(
+        new AggregateError(
+          failures,
+          `background completion unavailable: ${failures.map(String).join("; ")}`,
+        ),
+      );
+    if (missingTmux) return "retry";
     if (
       count > 0 ||
       pending.model.notifications.size > 0 ||
       pending.model.batches.size > 0 ||
       lifecycleFailures.length > 0 ||
-      jobs.hasPendingCleanup()
+      jobs.hasPendingCleanup() ||
+      failures.length > 0
     )
-      schedule(1000);
-    if (failures.length === 0) {
-      delete watch.failure;
-      return;
-    }
-    reportFailure(
-      new AggregateError(
-        failures,
-        `background completion unavailable: ${failures.map(String).join("; ")}`,
-      ),
-    );
+      return "poll";
+    return "idle";
   };
   const reportFailure = (error: unknown) => {
     if (watch.closed) return;
@@ -120,31 +133,60 @@ export const watchJobs = (
     if (watch.failure !== failure)
       effects.error(`Background status unavailable: ${failure}`);
     watch.failure = failure;
-    schedule(1000);
   };
-  const refresh = () => {
+  const refresh = async () => {
     watch.sampling = true;
-    sample()
-      .catch((error: unknown) => {
-        if (watch.closed) return;
-        effects.count(0);
-        reportFailure(error);
-      })
-      .finally(() => {
-        watch.sampling = false;
-        if (watch.updated) {
-          watch.updated = false;
-          schedule(0);
-        }
-      });
+    const next = await sample().catch((error: unknown) => {
+      if (watch.closed) return;
+      effects.count(0);
+      reportFailure(error);
+      return "poll" as const;
+    });
+    watch.sampling = false;
+    if (watch.closed) return;
+    if (watch.updated) {
+      watch.updated = false;
+      schedule(0);
+      return;
+    }
+    if (next === "retry") {
+      const delay = retryDelays[watch.retries];
+      if (delay === undefined) {
+        pending.send({ type: "monitoring-stopped" });
+        effects.warning(
+          "Background monitoring stopped: tmux not found on PATH. Jobs may still be running.",
+        );
+        return;
+      }
+      watch.retries += 1;
+      schedule(delay);
+      return;
+    }
+    watch.retries = 0;
+    if (next === "poll") schedule(1000);
   };
   const schedule = (ms: number) => {
     if (watch.closed || watch.timer !== undefined) return;
     watch.timer = setTimeout(() => {
       delete watch.timer;
-      refresh();
+      refresh().catch(reportFailure);
     }, ms);
     watch.timer.unref();
+  };
+  const update = () => {
+    if (watch.closed) return;
+    if (pending.model.monitoringStopped)
+      pending.send({ type: "monitoring-resumed" });
+    if (watch.retries > 0) {
+      watch.retries = 0;
+      clearTimeout(watch.timer);
+      delete watch.timer;
+    }
+    if (watch.sampling) {
+      watch.updated = true;
+      return;
+    }
+    schedule(0);
   };
   return {
     close: () => {
@@ -152,12 +194,14 @@ export const watchJobs = (
       clearTimeout(watch.timer);
       effects.count(0);
     },
-    update: () => {
-      if (watch.sampling) {
-        watch.updated = true;
-        return;
-      }
-      schedule(0);
+    resume: (snapshots: readonly object[]) => {
+      if (watch.retries === 0 && !pending.model.monitoringStopped) return;
+      if (snapshots.some((entry) => "lifecycleError" in entry)) return;
+      update();
     },
+    start: () => {
+      if (!pending.model.monitoringStopped) schedule(0);
+    },
+    update,
   };
 };
