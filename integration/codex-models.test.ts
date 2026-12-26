@@ -129,10 +129,17 @@ describe("native Codex model discovery", () => {
       name: backendModel.display_name,
       provider: providerId,
       reasoning: true,
-      thinkingLevelMap: { minimal: null, off: null },
+      thinkingLevelMap: { minimal: "low", off: null },
     });
     const levels = getSupportedThinkingLevels(model);
-    expect(levels).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(levels).toEqual([
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
     const metadata = JSON.stringify({
       models: models.getModels(providerId),
       stored: await modelsStore.read(providerId),
@@ -273,7 +280,14 @@ describe("native Codex model discovery", () => {
     expect(unsupported).toBeUndefined();
     if (model === undefined) throw new Error("missing discovered Astra");
     const levels = getSupportedThinkingLevels(model);
-    expect(levels).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(levels).toEqual([
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
   });
 
   it("keeps models with no advertised reasoning usable with thinking off", async () => {

@@ -1,6 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   colorToOklch,
+  mixColors,
   oklchColor,
   parseColor,
   truncateToWidth,
@@ -34,7 +35,9 @@ import {
 } from "../../status-line/values.ts";
 const LEFT_COLUMN_WIDTH = 35;
 const CENTER_COLUMN_WIDTH = 22;
-const OTHER_MODEL_COLOR = parseColor("#a855f7");
+const YELLOW = parseColor("#facc15");
+const RED = parseColor("#ef4444");
+const PURPLE = parseColor("#a855f7");
 const DEEPSEEK_ACCOUNT_COLOR = parseColor("#4d6bfe");
 const CLAUDE_ACCOUNT_COLOR = parseColor("#c86c51");
 const matchAccentLightness = (
@@ -50,6 +53,23 @@ type FooterTheme = Parameters<
   NonNullable<Parameters<NonNullable<ExtensionContext["ui"]["setFooter"]>>[0]>
 >[1];
 
+const renderEffort = (
+  theme: FooterTheme,
+  effort: string | undefined,
+  fast: boolean,
+): string => {
+  if (effort === undefined) return theme.fg("error", "err");
+  if (!fast)
+    return effort === "persistent"
+      ? theme.style(effort, { fg: PURPLE })
+      : effort;
+  const last = effort.length - 1;
+  return Array.from(effort, (letter, index) => {
+    const progress = last === 0 ? 0 : index / last;
+    return theme.style(letter, { fg: mixColors(YELLOW, RED, progress) });
+  }).join("");
+};
+
 const renderModelName = (
   theme: FooterTheme,
   model: string,
@@ -60,7 +80,7 @@ const renderModelName = (
   const coloredPrefix = theme.fg("text", parts.prefix);
   const coloredSuffix =
     parts.color === "purple"
-      ? theme.style(parts.suffix, { fg: OTHER_MODEL_COLOR })
+      ? theme.style(parts.suffix, { fg: PURPLE })
       : theme.fg(parts.color, parts.suffix);
   const coloredTrailing = theme.fg("text", parts.trailing);
   return coloredPrefix + coloredSuffix + coloredTrailing;
@@ -258,11 +278,13 @@ export const renderFooter = (
     return renderModelName(theme, modelState.value, view.provider);
   })();
   const modelText = `${theme.fg("muted", "Model:")} ${modelName}`;
-  const thinkingValue =
-    thinkingState.status === "success"
-      ? thinkingState.value
-      : theme.fg("error", "err");
-  const thinkingText = `${theme.fg("muted", "Thinking:")} ${thinkingValue}`;
+  const codex = view.provider === CODEX_PROVIDER;
+  const persistent = codex && extensionStatuses.has("codex-persistent");
+  const fast = codex && extensionStatuses.has("codex-fast");
+  const level =
+    thinkingState.status === "success" ? thinkingState.value : undefined;
+  const effort = renderEffort(theme, persistent ? "persistent" : level, fast);
+  const thinkingText = `${theme.fg("muted", "Thinking:")} ${effort}`;
   const promptCache = (() => {
     const label = theme.fg("muted", "Cache:");
     const usage = state.promptCache;

@@ -1,4 +1,8 @@
-import type { Model } from "@earendil-works/pi-ai";
+import {
+  getSupportedThinkingLevels,
+  type Model,
+  type ModelThinkingLevel,
+} from "@earendil-works/pi-ai";
 import type {
   CatalogErrorCode,
   CatalogFailure,
@@ -25,18 +29,28 @@ const supportedInputs = (model: DiscoveredModel): ("text" | "image")[] =>
     input === "text" || input === "image" ? [input] : [],
   );
 
-const thinkingLevels = (model: DiscoveredModel) => {
+const thinkingLevels = (
+  template: Model<"openai-codex-responses">,
+  model: DiscoveredModel,
+) => {
+  const supported = getSupportedThinkingLevels(template);
   const efforts = new Set(
     model.supported_reasoning_levels.map(({ effort }) => effort),
   );
+  const resolve = (level: ModelThinkingLevel) => {
+    if (!supported.includes(level)) return null;
+    const effort =
+      template.thinkingLevelMap?.[level] ?? (level === "off" ? "none" : level);
+    return efforts.has(effort) ? effort : null;
+  };
   return {
-    high: efforts.has("high") ? "high" : null,
-    low: efforts.has("low") ? "low" : null,
-    max: efforts.has("max") ? "max" : null,
-    medium: efforts.has("medium") ? "medium" : null,
-    minimal: null,
-    off: null,
-    xhigh: efforts.has("xhigh") ? "xhigh" : null,
+    high: resolve("high"),
+    low: resolve("low"),
+    max: resolve("max"),
+    medium: resolve("medium"),
+    minimal: resolve("minimal"),
+    off: resolve("off"),
+    xhigh: resolve("xhigh"),
   };
 };
 
@@ -50,24 +64,30 @@ const catalogModel = (
   const input = supportedInputs(model);
   if (input.length === 0)
     return { error: { code: "input", slug: model.slug }, success: false };
-  const thinkingLevelMap = thinkingLevels(model);
+  const thinkingLevelMap = thinkingLevels(template, model);
   const reasoning = Object.values(thinkingLevelMap).some(
     (level) => level !== null,
   );
   if (model.supported_reasoning_levels.length > 0 && !reasoning)
     return { error: { code: "reasoning", slug: model.slug }, success: false };
-  return {
-    data: {
-      ...template,
-      contextWindow: model.max_context_window ?? model.context_window,
-      id: model.slug,
-      input,
-      name: model.display_name,
-      reasoning,
-      thinkingLevelMap,
-    },
-    success: true,
+  const codex = {
+    budgetSeconds: model.model_messages?.persistent_turn_budget?.budget_seconds,
+    fast: model.service_tiers?.some(({ id }) => id === "priority") === true,
+    persistent: model.supported_reasoning_levels.some(
+      ({ effort }) => effort === "persistent",
+    ),
   };
+  const data = {
+    ...template,
+    codex,
+    contextWindow: model.max_context_window ?? model.context_window,
+    id: model.slug,
+    input,
+    name: model.display_name,
+    reasoning,
+    thinkingLevelMap,
+  };
+  return { data, success: true };
 };
 
 export const catalogModels = (

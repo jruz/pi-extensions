@@ -4,6 +4,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { refreshMessage } from "../../codex-models/refresh-message.ts";
 import { logError } from "../../shared/log.ts";
+import { registerCodexModes } from "./request.ts";
 import { createCodexProvider } from "./provider.ts";
 
 const reportFailure = async (
@@ -24,7 +25,7 @@ const reportFailure = async (
 
 export default function codexModels(pi: ExtensionAPI): void {
   const provider = createCodexProvider(fetch);
-  pi.registerProvider(provider);
+  const restore = registerCodexModes(pi, provider);
   const active: { request?: AbortController } = {};
   const widget = "codex-models-refresh";
 
@@ -44,6 +45,7 @@ export default function codexModels(pi: ExtensionAPI): void {
         signal: request.signal,
       });
       if (request.signal.aborted || result.aborted) return;
+      await restore(ctx);
       const error = result.errors.get("openai-codex");
       if (error !== undefined) {
         await reportFailure(error, ctx);
