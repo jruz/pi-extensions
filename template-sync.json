@@ -1,5 +1,5 @@
 {
   "review": ["Dockerfile.node", ".just/ts.just"],
-  "revision": "b9e47ac17d5f8bb717410b3d403f677493594c96",
+  "revision": "bda001743d88ae8c0ee5c8f909b4cfbf45b6983c",
   "template": "jruz/template-ts"
 }
